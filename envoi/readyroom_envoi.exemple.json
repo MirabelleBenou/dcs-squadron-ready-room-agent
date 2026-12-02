@@ -1,0 +1,8 @@
+{
+  "adresse": "https://<adresse de la Ready Room>/api/agent/rrlog",
+  "jeton": "<jeton remis par l'escadre>",
+  "dossier": "C:\\Users\\<compte>\\Saved Games\\DCS.openbeta_server\\Logs\\ReadyRoom",
+  "purge_jours": 30,
+  "stable_min": 15,
+  "borne_extinction_s": 90
+}

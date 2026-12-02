@@ -1,0 +1,21 @@
+# Sorties du banc (bash banc/lancer_banc.sh)
+banc/sortie/
+
+# Enregistrements de mission et journaux : données de production, jamais dans un dépôt
+*.rrlog
+dcs.log
+
+# Caches d'exécution
+__pycache__/
+*.pyc
+luac.out
+
+# Secrets
+.env
+.env.*
+*.key
+*.pem
+
+# Système
+.DS_Store
+Thumbs.db

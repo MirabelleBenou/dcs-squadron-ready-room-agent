@@ -1,0 +1,466 @@
+<#
+readyroom_envoi.ps1 -- v1.0.0 -- 2 decembre 2026
+Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
+
+Ce que fait ce script, et rien d'autre :
+  - lit le dossier des .rrlog (parametre "dossier" de la configuration), sans sous-dossier ;
+  - poste chaque fichier fini (derniere ligne F, ou plus ecrit depuis stable_min minutes et que personne ne l'ecrit), compresse (gzip), en HTTPS, a l'adresse de la configuration, avec le jeton du serveur ;
+  - pose, a cote de chaque .rrlog traite, un petit marqueur (.envoye, .sansjoueur ou .refuse) ;
+  - supprime, apres "purge_jours" jours, les .rrlog dont le marqueur est vieux, et ces marqueurs.
+Il n'ecrit ailleurs que son journal et son verrou (a cote de lui). Aucun autre appel reseau, aucun code telecharge.
+
+Usage : powershell.exe -NoProfile -ExecutionPolicy Bypass -File readyroom_envoi.ps1 [-Config <chemin>] [-Mode periodique|extinction]
+Codes de sortie : 0 passe faite (meme si des envois ont echoue, ou si une autre passe tient le verrou) ; 2 configuration refusee ;
+1 verrou ou journal impossibles (droits, chemin : message sur la sortie d'erreur, rien n'est envoye) ou erreur interne inattendue.
+Fonctionne sous Windows PowerShell 5.1 et sous PowerShell 7, sans module. Ce fichier est en ASCII pur (PowerShell 5.1 lit
+un fichier sans BOM dans la page de code du systeme).
+#>
+[CmdletBinding()]
+param(
+    [string]$Config,
+    [ValidateSet('periodique', 'extinction')]
+    [string]$Mode = 'periodique'
+)
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+$script:Debut = [System.Diagnostics.Stopwatch]::StartNew()
+$script:Mode = $Mode
+$script:Jeton = ''
+$script:CodeSortie = 1
+$script:DerniereErreur = ''
+$script:JournalEnPanne = $false
+$script:DossierScript = $PSScriptRoot
+if ([string]::IsNullOrEmpty($script:DossierScript)) { $script:DossierScript = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if ([string]::IsNullOrEmpty($Config)) { $Config = Join-Path $script:DossierScript 'readyroom_envoi.json' }
+$script:Journal = Join-Path $script:DossierScript 'readyroom_envoi.log'
+$script:TailleJournalMax = 1048576      # 1 Mo (1 048 576 octets) : au-dela, le journal devient readyroom_envoi.log.1
+$script:Utf8 = New-Object System.Text.UTF8Encoding($false)
+
+if ($PSVersionTable.PSVersion.Major -le 5) {
+    # Windows PowerShell 5.1 : TLS 1.2 force (le defaut de .NET Framework est plus ancien)
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+}
+Add-Type -AssemblyName System.Net.Http
+
+# ------------------------------------------------------------------ configuration (meme texte dans installer_envoi.ps1)
+function Get-ConfigurationEnvoi {
+    param([string]$Chemin)
+    # Rend l'objet de configuration, ou leve une erreur. Aucun message ne reprend une valeur de la configuration.
+    if ([string]::IsNullOrEmpty($Chemin)) { throw 'configuration refusee : aucun fichier indique' }
+    $Chemin = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Chemin)
+    if (-not [System.IO.File]::Exists($Chemin)) { throw 'configuration refusee : fichier absent' }
+    try { $texte = [System.IO.File]::ReadAllText($Chemin, (New-Object System.Text.UTF8Encoding($false))) }
+    catch { throw 'configuration refusee : fichier illisible' }
+    try { $c = ConvertFrom-Json -InputObject $texte }
+    catch { throw 'configuration refusee : JSON invalide' }
+    if (($null -eq $c) -or ($c -isnot [System.Management.Automation.PSCustomObject])) { throw 'configuration refusee : le JSON n est pas un objet' }
+
+    $res = @{}
+    foreach ($cle in 'adresse', 'jeton', 'dossier') {
+        $p = $c.PSObject.Properties[$cle]
+        if ($null -eq $p) { throw ('configuration refusee : cle obligatoire manquante : ' + $cle) }
+        if (($p.Value -isnot [string]) -or ($p.Value.Trim().Length -eq 0)) { throw ('configuration refusee : valeur hors type ou vide : ' + $cle) }
+        $res[$cle] = $p.Value.Trim()
+    }
+
+    $a = $res['adresse']
+    $u = $null
+    if (-not [System.Uri]::TryCreate($a, [System.UriKind]::Absolute, [ref]$u)) { throw 'configuration refusee : adresse invalide' }
+    $https = ($u.Scheme -eq 'https') -and ($a -match '^https://[^/?#@\s]+([/?#]|$)') -and ($u.Host.Length -gt 0)
+    $banc = ($u.Scheme -eq 'http') -and ($a -match '^http://(127\.0\.0\.1|localhost):[0-9]+([/?#]|$)') -and (($u.Host -eq '127.0.0.1') -or ($u.Host -eq 'localhost'))
+    if ((-not $https) -and (-not $banc)) { throw 'configuration refusee : l adresse doit commencer par https://' }
+    if ($u.UserInfo.Length -gt 0) { throw 'configuration refusee : adresse avec identifiants' }
+
+    if ($res['jeton'] -notmatch '^[\x21-\x7E]+$') { throw 'configuration refusee : jeton : caracteres non admis' }
+
+    $d = $res['dossier']
+    if ([System.IO.Path]::DirectorySeparatorChar -eq '\') {
+        $absolu = ($d -match '^[A-Za-z]:[\\/]') -or ($d -match '^\\\\[^\\/]+[\\/][^\\/]+')
+    }
+    else {
+        $absolu = $d.StartsWith('/')
+    }
+    if (-not $absolu) { throw 'configuration refusee : dossier : chemin absolu exige' }
+    if (-not [System.IO.Directory]::Exists($d)) { throw 'configuration refusee : dossier absent' }
+
+    $nombres = @{ 'purge_jours' = 30.0; 'stable_min' = 15.0; 'borne_extinction_s' = 90.0 }
+    foreach ($cle in @($nombres.Keys)) {
+        $p = $c.PSObject.Properties[$cle]
+        if ($null -ne $p) {
+            $v = $p.Value
+            $estNombre = ($v -is [int]) -or ($v -is [long]) -or ($v -is [double]) -or ($v -is [decimal])
+            if (-not $estNombre) { throw ('configuration refusee : valeur hors type : ' + $cle) }
+            if ($v -le 0) { throw ('configuration refusee : valeur hors limite : ' + $cle) }
+            $nombres[$cle] = [double]$v
+        }
+    }
+    return [pscustomobject]@{
+        Adresse    = $a
+        Jeton      = $res['jeton']
+        Dossier    = $d
+        PurgeJours = $nombres['purge_jours']
+        StableMin  = $nombres['stable_min']
+        BorneS     = $nombres['borne_extinction_s']
+    }
+}
+
+# ------------------------------------------------------------------ journal
+function Get-DateIso {
+    return [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Write-Journal {
+    param([string]$Fichier, [string]$Texte)
+    # une ligne par fait : date UTC, mode, fichier, resultat. Le jeton n'y figure jamais.
+    $ligne = (Get-DateIso) + "`t" + $script:Mode + "`t" + $Fichier + "`t" + $Texte
+    if ($script:Jeton.Length -gt 0) { $ligne = $ligne.Replace($script:Jeton, '***') }
+    $ligne = $ligne -replace "[\r\n]+", ' '
+    try {
+        $fi = New-Object System.IO.FileInfo($script:Journal)
+        if ($fi.Exists -and ($fi.Length -gt $script:TailleJournalMax)) {
+            try {
+                [System.IO.File]::Delete($script:Journal + '.1')
+                [System.IO.File]::Move($script:Journal, $script:Journal + '.1')
+            }
+            catch { }
+        }
+        $fs = New-Object System.IO.FileStream($script:Journal, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+        try {
+            $octets = $script:Utf8.GetBytes($ligne + "`n")
+            $fs.Write($octets, 0, $octets.Length)
+        }
+        finally { $fs.Dispose() }
+    }
+    catch {
+        if (-not $script:JournalEnPanne) {
+            $script:JournalEnPanne = $true
+            [Console]::Error.WriteLine('readyroom_envoi : le journal ne s ecrit pas (' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ')')
+        }
+    }
+    Write-Host $ligne
+}
+
+function Get-ErreurInterne {
+    param($Ex)
+    # New-Object enveloppe l'erreur du constructeur dans une MethodInvocationException : on lit la plus interne
+    $e = $Ex
+    while ($null -ne $e.InnerException) { $e = $e.InnerException }
+    return $e
+}
+
+function Test-Journal {
+    # vrai si le journal peut etre ouvert en ajout ; sinon un message sur la sortie d'erreur et faux
+    $fs = $null
+    try {
+        $fs = New-Object System.IO.FileStream($script:Journal, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+        return $true
+    }
+    catch {
+        [Console]::Error.WriteLine('readyroom_envoi : le journal est impossible (' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ') : rien n est envoye')
+        return $false
+    }
+    finally { if ($null -ne $fs) { $fs.Dispose() } }
+}
+
+function Test-ViolationPartage {
+    param($Ex)
+    # une violation de partage (Windows 32 ou 33 ; flock refuse sous Linux : 11) et rien d'autre
+    $Ex = Get-ErreurInterne -Ex $Ex
+    if ($Ex -isnot [System.IO.IOException]) { return $false }
+    $c = $Ex.HResult -band 0xFFFF
+    return (($c -eq 32) -or ($c -eq 33) -or ($c -eq 11))
+}
+
+# ------------------------------------------------------------------ petits outils
+function ConvertTo-NomEncode {
+    param([string]$Nom)
+    # encodage en pourcent de l'UTF-8 : tout octet hors A-Z a-z 0-9 - _ . ~ est encode
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($o in $script:Utf8.GetBytes($Nom)) {
+        if ((($o -ge 48) -and ($o -le 57)) -or (($o -ge 65) -and ($o -le 90)) -or (($o -ge 97) -and ($o -le 122)) -or ($o -eq 45) -or ($o -eq 95) -or ($o -eq 46) -or ($o -eq 126)) {
+            $null = $sb.Append([char]$o)
+        }
+        else {
+            $null = $sb.Append('%').Append($o.ToString('X2'))
+        }
+    }
+    return $sb.ToString()
+}
+
+function Get-Sha256Hex {
+    param([byte[]]$Octets)
+    $h = [System.Security.Cryptography.SHA256]::Create()
+    try { $brut = $h.ComputeHash($Octets) }
+    finally { $h.Dispose() }
+    return ([System.BitConverter]::ToString($brut) -replace '-', '').ToLowerInvariant()
+}
+
+function ConvertTo-Gzip {
+    param([byte[]]$Octets)
+    $ms = New-Object System.IO.MemoryStream
+    $gz = New-Object System.IO.Compression.GZipStream($ms, [System.IO.Compression.CompressionMode]::Compress, $true)
+    try { $gz.Write($Octets, 0, $Octets.Length) }
+    finally { $gz.Dispose() }
+    $res = $ms.ToArray()
+    $ms.Dispose()
+    return , $res
+}
+
+function Read-Fichier {
+    param([string]$Chemin)
+    # lecture entiere, en partageant lecture et ecriture (File.ReadAllBytes refuserait un fichier encore ouvert en ecriture)
+    $fs = New-Object System.IO.FileStream($Chemin, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $ms = New-Object System.IO.MemoryStream
+        $fs.CopyTo($ms)
+        $res = $ms.ToArray()
+        $ms.Dispose()
+    }
+    finally { $fs.Dispose() }
+    return , $res
+}
+
+function Get-DerniereLigne {
+    param([string]$Chemin)
+    # derniere ligne non vide (lue dans les 16 derniers Ko) ; $null si le fichier ne se lit pas
+    $fs = $null
+    try {
+        $fs = New-Object System.IO.FileStream($Chemin, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $n = [int][Math]::Min($fs.Length, 16384)
+        if ($n -eq 0) { return '' }
+        $null = $fs.Seek(-$n, [System.IO.SeekOrigin]::End)
+        $tampon = New-Object byte[] $n
+        $lu = 0
+        while ($lu -lt $n) {
+            $k = $fs.Read($tampon, $lu, $n - $lu)
+            if ($k -le 0) { break }
+            $lu += $k
+        }
+        $lignes = $script:Utf8.GetString($tampon, 0, $lu).Split("`n")
+        for ($i = $lignes.Length - 1; $i -ge 0; $i--) {
+            $l = $lignes[$i].TrimEnd("`r")
+            if ($l.Trim().Length -gt 0) { return $l }
+        }
+        return ''
+    }
+    catch { return $null }
+    finally { if ($null -ne $fs) { $fs.Dispose() } }
+}
+
+function Test-PartageSansEcriture {
+    param([string]$Chemin)
+    # vrai si le fichier s'ouvre en lecture en refusant l'ecriture aux autres : personne ne l'ecrit
+    $fs = $null
+    try {
+        $fs = New-Object System.IO.FileStream($Chemin, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+        return $true
+    }
+    catch { return $false }
+    finally { if ($null -ne $fs) { $fs.Dispose() } }
+}
+
+function Test-FichierFini {
+    param([System.IO.FileInfo]$Fi, $Cfg)
+    # Fini : derniere ligne F ; ou plus ecrit depuis stable_min minutes ET ouvrable avec un partage qui refuse l'ecriture
+    # (sur NTFS la date lue ne bouge pas tant que le hook tient son handle : l'age seul ne prouve rien) ; ou, en mode
+    # extinction, ouvrable ainsi (sans condition d'age).
+    $Fi.Refresh()
+    $der = Get-DerniereLigne -Chemin $Fi.FullName
+    if (($null -ne $der) -and $der.StartsWith("F`t", [System.StringComparison]::Ordinal)) { return $true }
+    $assezVieux = (([DateTime]::UtcNow - $Fi.LastWriteTimeUtc).TotalMinutes -gt $Cfg.StableMin)
+    if ($assezVieux -or ($script:Mode -eq 'extinction')) { return (Test-PartageSansEcriture -Chemin $Fi.FullName) }
+    return $false
+}
+
+function Test-Marqueur {
+    param([string]$Chemin)
+    foreach ($m in '.envoye', '.sansjoueur', '.refuse') {
+        if ([System.IO.File]::Exists($Chemin + $m)) { return $true }
+    }
+    return $false
+}
+
+function Write-Marqueur {
+    param([string]$Chemin, [string]$Suffixe, [string]$Code, [string]$Sha)
+    $ligne = (Get-DateIso) + ' ' + $Code
+    if ($Sha.Length -gt 0) { $ligne += ' ' + $Sha }
+    [System.IO.File]::WriteAllText($Chemin + $Suffixe, $ligne + "`n", $script:Utf8)
+}
+
+function Test-BorneAtteinte {
+    param($Cfg)
+    return (($script:Mode -eq 'extinction') -and ($script:Debut.Elapsed.TotalSeconds -ge $Cfg.BorneS))
+}
+
+# ------------------------------------------------------------------ la purge
+function Invoke-Purge {
+    param($Cfg)
+    # un marqueur plus vieux que purge_jours : le .rrlog correspondant et le marqueur sont supprimes. Rien d'autre.
+    $limite = [DateTime]::UtcNow.AddDays(-$Cfg.PurgeJours)
+    $di = New-Object System.IO.DirectoryInfo($Cfg.Dossier)
+    foreach ($mk in $di.GetFiles('*.rrlog.*')) {
+        if ($mk.Name -notmatch '(?i)\.rrlog\.(envoye|sansjoueur|refuse)$') { continue }
+        $mk.Refresh()
+        if ($mk.LastWriteTimeUtc -ge $limite) { continue }
+        $nomRr = $mk.Name -replace '(?i)\.(envoye|sansjoueur|refuse)$', ''
+        $rr = [System.IO.Path]::Combine($Cfg.Dossier, $nomRr)
+        try {
+            if ([System.IO.File]::Exists($rr)) { [System.IO.File]::Delete($rr) }
+            [System.IO.File]::Delete($mk.FullName)
+            Write-Journal $nomRr 'purge'
+        }
+        catch { Write-Journal $nomRr ('purge impossible : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name) }
+    }
+}
+
+# ------------------------------------------------------------------ l'envoi : un POST, le code de reponse seul compte
+function New-ClientHttp {
+    $h = New-Object System.Net.Http.HttpClientHandler
+    $h.AllowAutoRedirect = $false          # une redirection n'est pas une reponse du contrat : panne passagere
+    $c = New-Object System.Net.Http.HttpClient($h)
+    $c.Timeout = [TimeSpan]::FromSeconds(60)
+    return , $c
+}
+
+function Send-Rrlog {
+    param($Client, $Cfg, [string]$Nom, [string]$Sha, [byte[]]$Gz)
+    # rend le code HTTP, ou 0 si aucune reponse (connexion refusee, coupee, delai de 60 s...)
+    $req = $null
+    try {
+        $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Post, $Cfg.Adresse)
+        $null = $req.Headers.TryAddWithoutValidation('Authorization', 'Bearer ' + $Cfg.Jeton)
+        $null = $req.Headers.TryAddWithoutValidation('X-RR-Fichier', (ConvertTo-NomEncode -Nom $Nom))
+        $null = $req.Headers.TryAddWithoutValidation('X-RR-Sha256', $Sha)
+        $contenu = [System.Net.Http.ByteArrayContent]::new([byte[]]$Gz)
+        $contenu.Headers.ContentType = New-Object System.Net.Http.Headers.MediaTypeHeaderValue('application/gzip')
+        $req.Content = $contenu
+        $req.Headers.ExpectContinue = $true       # un 401 ou un 413 arrive avant le corps
+        $rep = $Client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+        try { return [int]$rep.StatusCode }
+        finally { $rep.Dispose() }
+    }
+    catch {
+        $e = $_.Exception
+        while ($null -ne $e.InnerException) { $e = $e.InnerException }
+        $msg = [string]$e.Message
+        if ($msg.Length -gt 200) { $msg = $msg.Substring(0, 200) }
+        $script:DerniereErreur = $e.GetType().Name + ' : ' + $msg
+        return 0
+    }
+    finally { if ($null -ne $req) { $req.Dispose() } }
+}
+
+# ------------------------------------------------------------------ une passe
+function Invoke-Passe {
+    param($Cfg)
+    $n = @{ envoye = 0; sansjoueur = 0; refuse = 0; echec = 0; attente = 0 }
+    Write-Journal '-' 'passe : debut'
+    Invoke-Purge -Cfg $Cfg
+
+    $di = New-Object System.IO.DirectoryInfo($Cfg.Dossier)
+    $liste = New-Object System.Collections.ArrayList
+    foreach ($f in $di.GetFiles('*.rrlog')) {
+        if ($f.Name.EndsWith('.rrlog', [System.StringComparison]::OrdinalIgnoreCase) -and (-not (Test-Marqueur -Chemin $f.FullName))) {
+            $f.Refresh()
+            $null = $liste.Add($f)
+        }
+    }
+    $fichiers = @($liste | Sort-Object -Property LastWriteTimeUtc, Name)
+
+    $client = $null
+    try {
+        foreach ($fi in $fichiers) {
+            if (Test-BorneAtteinte -Cfg $Cfg) { Write-Journal '-' 'borne atteinte : plus aucun envoi ne commence'; break }
+            $nom = $fi.Name
+            try {
+                if (-not (Test-FichierFini -Fi $fi -Cfg $Cfg)) {
+                    $n.attente++
+                    Write-Journal $nom 'en cours : laisse pour une passe suivante'
+                    continue
+                }
+                $octets = Read-Fichier -Chemin $fi.FullName
+                $texte = $script:Utf8.GetString($octets)
+                if (-not [regex]::IsMatch($texte, '(?m)^J\t[^\t\r\n]*\t[^\t\r\n]*\tconnexion(?:\t|\r|$)')) {
+                    Write-Marqueur -Chemin $fi.FullName -Suffixe '.sansjoueur' -Code '-' -Sha ''
+                    $n.sansjoueur++
+                    Write-Journal $nom 'sans joueur : ne part pas'
+                    continue
+                }
+                $texte = $null
+                if (Test-BorneAtteinte -Cfg $Cfg) { Write-Journal '-' 'borne atteinte : plus aucun envoi ne commence'; break }
+                $sha = Get-Sha256Hex -Octets $octets
+                $gz = ConvertTo-Gzip -Octets $octets
+                if ($null -eq $client) { $client = New-ClientHttp }
+                $code = Send-Rrlog -Client $client -Cfg $Cfg -Nom $nom -Sha $sha -Gz $gz
+                if (($code -eq 201) -or ($code -eq 200)) {
+                    Write-Marqueur -Chemin $fi.FullName -Suffixe '.envoye' -Code ([string]$code) -Sha $sha
+                    $n.envoye++
+                    if ($code -eq 201) { Write-Journal $nom 'envoye 201' } else { Write-Journal $nom 'envoye 200 (deja recu)' }
+                }
+                elseif (($code -eq 413) -or ($code -eq 422)) {
+                    Write-Marqueur -Chemin $fi.FullName -Suffixe '.refuse' -Code ([string]$code) -Sha ''
+                    $n.refuse++
+                    Write-Journal $nom ('refuse ' + $code + ' : ne repart plus')
+                }
+                elseif ($code -eq 401) {
+                    Write-Journal $nom 'jeton refuse 401 : la passe s arrete'
+                    break
+                }
+                else {
+                    $n.echec++
+                    if ($code -eq 0) { Write-Journal $nom ('echec : aucune reponse (' + $script:DerniereErreur + '), repartira a la passe suivante') }
+                    else { Write-Journal $nom ('echec : reponse ' + $code + ', repartira a la passe suivante') }
+                }
+            }
+            catch {
+                $n.echec++
+                Write-Journal $nom ('erreur : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ', repartira a la passe suivante')
+            }
+        }
+    }
+    finally { if ($null -ne $client) { $client.Dispose() } }
+    Write-Journal '-' ('passe : fin, envoyes ' + $n.envoye + ', sans joueur ' + $n.sansjoueur + ', refuses ' + $n.refuse + ', echecs ' + $n.echec + ', en cours ' + $n.attente)
+}
+
+function Invoke-Envoi {
+    try { $cfg = Get-ConfigurationEnvoi -Chemin $Config }
+    catch {
+        Write-Journal '-' $_.Exception.Message
+        $script:CodeSortie = 2
+        return
+    }
+    $script:Jeton = $cfg.Jeton
+    $verrou = $null
+    try {
+        $verrou = New-Object System.IO.FileStream((Join-Path $script:DossierScript 'readyroom_envoi.verrou'), [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    }
+    catch {
+        if (Test-ViolationPartage -Ex $_.Exception) {
+            Write-Journal '-' 'une autre passe est en cours : rien a faire'
+            $script:CodeSortie = 0
+        }
+        else {
+            [Console]::Error.WriteLine('readyroom_envoi : le verrou est impossible (' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ') : rien n est envoye')
+            $script:CodeSortie = 1
+        }
+        return
+    }
+    try {
+        if (-not (Test-Journal)) {
+            $script:CodeSortie = 1
+            return
+        }
+        Invoke-Passe -Cfg $cfg
+        $script:CodeSortie = 0
+    }
+    finally { $verrou.Dispose() }
+}
+
+try { Invoke-Envoi }
+catch {
+    $script:CodeSortie = 1
+    Write-Journal '-' ('erreur interne : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name)
+}
+exit $script:CodeSortie

@@ -1,0 +1,45 @@
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+      - 'lot/**'
+      - 'release/**'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  bancs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lua 5.1
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.1
+
+      - name: Versions
+        run: |
+          python3 --version
+          lua5.1 -v
+          pwsh --version
+
+      - name: Agent bench
+        run: bash banc/lancer_banc.sh
+
+      - name: Upload bench
+        run: bash banc/envoi/lancer_banc_envoi.sh
+
+      - name: Assistant bench
+        run: bash banc/assistant/lancer_banc_assistant.sh
+
+      - name: Tools tests (branch cleanup)
+        run: python3 -B -m unittest discover -s outils/tests -v
+
+      - name: Tools tests (release)
+        run: python3 -B -m unittest discover -s tools/tests -v

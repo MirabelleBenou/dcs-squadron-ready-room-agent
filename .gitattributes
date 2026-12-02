@@ -1,0 +1,11 @@
+# Hors de l'archive de remise (git archive) : l'outillage. L'archive d'un
+# commit = ce que reçoit l'administrateur du serveur, à l'octet.
+banc/               export-ignore
+outils/             export-ignore
+tools/              export-ignore
+.github/            export-ignore
+.gitattributes      export-ignore
+
+# Fins de ligne : ne pas normaliser — readyroom_agent.lua se remet tel quel.
+*.zip  binary
+*.cmd eol=crlf

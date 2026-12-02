@@ -1,0 +1,94 @@
+![Squadron Ready Room Agent](.github/marque/banniere-ready-room-agent.png)
+
+# Squadron Ready Room Agent
+
+**The DCS World server agent of the Squadron Ready Room** — it records every mission on a dedicated server to a
+`.rrlog` file and sends it to a Ready Room.
+
+*[Version française](README.fr.md)*
+
+![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078d6)
+
+## What it does
+
+- **Recording** — a single Lua hook, `readyroom_agent.lua`, writes one text file per mission, a `.rrlog`: positions,
+  events (shots, hits, kills, take-offs, landings), connected players, fuel and loadout, weather, and the agent's own
+  load on the server. The agent itself uses no network, does not modify `MissionScripting.lua` and writes only to its
+  own folder, `Logs\ReadyRoom\`.
+- **Upload to a Ready Room** — an optional, separate script, run by a Windows scheduled task, posts each finished
+  `.rrlog` to your [Squadron Ready Room](https://github.com/MirabelleBenou/dcs-squadron-ready-room), compressed, over
+  HTTPS, with a token specific to your server. The Ready Room builds the mission debriefings from it.
+- **The administrator's assistant** — a small Windows window (`ReadyRoom_Assistant.cmd`) that shows the state of each
+  piece with a green, orange, red or grey light, and does the work for you: install or update, test the link with the
+  Ready Room, run an upload pass now, save a diagnostic, uninstall.
+
+## What you need
+
+- a dedicated DCS World server on **Windows 10 or 11**, with **Windows PowerShell 5.1** (included with Windows);
+- a **Ready Room** and the **agent token** its administrator gives you for your server;
+- the Windows account that runs DCS, and administrator rights once, to register the scheduled task.
+
+## Installation
+
+The archive `ReadyRoom-Agent-RRA-V<x.y.z>.zip` is attached to each [release](https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent/releases), with its SHA-256 in the
+release notes.
+
+1. **Unzip the archive into a folder of your own**, under your profile (for example `C:\Users\<account>\ReadyRoom\`),
+   never under `Program Files` and never on a network path. Do not move the folder afterwards: the scheduled task
+   points to it.
+2. **Sign in to Windows with the account that runs DCS.**
+3. **Double-click `ReadyRoom_Assistant.cmd`** and accept the administrator prompt (needed for the scheduled task). If
+   Windows warns that the file comes from the Internet, choose “Run”.
+4. **Enter your Ready Room's address and the token**, keep the agent and the upload ticked, then click **Install or
+   update**. The assistant installs the hook, writes the upload configuration, registers the task and tests the link
+   without sending anything.
+5. **Restart DCS completely** (hooks are read only at startup), then click **Refresh**: the lights turn green.
+
+The detailed guide — manual installation, settings, how to read the log, measuring the impact on your server — is
+[`README_ADMIN.md`](README_ADMIN.md) (in French).
+
+## Data collected
+
+A `.rrlog` holds what happens on the server during a mission, **including the names and DCS identifiers of the
+players who connect**. The exact content, line by line, is documented in [`FORMAT_RRLOG_v4.md`](FORMAT_RRLOG_v4.md)
+(in French).
+
+Files are sent **only** to the Ready Room configured on your server, over HTTPS with your token; the agent sends
+nothing itself, and a file in which no player connected is not sent. Nothing is sent anywhere else, no code is
+downloaded, and without the upload script nothing leaves the server. Sent files are deleted from the server 30 days
+after they were sent; a file that was not sent is never deleted.
+
+## Uninstalling
+
+With the assistant: **Uninstall** (it asks what to remove: the task, the agent and, if you tick it, the upload
+configuration with its token and the recordings), then restart DCS. By hand: delete `readyroom_agent.lua` from
+`Scripts\Hooks\` in the server's Saved Games folder and restart DCS; if you installed the upload, remove its task with
+`installer_envoi.ps1 -Desinstaller` (see [`README_ADMIN.md`](README_ADMIN.md), section 7). You can then delete the
+`Logs\ReadyRoom\` folder.
+
+## License
+
+[GNU AGPL-3.0-or-later](LICENSE) — free to use, modify and share, commercial use included, **provided the source code
+of your version is published under the same licence**. Every interface must keep the credit line “Based on Squadron
+Ready Room Agent by MirabelleBenou and the 4th VEAW virtual wing — https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent” (an additional term under section 7(b), see
+[`LICENSE`](LICENSE)).
+
+## Credits
+
+Squadron Ready Room insignia: original artwork of the project; lettering from Oswald (SIL Open Font License 1.1), converted to outlines. The licence of the font is in [`.github/marque/OFL-Oswald.txt`](.github/marque/OFL-Oswald.txt).
+
+Built for the DCS World virtual aviation community.
+
+## The Squadron Ready Room family
+
+- **[Squadron Ready Room](https://github.com/MirabelleBenou/dcs-squadron-ready-room)** — the web portal of the
+  squadron, which receives what this agent records;
+- **[DCS Mission Plan](https://github.com/MirabelleBenou/dcs-mission-plan)** — mission planning and briefing;
+- **[DCS Mission Tools](https://github.com/MirabelleBenou/dcs-mission-tools)** — mission file editing;
+- **[DCS Airfield Charts](https://github.com/MirabelleBenou/dcs-airfield-charts)** — airfield charts.
+
+Changes, release by release: [`CHANGELOG.md`](CHANGELOG.md).
+
+---
+
+*This project is not affiliated with or endorsed by Eagle Dynamics, the developers of DCS World.*

@@ -1,0 +1,1010 @@
+#!/usr/bin/env python3
+"""Banc de l'assistant (versions 0.2.1 à 0.2.3) : joue chaque scenario et imprime le tableau.
+
+Usage : python3 -B portes_assistant.py            (PWSH = chemin de pwsh, par defaut `pwsh`)
+
+Chaque scenario vit dans un dossier temporaire neuf (le « monde ») :
+  <monde>/<paquet>/    un faux paquet : copie de la branche (readyroom_agent.lua, envoi/, assistant/, le .cmd). Dans la copie de
+                       assistant/noyau.ps1, la zone PLATEFORME (planificateur, processus, profils, psscripts.ini)
+                       est remplacee par banc/assistant/doublures.ps1 ; rien d'autre n'est change. Le chemin porte une espace et
+                       une apostrophe : les guillemets comptent.
+  <monde>/profil/      un faux profil Windows : Saved Games\\DCS..., dcs.log, hooks, .rrlog et marqueurs
+  <monde>/E/           (porte « saved games ») un « Saved Games » deplace hors du profil, que la doublure du registre designe
+  <monde>/ancien/      l'ancien dossier d'une tache en place (scenario « autre dossier »)
+  <monde>/ctrl/        l'etat des doublures (monde.json), le journal de leurs appels : hors de l'audit
+PowerShell est lance avec un environnement vide (pas de proxy, pas de secret) et un HOME hors du monde.
+Le faux serveur de l'envoi (banc/envoi/faux_serveur.py) tient la route ; il garde ce qu'il recoit.
+Code de sortie : 1 s'il reste au moins un ecart.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+ici = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(ici), "envoi"))
+from faux_serveur import FauxServeur  # noqa: E402
+
+RACINE = os.environ.get("AGENT_RACINE") or os.path.dirname(os.path.dirname(ici))     # AGENT_RACINE=<copie> : jouer une autre copie (mutations)
+PWSH = os.environ.get("PWSH") or "pwsh"
+ENVOI_BANC = os.path.join(RACINE, "banc", "envoi")
+HARNAIS = os.path.join(ici, "essai_assistant.ps1")
+ANALYSE = os.path.join(ENVOI_BANC, "analyse_ast.ps1")
+ESSAI_CONFIG = os.path.join(ENVOI_BANC, "essai_config.ps1")
+FICHIERS_ASSISTANT = ["assistant.ps1", "noyau.ps1", "textes.ps1"]
+COMPTE = "SERVEUR\\dcs"
+JETON = "JETON-DU-BANC-123"
+ROUTE = "/api/agent/rrlog"
+MAINTENANT = int(time.time())
+H = 3600
+J = 86400
+
+lignes = []             # (porte, attendu, mesure, verdict)
+VIOLATIONS = []         # ce que l'assistant a touche hors de ses droits (porte « ce qu'il touche »)
+REQUETES_MAUVAISES = []
+NB_RUNS = [0]
+TEXTE_VU = []           # tout ce que le banc a lu comme sortie, hors configuration : la porte « diagnostic » y cherche le jeton
+JETONS_A_CHERCHER = set()
+TMPS = []
+
+
+def ajoute(porte, attendu, mesure, ok):
+    lignes.append((porte, attendu, str(mesure), "OK" if ok else "ECART"))
+
+
+def lire(chemin, mode="rb"):
+    with open(chemin, mode) as f:
+        return f.read()
+
+
+def sha256_fichier(chemin):
+    return hashlib.sha256(lire(chemin)).hexdigest()
+
+
+def rel(p, base):
+    return os.path.relpath(p, base).replace(os.sep, "/")
+
+
+def instantane(racine, sauf=("ctrl", "home")):
+    d = {}
+    for dp, dn, fn in os.walk(racine):
+        if dp == racine:
+            dn[:] = [x for x in dn if x not in sauf]
+        for n in dn:
+            d[rel(os.path.join(dp, n), racine)] = ("d",)
+        for n in fn:
+            p = os.path.join(dp, n)
+            st = os.stat(p)
+            d[rel(p, racine)] = ("f", st.st_size, st.st_mtime_ns, hashlib.sha1(lire(p)).hexdigest())
+    return d
+
+
+def differences(avant, apres):
+    res = {}
+    for k in sorted(set(avant) | set(apres)):
+        a, b = avant.get(k), apres.get(k)
+        if a != b:
+            res[k] = "cree" if a is None else ("supprime" if b is None else "modifie")
+    return res
+
+
+def port_libre():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def serveur(jeton=JETON, **kw):
+    s = FauxServeur(jeton=jeton)
+    s.regler(**kw)
+    s.demarrer()
+    return s
+
+
+def contenu_rrlog(fini=True):
+    L = ["H\trrlog\t4\t0.2.0\tMission test\tCaucasus\t1985-06-15\t28800\t2026-11-26T01:00:00Z",
+         "J\t5.000\t2026-11-26T01:00:05Z\tconnexion\t2\tPilote\tucid-0001\t2\t"]
+    if fini:
+        L.append("F\t2026-11-26T02:00:00Z\t3600.000\tfin\tH=1,C=9,J=1,O=0,P=0,E=0,D=0,S=60,Z=0,M=0,A=0")
+    return ("\n".join(L) + "\n").encode("utf-8")
+
+
+def pose_age(chemin, secondes):
+    t = MAINTENANT - secondes
+    os.utime(chemin, (t, t))
+
+
+class Monde:
+    """Un monde de banc : un faux paquet, un faux profil, l'etat des doublures."""
+
+    def __init__(self, nom_paquet="paquet d'essai", sous_paquet=None, instances=("DCS.server",), langue="fr", compte=COMPTE):
+        self.racine = tempfile.mkdtemp(prefix="rrassist_")
+        TMPS.append(self.racine)
+        self.compte, self.langue = compte, langue
+        self.ctrl = os.path.join(self.racine, "ctrl")
+        self.home = os.path.join(self.racine, "home")
+        self.profil = os.path.join(self.racine, "profil")
+        self.ancien = os.path.join(self.racine, "ancien")
+        self.sg = os.path.join(self.profil, "Saved Games")      # le dossier Saved Games CHOISI (peut etre deplace hors du profil)
+        self.env_extra = {}
+        base = os.path.join(self.racine, sous_paquet) if sous_paquet else self.racine
+        self.paquet = os.path.join(base, nom_paquet)
+        for d in (self.ctrl, self.home, os.path.join(self.home, "tmp"), os.path.join(self.profil, "Saved Games"), self.paquet):
+            os.makedirs(d, exist_ok=True)
+        self.cwd = os.path.join(self.racine, "cwd")
+        os.makedirs(self.cwd)
+        self._copie_paquet(self.paquet)
+        self.inst = {}
+        for n in instances:
+            self.ajoute_instance(n)
+        self.monde = {
+            "identite": compte, "profil": self.profil, "saved_games_brut": None, "processus": [], "tache": None, "psscripts": None,
+            "machine": {"Machine": "SERVEUR", "Windows": "Windows Server 2019 Standard 10.0.17763 (build 17763)", "PowerShell": "5.1.17763.1", "Politiques": []},
+            "passe_lignes": [], "journal_passe": os.path.join(self.paquet, "envoi", "readyroom_envoi.log"),
+        }
+        self.ecrire_monde()
+
+    # ---- le faux paquet
+    def _copie_paquet(self, dest):
+        os.makedirs(os.path.join(dest, "envoi"), exist_ok=True)
+        os.makedirs(os.path.join(dest, "assistant"), exist_ok=True)
+        shutil.copy(os.path.join(RACINE, "readyroom_agent.lua"), dest)
+        for f in os.listdir(os.path.join(RACINE, "envoi")):
+            shutil.copy(os.path.join(RACINE, "envoi", f), os.path.join(dest, "envoi"))
+        shutil.copy(os.path.join(RACINE, "ReadyRoom_Assistant.cmd"), dest)
+        for f in FICHIERS_ASSISTANT:
+            shutil.copy(os.path.join(RACINE, "assistant", f), os.path.join(dest, "assistant"))
+        noyau = os.path.join(dest, "assistant", "noyau.ps1")
+        t = lire(noyau).decode("utf-8")
+        i, j = t.index("#region PLATEFORME\n"), t.index("#endregion PLATEFORME\n")
+        doubles = lire(os.path.join(ici, "doublures.ps1")).decode("utf-8")
+        t = t[:i] + doubles + "\n" + t[j:]
+        with open(noyau, "wb") as f:
+            f.write(t.encode("utf-8"))      # le BOM de tete est conserve par le decodage utf-8 (U+FEFF en tete du texte)
+
+    def ancien_dossier(self, avec_config=None, jeton="JETON-B", **cfg):
+        """L'ancien dossier d'une tache en place : un envoi/ avec son script et, si on le donne, sa configuration."""
+        env = os.path.join(self.ancien, "envoi")
+        os.makedirs(env, exist_ok=True)
+        for f in ("readyroom_envoi.ps1", "installer_envoi.ps1"):
+            shutil.copy(os.path.join(RACINE, "envoi", f), env)
+        if avec_config:
+            c = {"adresse": avec_config, "jeton": jeton, "dossier": os.path.join(self.inst_chemin(), "Logs", "ReadyRoom")}
+            c.update(cfg)
+            with open(os.path.join(env, "readyroom_envoi.json"), "w", encoding="utf-8") as f:
+                json.dump(c, f)
+        return env
+
+    def inst_chemin(self, nom="DCS.server"):
+        return os.path.join(self.sg, nom)
+
+    def ajoute_instance(self, nom, age_log=None, avec_logs=True, avec_config=False):
+        p = self.inst_chemin(nom)
+        os.makedirs(p, exist_ok=True)
+        if avec_config:
+            os.makedirs(os.path.join(p, "Config"), exist_ok=True)
+        if avec_logs:
+            os.makedirs(os.path.join(p, "Logs"), exist_ok=True)
+            log = os.path.join(p, "Logs", "dcs.log")
+            with open(log, "w", encoding="utf-8") as f:
+                f.write("2026-11-26 01:00:00.000 INFO    DCS: demarrage\n")
+            pose_age(log, age_log if age_log is not None else 3600)
+        self.inst[nom] = p
+        return p
+
+    # ---- l'etat des doublures
+    def ecrire_monde(self):
+        with open(os.path.join(self.ctrl, "monde.json"), "w", encoding="utf-8") as f:
+            json.dump(self.monde, f)
+
+    def tache(self, **kw):
+        """Pose la « tache » : par defaut celle du paquet, ce compte, S4U, prete, dernier resultat 0."""
+        script = os.path.join(self.paquet, "envoi", "readyroom_envoi.ps1")
+        t = {"Lisible": True, "Existe": True, "Etat": "Ready", "Compte": self.compte, "Connexion": "S4U", "Execute": "powershell.exe",
+             "Arguments": '-NoProfile -ExecutionPolicy Bypass -File "' + script + '"', "DernierResultat": 0,
+             "DernierLancement": MAINTENANT - 300, "ProchainLancement": MAINTENANT + 300}
+        if "script" in kw:
+            t["Arguments"] = '-NoProfile -ExecutionPolicy Bypass -File "' + kw.pop("script") + '"'
+        t.update(kw)
+        self.monde["tache"] = t
+        self.ecrire_monde()
+
+    def processus(self, *liste):
+        self.monde["processus"] = [{"Nom": n, "Compte": self.compte, "Debut": MAINTENANT - age} for n, age in liste]
+        self.ecrire_monde()
+
+    def appels(self):
+        p = os.path.join(self.ctrl, "appels.jsonl")
+        if not os.path.exists(p):
+            return []
+        return [json.loads(l) for l in lire(p, "r").splitlines() if l.strip()]
+
+    # ---- les fichiers du monde
+    def hook_en_place(self, nom="DCS.server", version=None, mode=None):
+        d = os.path.join(self.inst_chemin(nom), "Scripts", "Hooks")
+        os.makedirs(d, exist_ok=True)
+        t = lire(os.path.join(self.paquet, "readyroom_agent.lua")).decode("latin-1")
+        if version:
+            t = t.replace('local RR_VERSION = "1.0.0"', 'local RR_VERSION = "%s"' % version)
+        if mode:
+            t = re.sub(r'(?m)^(\s*MODE\s*=\s*)"[a-z]+"', lambda m: m.group(1) + '"%s"' % mode, t, count=1)
+        p = os.path.join(d, "readyroom_agent.lua")
+        with open(p, "wb") as f:
+            f.write(t.encode("latin-1"))
+        pose_age(p, 3600)
+        return p
+
+    def config_paquet(self, **kw):
+        c = {"adresse": "http://127.0.0.1:9" + ROUTE, "jeton": JETON, "dossier": os.path.join(self.inst_chemin(), "Logs", "ReadyRoom")}
+        c.update(kw)
+        c = {k: v for k, v in c.items() if v is not None}
+        p = os.path.join(self.paquet, "envoi", "readyroom_envoi.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(c, f)
+        return p
+
+    def rrlog(self, nom, marqueur=None, age_s=300, fini=True, instance="DCS.server"):
+        d = os.path.join(self.inst_chemin(instance), "Logs", "ReadyRoom")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, nom)
+        with open(p, "wb") as f:
+            f.write(contenu_rrlog(fini))
+        pose_age(p, age_s)
+        if marqueur:
+            with open(p + "." + marqueur, "w") as f:
+                f.write("2026-11-26T01:30:00Z 201\n")
+            pose_age(p + "." + marqueur, age_s)
+        return p
+
+    def journal(self, lignes_, chemin=None):
+        p = chemin or os.path.join(self.paquet, "envoi", "readyroom_envoi.log")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("".join(l + "\n" for l in lignes_))
+        return p
+
+    # ---- l'execution
+    def env(self):
+        return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.home, "TMPDIR": os.path.join(self.home, "tmp"),
+                "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1", "LANG": "C.UTF-8",
+                "RR_BANC_MONDE": os.path.join(self.ctrl, "monde.json"), "RR_BANC_APPELS": os.path.join(self.ctrl, "appels.jsonl"), **self.env_extra}
+
+    def autorises(self):
+        """Ce que l'assistant peut creer ou modifier (§3.11) : la configuration et les diagnostics du paquet, le hook et ses
+        dossiers, le dossier Logs\\ReadyRoom ; et le journal de l'envoi, que seule la doublure de la tache ecrit."""
+        p = re.escape(rel(self.paquet, self.racine))
+        i = re.escape(rel(self.sg, self.racine))      # sous le dossier Saved Games choisi, ou qu'il soit : jamais sous le seul profil
+        return [p + r"/envoi/readyroom_envoi\.json", p + r"/diagnostic_\d{8}-\d{6}\.txt", p + r"/envoi/readyroom_envoi\.log",
+                i + r"/[^/]+/Scripts", i + r"/[^/]+/Scripts/Hooks", i + r"/[^/]+/Scripts/Hooks/readyroom_agent\.lua",
+                i + r"/[^/]+/Logs/ReadyRoom"]
+
+    def jouer(self, ops, supprimables=(), exiger_inchange=False, timeout=300):
+        """Joue une suite d'operations dans UN processus PowerShell ; rend (sorties, differences, sortie brute).
+        supprimables : motifs des seules suppressions permises (cases du §3.8)."""
+        sc = {"paquet": self.paquet, "compte": self.compte, "langue": self.langue, "ops": ops}
+        scp, sop = os.path.join(self.ctrl, "scenario.json"), os.path.join(self.ctrl, "sortie.json")
+        with open(scp, "w", encoding="utf-8") as f:
+            json.dump(sc, f)
+        if os.path.exists(sop):
+            os.remove(sop)
+        avant = instantane(self.racine)
+        p = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", HARNAIS, scp, sop], cwd=self.cwd, env=self.env(),
+                           capture_output=True, timeout=timeout)
+        apres = instantane(self.racine)
+        NB_RUNS[0] += 1
+        brut = (p.stdout + p.stderr).decode("utf-8", "replace")
+        diff = differences(avant, apres)
+        ok_re = [re.compile("^" + x + "$") for x in self.autorises()]
+        sup_re = [re.compile("^" + x + "$") for x in supprimables]
+        for k, etat in diff.items():
+            if etat == "supprime":
+                if not any(r.match(k) for r in sup_re):
+                    VIOLATIONS.append(f"[{NB_RUNS[0]}] {k} supprime")
+            elif not any(r.match(k) for r in ok_re):
+                VIOLATIONS.append(f"[{NB_RUNS[0]}] {k} {etat}")
+        if exiger_inchange and diff:
+            pass
+        sortie = json.load(open(sop, encoding="utf-8-sig")) if os.path.exists(sop) else {"ok": False, "erreur": "pas de sortie : " + brut[:300], "sorties": []}
+        TEXTE_VU.append(brut)
+        TEXTE_VU.append(json.dumps(sortie, ensure_ascii=False))
+        for f in os.listdir(self.paquet):
+            if f.startswith("diagnostic_"):
+                TEXTE_VU.append(lire(os.path.join(self.paquet, f), "r"))
+        return sortie, diff, brut
+
+    def op(self, ops, **kw):
+        s, diff, brut = self.jouer(ops, **kw)
+        return s, diff
+
+    def verifie_requetes(self, srv, attendu):
+        """Aucune requete autre que la sonde : un POST, sans X-RR-Fichier ni X-RR-Sha256, au corps vide."""
+        for rec in srv.recus:
+            h = rec["entetes"]
+            if rec["methode"] != "POST" or "X-RR-Fichier" in h or "X-RR-Sha256" in h or rec["brut"]:
+                REQUETES_MAUVAISES.append(f"{rec['methode']} {rec['chemin']}")
+        return len(srv.recus) == attendu
+
+
+def etat(sortie, i_op, cle):
+    for e in sortie["sorties"][i_op]["r"]:
+        if e["Cle"] == cle:
+            return e
+    raise KeyError(cle)
+
+
+def pwsh_json(argv, env=None, timeout=120):
+    p = subprocess.run([PWSH, "-NoProfile", "-NonInteractive"] + argv, capture_output=True, timeout=timeout,
+                       env=env or {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tempfile.gettempdir(), "DOTNET_NOLOGO": "1",
+                                   "POWERSHELL_TELEMETRY_OPTOUT": "1"})
+    return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace")
+
+
+def ast(chemin):
+    rc, out = pwsh_json(["-File", ANALYSE, chemin])
+    return json.loads(out)
+
+
+# ================================================================== analyse statique : syntaxe, 5.1, encodage, textes
+CHEMINS = {f: os.path.join(RACINE, "assistant", f) for f in FICHIERS_ASSISTANT}
+CMD = os.path.join(RACINE, "ReadyRoom_Assistant.cmd")
+OCTETS = {f: lire(p) for f, p in CHEMINS.items()}
+ASTS = {f: ast(p) for f, p in CHEMINS.items()}
+
+ajoute("syntaxe", "le parseur de PowerShell lit les trois .ps1 d'assistant/ sans erreur",
+       " ; ".join(f"{f} : {len(ASTS[f]['erreurs'])} erreur(s)" for f in FICHIERS_ASSISTANT),
+       all(not ASTS[f]["erreurs"] for f in FICHIERS_ASSISTANT))
+
+PS7_TYPES = {"TernaryExpressionAst", "PipelineChainAst", "NullConditionalMemberAccessAst", "NullConditionalIndexExpressionAst"}
+PS7_JETONS = {"QuestionQuestion", "QuestionQuestionEquals", "QuestionDot", "QuestionLBracket", "AndAnd", "OrOr", "Question"}
+PS7_PARAMS = {"Parallel", "SkipCertificateCheck", "SkipHttpErrorCheck", "AsHashtable", "AsByteStream", "Depth", "ThrottleLimit",
+              "NoProxy", "SslProtocol", "Authentication", "Token", "ResponseHeadersVariable"}
+PS7_TEXTE = [r"ToHexString", r"HashData", r"\[(System\.)?IO\.Path\]::Join\(", r"GetRelativePath", r"\$IsWindows", r"\$IsLinux",
+             r"\$IsMacOS", r"\$IsCoreCLR", r"\$PSStyle", r"Get-Error", r"Join-String", r"Test-Json", r"utf8NoBOM", r"::Move\([^)]*,[^)]*,",
+             r"Get-Date\s+-AsUTC", r"-AsUTC", r"-Parallel", r"-SkipCertificateCheck", r"-SkipHttpErrorCheck", r"\[ordered\]\s*@\{\s*\}\s*\|\s*ConvertTo-Json -AsArray"]
+mauvais = []
+for f in FICHIERS_ASSISTANT:
+    a, txt = ASTS[f], OCTETS[f].decode("utf-8-sig")
+    for k in sorted(PS7_TYPES & set(a["types"])):
+        mauvais.append(f"{f} : {k}")
+    for k in sorted(PS7_JETONS & set(a["jetons"])):
+        mauvais.append(f"{f} : jeton {k}")
+    for k in sorted(PS7_PARAMS & set(a["params"])):
+        mauvais.append(f"{f} : -{k}")
+    if a["clean"]:
+        mauvais.append(f"{f} : bloc clean")
+    for rx in PS7_TEXTE:
+        if re.search(rx, txt):
+            mauvais.append(f"{f} : {rx}")
+ajoute("5.1", "l'arbre syntaxique des trois .ps1 n'a aucune construction propre à PowerShell 7 (ni ?? ?. ternaire && || -Parallel -SkipCertificateCheck -SkipHttpErrorCheck…) ni paramètre interdit, ni API .NET absente de 5.1",
+       "aucune" if not mauvais else "; ".join(mauvais), not mauvais)
+
+# encodage : les trois .ps1 en UTF-8 avec BOM ; le .cmd en ASCII, CRLF ; .gitattributes
+enc = []
+for f in FICHIERS_ASSISTANT:
+    b = OCTETS[f]
+    if not b.startswith(b"\xef\xbb\xbf"):
+        enc.append(f"{f} : pas de BOM")
+    try:
+        b.decode("utf-8")
+    except UnicodeDecodeError:
+        enc.append(f"{f} : UTF-8 invalide")
+cmd_b = lire(CMD)
+if any(x >= 128 for x in cmd_b):
+    enc.append("cmd : octet hors ASCII")
+if cmd_b.count(b"\n") != cmd_b.count(b"\r\n") or b"\r" not in cmd_b:
+    enc.append("cmd : fins de ligne non CRLF")
+utiles = [l for l in cmd_b.decode("ascii", "replace").splitlines() if l.strip() and not l.lower().startswith("@echo")]
+cmd_cmd = [l for l in utiles if "powershell.exe" in l.lower()]
+if len(cmd_cmd) != 1 or cmd_cmd[0] != 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0assistant\\assistant.ps1" %*' or not any(l.strip() == "if errorlevel 1 pause" for l in utiles):
+    enc.append(f"cmd : commande {cmd_cmd}")
+ga = lire(os.path.join(RACINE, ".gitattributes"), "r").splitlines()
+if "*.cmd eol=crlf" not in [l.strip() for l in ga]:
+    enc.append(".gitattributes : ligne *.cmd eol=crlf absente")
+ajoute("encodage", "les trois .ps1 en UTF-8 avec BOM ; le .cmd en ASCII, CRLF, une seule commande utile et une pause si PowerShell rend un code non nul ; .gitattributes porte *.cmd eol=crlf",
+       "conforme" if not enc else "; ".join(enc), not enc)
+
+# textes : mêmes clés, aucune valeur vide, libellés au mot près, toutes les clés utilisées existent
+LIBELLES = {
+    "titre": ("Ready Room — assistant de l'agent", "Ready Room — agent assistant"), "instance": ("Instance DCS", "DCS instance"),
+    "agent": ("Agent (hook)", "Agent (hook)"), "envoi": ("Envoi", "Upload"), "tache": ("Tâche planifiée", "Scheduled task"),
+    "rr": ("Ready Room", "Ready Room"), "envois": ("Derniers envois", "Recent uploads"), "extinction": ("Envoi à l'extinction", "Upload at shutdown"),
+    "installer": ("Installer ou mettre à jour", "Install or update"), "tester": ("Tester la liaison", "Test the connection"),
+    "passe": ("Lancer une passe", "Run a pass now"), "diagnostic": ("Enregistrer le diagnostic", "Save diagnostics"),
+    "desinstaller": ("Désinstaller", "Uninstall"), "actualiser": ("Actualiser", "Refresh"), "resultat": ("Résultat", "Result"),
+    "adresse": ("Adresse de la Ready Room", "Ready Room address"),
+    "adresse_aide": ("La racine suffit : l'assistant ajoute /api/agent/rrlog.", "The root is enough: the assistant adds /api/agent/rrlog."),
+    "jeton": ("Jeton", "Token"),
+    "jeton_aide": ("Remis par l'escadre. Vide = garder l'actuel. Jamais affiché ni copié.", "Given by the air wing. Empty = keep the current one. Never shown or copied."),
+    "compte": ("Compte de la tâche", "Task account"), "paquet": ("Dossier du paquet", "Package folder"),
+    "case_agent": ("l'agent (hook)", "the agent (hook)"), "case_envoi": ("l'envoi et sa tâche", "the upload and its task"),
+}
+rc, out = pwsh_json(["-Command", ". '" + CHEMINS["textes.ps1"] + "'; ConvertTo-Json -InputObject (Get-TablesTextes) -Depth 4"])
+tables = json.loads(out)
+fr_, en_ = tables["fr"], tables["en"]
+manque_cles = sorted(set(fr_) ^ set(en_))
+vides = sorted(k for t_ in (fr_, en_) for k, v in t_.items() if not str(v).strip())
+ecart_lib = [k for k, (f, e) in LIBELLES.items() if fr_.get(k) != f or en_.get(k) != e]
+sources = "".join(OCTETS[f].decode("utf-8-sig") for f in ("assistant.ps1", "noyau.ps1"))
+utilisees = set(re.findall(r"""(?:Get-Texte \$\w+|\bT) '([a-z_0-9]+)'""", sources)) | set(re.findall(r"return '((?:refus|motif)_[a-z_]+)'", sources))
+prefixes = {"cert_": ["nom", "chaine", "date", "indisponible", "poignee"], "couleur_": ["vert", "orange", "rouge", "gris"]}
+for pfx, suf in prefixes.items():
+    utilisees |= {pfx + s for s in suf}
+utilisees |= set(re.findall(r"@\('(ui_desinst_[a-z]+)'", sources))
+absentes = sorted(k for k in utilisees if k not in fr_)
+# les marques {0}, {1}... sont les mêmes dans les deux langues
+marques_diff = [k for k in fr_ if k in en_ and sorted(re.findall(r"\{\d\}", fr_[k])) != sorted(re.findall(r"\{\d\}", en_[k]))]
+ECRIT = ("Diagnostic écrit dans : {0} — joignez ce fichier à votre message.", "Diagnostics written to: {0} — attach this file to your message.")
+cles_diag_ok = all(k not in t_ for t_ in (fr_, en_) for k in ("ui_diag_copie", "ui_diag_pas_copie")) and (fr_.get("ui_diag_ecrit"), en_.get("ui_diag_ecrit")) == ECRIT
+SG = {"diag_saved_games": ("Dossier Saved Games : {0} (source : {1})", "Saved Games folder: {0} (source: {1})"),
+      "ui_aucune_instance": ("Aucune instance DCS trouvée pour le compte {0} dans {1}", "No DCS instance found for account {0} in {1}"),
+      "diag_instances_aucune": ("Aucune instance DCS trouvée pour le compte {0} dans {1}", "No DCS instance found for account {0} in {1}")}
+ecart_sg = [k for k, (f, e) in SG.items() if fr_.get(k) != f or en_.get(k) != e]
+marques_sg = {k: (sorted(re.findall(r"\{\d\}", fr_.get(k, ""))), sorted(re.findall(r"\{\d\}", en_.get(k, "")))) for k in SG}
+marques_sg_ok = all(a == b and a == ["{0}", "{1}"] for a, b in marques_sg.values())
+ok_t = not manque_cles and not vides and not ecart_lib and not absentes and not marques_diff and len(fr_) > 100 and cles_diag_ok and not ecart_sg and marques_sg_ok
+ajoute("textes", "fr et en ont exactement les mêmes clés, aucune valeur vide ; les libellés du §3.10 au mot près (23) ; les trois clés des Saved Games au mot près ; toute clé utilisée par le code existe ; mêmes marques {n} des deux côtés",
+       f"{len(fr_)} clés fr, {len(en_)} clés en ; clés non partagées : {manque_cles or 'aucune'} ; valeurs vides : {vides or 'aucune'} ; libellés différents : {ecart_lib or 'aucun'} ; "
+       f"clés utilisées absentes : {absentes or 'aucune'} ; marques différentes : {marques_diff or 'aucune'} ; ui_diag_copie et ui_diag_pas_copie retirées, ui_diag_ecrit au mot près : {cles_diag_ok} ; "
+       f"trois clés du §3.4 au mot près : {not ecart_sg} (écarts {ecart_sg or 'aucun'}), marques {{0}} {{1}} des deux côtés : {marques_sg_ok}", ok_t)
+
+# ================================================================== instances
+m = Monde(instances=())
+m.ajoute_instance("DCS", age_log=2 * J, avec_config=True)
+m.ajoute_instance("DCS.openbeta_server", age_log=1 * J)
+m.ajoute_instance("DCS.server", age_log=1 * H)
+m.ajoute_instance("DCS.vide", avec_logs=False)
+m.ajoute_instance("Autre", age_log=60, avec_config=True)
+s, _ = m.op([{"op": "instances"}, {"op": "situation"}])
+noms = [i["Nom"] for i in s["sorties"][0]["r"]]
+prop = s["sorties"][1]["r"]["Proposee"]["Nom"] if s["ok"] and s["sorties"][1]["r"]["Proposee"] else None
+ajoute("instances", "un profil à DCS, DCS.openbeta_server, DCS.server (le dcs.log le plus récent), un dossier DCS.vide sans Config ni Logs, un dossier Autre : trois instances, DCS.server proposée",
+       f"instances {noms} ; proposée {prop}" + ("" if s["ok"] else " ; ERREUR " + s.get("erreur", "")),
+       s["ok"] and sorted(noms) == ["DCS", "DCS.openbeta_server", "DCS.server"] and prop == "DCS.server" and noms[0] == "DCS.server")
+
+# ================================================================== saved games (version 0.2.3)
+def sg_monde(valeur=None, instances=("DCS.openbeta",), deplace=False, env_extra=None):
+    mm = Monde(instances=())
+    if deplace:
+        mm.sg = os.path.join(mm.racine, "E", "Saved Games")
+        os.makedirs(mm.sg)
+    mm.monde["saved_games_brut"] = valeur
+    mm.env_extra = env_extra or {}
+    for n in instances:
+        mm.ajoute_instance(n)
+    mm.ecrire_monde()
+    return mm
+
+
+def sg_mesure(mm, ops_plus=()):
+    s_, _ = mm.op([{"op": "dossier"}, {"op": "instances"}] + list(ops_plus))
+    if not s_["ok"]:
+        return s_, None, [], "ERREUR " + s_.get("erreur", "")
+    d_ = s_["sorties"][0]["r"]
+    return s_, d_, [i["Nom"] for i in s_["sorties"][1]["r"]], ""
+
+
+def sous(chemin, base):
+    return os.path.normpath(chemin) == os.path.normpath(base)
+
+
+# (a) valeur absente
+ma = sg_monde(None)
+sa, da, na, ea = sg_mesure(ma)
+ok_a = da is not None and da["Source"] == "profil" and sous(da["Chemin"], os.path.join(ma.profil, "Saved Games")) and na == ["DCS.openbeta"]
+# (b) %USERPROFILE%\Saved Games
+mb = sg_monde("%USERPROFILE%\\Saved Games")
+sb, db, nb_, eb = sg_mesure(mb)
+ok_b = db is not None and db["Source"] == "registre" and sous(db["Chemin"], os.path.join(mb.profil, "Saved Games")) and nb_ == ["DCS.openbeta"]
+# (c) valeur absolue hors du profil ; <profil>\Saved Games sans instance
+mc = sg_monde(None, deplace=True)
+mc.monde["saved_games_brut"] = mc.sg
+mc.ecrire_monde()
+os.makedirs(os.path.join(mc.inst_chemin("DCS.openbeta"), "Logs"), exist_ok=True)
+sc_, dc, nc, ec = sg_mesure(mc, [{"op": "diagnostic"}])
+diag_c = sc_["sorties"][2]["r"]["texte"] if sc_["ok"] else ""
+ligne_c = [l for l in diag_c.splitlines() if l.startswith("Dossier Saved Games : ")]
+ok_c = (dc is not None and dc["Source"] == "registre" and sous(dc["Chemin"], mc.sg) and nc == ["DCS.openbeta"]
+        and len(ligne_c) == 1 and ligne_c[0] == f"Dossier Saved Games : {dc['Chemin']} (source : registre)"
+        and not os.listdir(os.path.join(mc.profil, "Saved Games")))
+# (d) valeur vers un dossier qui n'existe pas
+md = sg_monde(None)
+md.monde["saved_games_brut"] = os.path.join(md.racine, "Z", "n_existe_pas")
+md.ecrire_monde()
+sd, dd, nd, ed = sg_mesure(md)
+ok_d = dd is not None and dd["Source"] == "profil" and sous(dd["Chemin"], os.path.join(md.profil, "Saved Games")) and nd == ["DCS.openbeta"]
+# (e) %userprofile%\Jeux (minuscules), variable d'environnement USERPROFILE du processus qui pointe ailleurs
+me_ = sg_monde("%userprofile%\\Jeux", instances=())
+me_.sg = os.path.join(me_.profil, "Jeux")
+os.makedirs(me_.sg)
+me_.ajoute_instance("DCS.openbeta")
+ailleurs = os.path.join(me_.racine, "ailleurs")
+os.makedirs(os.path.join(ailleurs, "Jeux", "DCS.leurre", "Logs"))
+me_.env_extra = {"USERPROFILE": ailleurs}
+me_.ecrire_monde()
+se, de, ne, ee = sg_mesure(me_)
+ok_e = de is not None and de["Source"] == "registre" and sous(de["Chemin"], os.path.join(me_.profil, "Jeux")) and ne == ["DCS.openbeta"]
+# (f) le cas (c), puis « Installer »
+srv = serveur()
+mf = sg_monde(None, deplace=True)
+mf.monde["saved_games_brut"] = mf.sg
+mf.ecrire_monde()
+os.makedirs(os.path.join(mf.inst_chemin("DCS.openbeta"), "Logs"), exist_ok=True)
+sf, df, nf, ef = sg_mesure(mf)
+sf2, diff_f = mf.op([{"op": "installer", "instance": "DCS.openbeta", "adresse": srv.adresse, "jeton": JETON, "agent": True, "envoi": True}])
+rf = sf2["sorties"][0]["r"] if sf2["ok"] else {"Ok": False}
+hook_f = os.path.join(mf.sg, "DCS.openbeta", "Scripts", "Hooks", "readyroom_agent.lua")
+hook_ok_f = os.path.exists(hook_f) and lire(hook_f) == lire(os.path.join(mf.paquet, "readyroom_agent.lua"))
+sous_profil = [k for k in diff_f if k.startswith(rel(mf.profil, mf.racine) + "/")]
+cfg_f = json.load(open(os.path.join(mf.paquet, "envoi", "readyroom_envoi.json"), encoding="utf-8")) if os.path.exists(os.path.join(mf.paquet, "envoi", "readyroom_envoi.json")) else {}
+dossier_f = sous(cfg_f.get("dossier", ""), os.path.join(mf.sg, "DCS.openbeta", "Logs", "ReadyRoom"))
+srv.arreter()
+ok_f = (sf["ok"] and sf2["ok"] and rf["Ok"] and nf == ["DCS.openbeta"] and hook_ok_f and not sous_profil and not os.listdir(os.path.join(mf.profil, "Saved Games")) and dossier_f)
+etiq = lambda ok_, d_, n_: f"{d_['Source'] if d_ else None}, {n_}" if d_ is not None else "ERREUR"
+ajoute("saved games",
+       "(a) valeur absente : profil, une instance ; (b) %USERPROFILE%\\Saved Games : registre, la même ; (c) valeur absolue hors du profil : registre, DCS.openbeta trouvée sous E, ligne diag_saved_games au diagnostic ; "
+       "(d) dossier inexistant : profil ; (e) %userprofile%\\Jeux avec USERPROFILE du processus ailleurs : registre, sous le profil du compte ; (f) le cas (c) puis Installer : hook sous E, rien sous le profil",
+       f"(a) {etiq(ok_a, da, na)} ; (b) {etiq(ok_b, db, nb_)} ; (c) {etiq(ok_c, dc, nc)}, ligne diagnostic : {ligne_c[0] if ligne_c else None} ; (d) {etiq(ok_d, dd, nd)} ; "
+       f"(e) {etiq(ok_e, de, ne)}, dossier sous le profil : {bool(de) and sous(de['Chemin'], os.path.join(me_.profil, 'Jeux'))} ; "
+       f"(f) installation Ok {rf['Ok']}, hook sous E : {hook_ok_f}, créations sous le profil : {sous_profil or 'aucune'}, dossier des enregistrements de la configuration sous E : {dossier_f}",
+       ok_a and ok_b and ok_c and ok_d and ok_e and ok_f)
+
+# ================================================================== agent
+m = Monde()
+m.processus()
+resultats = []
+# 1 absent
+s, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+resultats.append(("absent", etat(s, 0, "agent")))
+# 2 version 0.1.3
+m.hook_en_place(version="0.1.3")
+s, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+resultats.append(("0.1.3", etat(s, 0, "agent")))
+# 3 version du paquet, eteint
+m.hook_en_place(mode="eteint")
+s, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+resultats.append(("eteint", etat(s, 0, "agent")))
+# 4 version du paquet, complet, DCS demarre apres la pose (le hook a ete pose il y a 1 h)
+m.hook_en_place()
+m.processus(("DCS_server", 1800))
+s, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+resultats.append(("complet, DCS apres", etat(s, 0, "agent")))
+# 5 DCS demarre avant la pose
+m.processus(("DCS_server", 2 * H))
+s, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+resultats.append(("complet, DCS avant", etat(s, 0, "agent")))
+attendu_c = ["rouge", "orange", "orange", "vert", "orange"]
+couleurs = [e["Couleur"] for _, e in resultats]
+redem = "edémarrez DCS" in (resultats[4][1]["Titre"] + resultats[4][1]["Detail"])
+ajoute("agent", "hook absent ; version 0.1.3 ; version du paquet en eteint ; version du paquet en complet, DCS démarré après la pose ; même chose, DCS démarré avant",
+       " ; ".join(f"{n} : {e['Couleur']} ({e['Titre']})" for n, e in resultats) + f" ; « redémarrez DCS » : {redem}",
+       couleurs == attendu_c and redem)
+
+# ================================================================== adresse
+m = Monde()
+formes = [("https://rr.example.org", "https://rr.example.org/api/agent/rrlog"), ("https://rr.example.org/", "https://rr.example.org/api/agent/rrlog"),
+          ("https://rr.example.org/readyroom", "https://rr.example.org/readyroom/api/agent/rrlog"),
+          ("https://rr.example.org/api/agent/rrlog", "https://rr.example.org/api/agent/rrlog"),
+          ("rr.example.org", "https://rr.example.org/api/agent/rrlog"), ("  https://rr.example.org  ", "https://rr.example.org/api/agent/rrlog"),
+          ("http://127.0.0.1:8080", "http://127.0.0.1:8080/api/agent/rrlog")]
+refus = ["http://rr.example.org", ""]
+s, _ = m.op([{"op": "adresse", "saisie": x} for x, _ in formes] + [{"op": "adresse", "saisie": x} for x in refus])
+det = []
+ok = s["ok"]
+if ok:
+    for i, (x, att) in enumerate(formes):
+        r = s["sorties"][i]["r"]
+        det.append(f"{x!r} → {r['Adresse'] if r['Ok'] else 'refus'}")
+        ok = ok and r["Ok"] and r["Adresse"] == att
+    for j, x in enumerate(refus):
+        r = s["sorties"][len(formes) + j]["r"]
+        det.append(f"{x!r} → {'refus : ' + r['Motif'] if not r['Ok'] else r['Adresse']}")
+        ok = ok and (not r["Ok"]) and bool(r["Motif"].strip())
+ajoute("adresse", "les six formes du §3.5 (racine, racine et barre, chemin, route déjà là, sans schéma, avec espaces) et l'adresse du banc ; http://rr.example.org et une chaîne vide",
+       " ; ".join(det) + ("" if s["ok"] else " ; ERREUR " + s.get("erreur", "")), ok)
+
+
+# ================================================================== installer
+def config_acceptee(chemins):
+    """Joue la fonction commune (extraite de assistant/noyau.ps1 par l'arbre syntaxique) sur des configurations."""
+    td = tempfile.mkdtemp(prefix="rrcfg_")
+    TMPS.append(td)
+    json.dump(chemins, open(os.path.join(td, "liste.json"), "w"))
+    rc, out = pwsh_json(["-File", ESSAI_CONFIG, CHEMINS["noyau.ps1"], os.path.join(td, "liste.json"), os.path.join(td, "sortie.json")])
+    return json.load(open(os.path.join(td, "sortie.json"), encoding="utf-8-sig")) if os.path.exists(os.path.join(td, "sortie.json")) else []
+
+
+srv = serveur()
+m = Monde(nom_paquet="paquet d'essai")
+inst = m.inst_chemin()
+os.makedirs(os.path.join(inst, "Logs"), exist_ok=True)
+assert not os.path.exists(os.path.join(inst, "Scripts")) and not os.path.exists(os.path.join(inst, "Logs", "ReadyRoom"))
+s, diff = m.op([{"op": "installer", "instance": "DCS.server", "adresse": srv.adresse, "jeton": JETON, "agent": True, "envoi": True}])
+r = s["sorties"][0]["r"] if s["ok"] else {"Ok": False, "Lignes": [s.get("erreur", "")], "Sonde": None}
+hook = os.path.join(inst, "Scripts", "Hooks", "readyroom_agent.lua")
+cfgp = os.path.join(m.paquet, "envoi", "readyroom_envoi.json")
+hook_ok = os.path.exists(hook) and lire(hook) == lire(os.path.join(m.paquet, "readyroom_agent.lua"))
+dossiers_ok = os.path.isdir(os.path.join(inst, "Scripts", "Hooks")) and os.path.isdir(os.path.join(inst, "Logs", "ReadyRoom"))
+brut = lire(cfgp) if os.path.exists(cfgp) else b""
+sans_bom = bool(brut) and not brut.startswith(b"\xef\xbb\xbf")
+cfg = json.loads(brut.decode("utf-8")) if brut else {}
+cfg_juste = (cfg.get("adresse") == srv.adresse and cfg.get("jeton") == JETON and cfg.get("dossier") == os.path.join(inst, "Logs", "ReadyRoom")
+             and cfg.get("purge_jours") == 30 and cfg.get("stable_min") == 15 and cfg.get("borne_extinction_s") == 90)
+acc = config_acceptee([cfgp]) if brut else []
+accepte = bool(acc) and acc[0]["ok"] and acc[0]["purge"] == 30 and acc[0]["stable"] == 15 and acc[0]["borne"] == 90
+reg = [a for a in m.appels() if a["f"] == "Register-ScheduledTask"]
+script_paquet = os.path.join(m.paquet, "envoi", "readyroom_envoi.ps1")
+reg_ok = len(reg) == 1 and reg[0]["a"]["UserId"] == COMPTE and reg[0]["a"]["LogonType"] == "S4U" and script_paquet in reg[0]["a"]["Argument"]
+sonde = r.get("Sonde") or {}
+sonde_ok = sonde.get("Verdict") == "jeton_accepte" and m.verifie_requetes(srv, 1) and not srv.vus
+ok = s["ok"] and r["Ok"] and hook_ok and dossiers_ok and sans_bom and cfg_juste and accepte and reg_ok and sonde_ok
+ajoute("installer", "instance sans Scripts\\Hooks ni Logs\\ReadyRoom, aucune configuration, jeton donné : hook copié à l'octet ; deux dossiers créés ; JSON UTF-8 sans BOM, accepté par la fonction commune, dossier juste, 30/15/90 ; installer_envoi.ps1 appelé une fois avec -Compte = le compte de session ; tâche enregistrée par lui (doublures)",
+       f"Ok {r['Ok']} ; hook à l'octet : {hook_ok} ; dossiers : {dossiers_ok} ; JSON sans BOM : {sans_bom}, dossier juste et 30/15/90 : {cfg_juste}, accepté : {accepte} ; "
+       f"Register-ScheduledTask : {len(reg)} appel(s), compte {reg[0]['a']['UserId'] if reg else None}, S4U {reg[0]['a']['LogonType'] if reg else None}, script du paquet : {reg_ok} ; "
+       f"sonde : {sonde.get('Verdict')}, {len(srv.recus)} requête(s), rien gardé : {not srv.vus}" + ("" if s["ok"] else " ; ERREUR " + s.get("erreur", "")), ok)
+srv.arreter()
+
+# ---- installer : garder
+srv = serveur(jeton="JETON-A")
+JETONS_A_CHERCHER.add("JETON-A")
+m = Monde()
+inst = m.inst_chemin()
+m.config_paquet(adresse=srv.adresse, jeton="JETON-A", purge_jours=10)
+hook_av = m.hook_en_place(mode="evenements")
+s, diff = m.op([{"op": "installer", "instance": "DCS.server", "adresse": srv.adresse, "jeton": "", "agent": True, "envoi": True}])
+r = s["sorties"][0]["r"] if s["ok"] else {"Ok": False, "Lignes": []}
+cfg = json.load(open(os.path.join(m.paquet, "envoi", "readyroom_envoi.json"), encoding="utf-8"))
+pkt = lire(os.path.join(m.paquet, "readyroom_agent.lua")).split(b"\n")
+inst_h = lire(hook_av).split(b"\n")
+dif = [i for i in range(min(len(pkt), len(inst_h))) if pkt[i] != inst_h[i]]
+hook_mode = len(pkt) == len(inst_h) and len(dif) == 1 and b"MODE" in inst_h[dif[0]] and b'"evenements"' in inst_h[dif[0]]
+ok = s["ok"] and r["Ok"] and cfg["jeton"] == "JETON-A" and cfg["purge_jours"] == 10 and cfg["stable_min"] == 15 and cfg["borne_extinction_s"] == 90 and hook_mode
+ajoute("installer : garder", "configuration en place (jeton A, purge_jours 10) ; jeton vide ; hook en place en MODE = \"evenements\" : jeton A et purge_jours 10 gardés ; le hook copié ne diffère de celui du paquet que par la ligne MODE, \"evenements\"",
+       f"Ok {r['Ok']} ; jeton gardé : {cfg.get('jeton') == 'JETON-A'} ; purge_jours {cfg.get('purge_jours')} ; hook : {len(dif)} ligne(s) différente(s), MODE evenements : {hook_mode}" + ("" if s["ok"] else " ; ERREUR " + s.get("erreur", "")), ok)
+srv.arreter()
+
+# ---- installer : refus (trois cas, rien d'écrit nulle part)
+msgs, details, ok = [], [], True
+for cas in ("jeton", "http", "programfiles"):
+    srv = serveur()
+    if cas == "programfiles":
+        m = Monde(nom_paquet="ReadyRoom", sous_paquet="Program Files")
+    else:
+        m = Monde()
+    if cas == "http":
+        adr, jt = "http://rr.example.org", JETON
+    else:
+        adr, jt = srv.adresse, ("" if cas == "jeton" else JETON)
+    avant = instantane(m.racine)
+    s, diff = m.op([{"op": "installer", "instance": "DCS.server", "adresse": adr, "jeton": jt, "agent": True, "envoi": True}])
+    r = s["sorties"][0]["r"] if s["ok"] else {"Refus": False, "Lignes": []}
+    plan = [a for a in m.appels() if a["f"].endswith("ScheduledTask")]
+    rien = not diff and instantane(m.racine) == avant
+    msg = " ".join(r["Lignes"])
+    msgs.append(msg)
+    ok = ok and s["ok"] and r["Refus"] and rien and not plan and bool(msg.strip()) and not srv.recus
+    details.append(f"{cas} : refus {r['Refus']}, fichiers changés {len(diff)}, appels au planificateur {len(plan)}, message {msg[:70]!r}")
+    srv.arreter()
+ok = ok and len(set(msgs)) == 3
+ajoute("installer : refus", "jeton vide sans configuration ; adresse http:// distante ; dossier du paquet sous Program Files : rien d'écrit nulle part, aucun appel au planificateur, un message par cas",
+       " ; ".join(details) + f" ; trois messages distincts : {len(set(msgs)) == 3}", ok)
+
+# ---- installer : autre dossier
+srv = serveur(jeton="JETON-B")
+JETONS_A_CHERCHER.add("JETON-B")
+m = Monde()
+inst = m.inst_chemin()
+m.ancien_dossier(avec_config=srv.adresse, jeton="JETON-B", purge_jours=7)
+ancien_script = os.path.join(m.ancien, "envoi", "readyroom_envoi.ps1")
+m.tache(script=ancien_script)
+avant_ancien = {k: v for k, v in instantane(m.racine).items() if k.startswith("ancien")}
+s, diff = m.op([{"op": "installer", "instance": "DCS.server", "adresse": srv.adresse, "jeton": "", "agent": False, "envoi": True}])
+r = s["sorties"][0]["r"] if s["ok"] else {"Ok": False, "Lignes": []}
+apres_ancien = {k: v for k, v in instantane(m.racine).items() if k.startswith("ancien")}
+cfg = json.load(open(os.path.join(m.paquet, "envoi", "readyroom_envoi.json"), encoding="utf-8")) if os.path.exists(os.path.join(m.paquet, "envoi", "readyroom_envoi.json")) else {}
+reg = [a for a in m.appels() if a["f"] == "Register-ScheduledTask"]
+script_paquet = os.path.join(m.paquet, "envoi", "readyroom_envoi.ps1")
+dit_ancien = any(m.ancien in l or "ancien" in l for l in r["Lignes"])
+ok = (s["ok"] and r["Ok"] and cfg.get("jeton") == "JETON-B" and cfg.get("purge_jours") == 7 and len(reg) == 1 and script_paquet in reg[0]["a"]["Argument"]
+      and avant_ancien == apres_ancien and dit_ancien)
+ajoute("installer : autre dossier", "tâche en place qui lance le script d'un autre dossier, dont la configuration porte le jeton B ; jeton vide : jeton B repris ; la nouvelle tâche lance le script du paquet ; l'ancien dossier intact",
+       f"Ok {r['Ok']} ; jeton B repris : {cfg.get('jeton') == 'JETON-B'}, purge_jours {cfg.get('purge_jours')} ; nouvelle tâche sur le script du paquet : {bool(reg) and script_paquet in reg[0]['a']['Argument']} ; ancien dossier intact : {avant_ancien == apres_ancien} ; le résultat le dit : {dit_ancien}"
+       + ("" if s["ok"] else " ; ERREUR " + s.get("erreur", "")), ok)
+srv.arreter()
+
+# ================================================================== sonde
+srv = serveur()
+m = Monde()
+mort = port_libre()
+ops = [{"op": "sonde", "adresse": srv.adresse, "jeton": JETON},
+       {"op": "sonde", "adresse": srv.adresse, "jeton": "FAUX-JETON-DU-BANC"},
+       {"op": "sonde", "adresse": f"http://127.0.0.1:{srv.port}/autre", "jeton": JETON},
+       {"op": "sonde", "adresse": f"http://127.0.0.1:{mort}{ROUTE}", "jeton": JETON},
+       {"op": "sonde", "adresse": "https://rr.example.invalid" + ROUTE, "jeton": JETON}]
+t0 = time.monotonic()
+s, _ = m.op(ops)
+duree = time.monotonic() - t0
+JETONS_A_CHERCHER.add("FAUX-JETON-DU-BANC")
+det, ok = [], s["ok"]
+if s["ok"]:
+    v = [x["r"] for x in s["sorties"]]
+    etapes = [[(e["Cle"], e["Etat"]) for e in x["Etapes"]] for x in v]
+    verdicts = [x["Verdict"] for x in v]
+    attendu_v = ["jeton_accepte", "jeton_refuse", "route_absente", "connexion", "nom"]
+    cert_na = all(("certificat", "na") in etapes[i] for i in (0, 1, 2))
+    arret_conn = [c for c, _ in etapes[3]] == ["nom", "connexion"] and etapes[3][-1] == ("connexion", "ko")
+    arret_nom = [c for c, _ in etapes[4]] == ["nom"] and etapes[4][-1] == ("nom", "ko")
+    codes = [x["Code"] for x in v[:3]]
+    sans_jeton = not any(JETON in e["Texte"] or "FAUX-JETON-DU-BANC" in e["Texte"] for x in v for e in x["Etapes"])
+    req_ok = m.verifie_requetes(srv, 3) and not srv.vus
+    h_ok = all(rec["entetes"].get("Authorization", "").startswith("Bearer ") and rec["entetes"].get("Content-Type") == "application/gzip" and rec["brut"] == b""
+               for rec in srv.recus)
+    ok = (verdicts == attendu_v and codes == [422, 401, 404] and cert_na and arret_conn and arret_nom and sans_jeton and req_ok and h_ok)
+    det = [f"verdicts {verdicts} ; codes {codes} ; certificat « sans objet » : {cert_na} ; arrêt à la connexion : {arret_conn} ; arrêt au nom : {arret_nom} ; "
+           f"{len(srv.recus)} requête(s), rien gardé : {not srv.vus}, ni X-RR-Fichier ni X-RR-Sha256 ni corps : {req_ok and h_ok} ; jeton absent des messages : {sans_jeton} ; durée {duree:.1f} s"]
+ajoute("sonde", "faux serveur : bon jeton ; faux jeton ; chemin /autre ; port qui n'écoute pas ; hôte rr.example.invalid : jeton accepté (422), et le faux serveur n'a rien gardé ; jeton refusé ; route absente ; arrêt à la connexion ; arrêt au nom ; certificat « sans objet » partout ; la requête n'a ni X-RR-Fichier ni corps",
+       " ; ".join(det) + ("" if s["ok"] else " ; ERREUR " + s.get("erreur", "")), ok)
+srv.arreter()
+
+# ================================================================== tâche
+m = Monde()
+m.ancien_dossier()
+ancien_script = os.path.join(m.ancien, "envoi", "readyroom_envoi.ps1")
+variantes = [("absente", None), ("ce compte, S4U, ce paquet, 0", {}), ("autre dossier", {"script": ancien_script}), ("autre compte", {"Compte": "AUTRE\\admin"}),
+             ("267011", {"DernierResultat": 267011}), ("désactivée", {"Etat": "Disabled"})]
+res_t = []
+for nom, kw in variantes:
+    if kw is None:
+        m.monde["tache"] = None
+        m.ecrire_monde()
+    else:
+        m.tache(**kw)
+    s, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+    res_t.append((nom, etat(s, 0, "tache") if s["ok"] else {"Couleur": "ERREUR", "Titre": s.get("erreur", "")[:60]}))
+attendu_t = ["rouge", "vert", "orange", "rouge", "orange", "rouge"]
+ajoute("tâche", "absente ; ce compte en S4U, ce paquet, 0 ; autre dossier ; autre compte ; 267011 ; désactivée : rouge ; vert ; orange ; rouge ; orange ; rouge",
+       " ; ".join(f"{n} : {e['Couleur']} ({e['Titre']})" for n, e in res_t), [e["Couleur"] for _, e in res_t] == attendu_t)
+
+# ================================================================== envois
+m = Monde()
+m.rrlog("rr_a.rrlog", "envoye", 5 * H)
+m.rrlog("rr_b.rrlog", "envoye", 4 * H)
+m.rrlog("rr_c.rrlog", "envoye", 3 * H)
+m.rrlog("rr_d.rrlog", "sansjoueur", 3 * H)
+m.rrlog("rr_e.rrlog", None, 2 * H, fini=False)
+m.journal(["2026-11-26T01:00:00Z\tperiodique\t-\tpasse : debut", "2026-11-26T01:00:01Z\tperiodique\trr_c.rrlog\tenvoye 201",
+           "2026-11-26T01:00:02Z\tperiodique\t-\tpasse : fin, envoyes 1, sans joueur 0, refuses 0, echecs 0, en cours 1"])
+s, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+e1 = etat(s, 0, "envois") if s["ok"] else {"Couleur": "ERREUR", "Titre": "", "Detail": "", "Faits": []}
+comptes_ok = any("3 envoyé" in f and "1 écarté" in f and "1 en attente" in f for f in e1["Faits"])
+m.journal(["2026-11-26T01:00:00Z\tperiodique\t-\tpasse : debut", "2026-11-26T01:00:01Z\tperiodique\trr_e.rrlog\tjeton refuse 401 : la passe s arrete",
+           "2026-11-26T01:00:02Z\tperiodique\t-\tpasse : fin, envoyes 0, sans joueur 0, refuses 0, echecs 0, en cours 0"])
+s2, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+e2 = etat(s2, 0, "envois") if s2["ok"] else {"Couleur": "ERREUR", "Titre": ""}
+ajoute("envois", "3 .envoye, 1 .sansjoueur, 1 .rrlog sans marqueur de 2 h ; puis le journal finissant par un 401 : orange, comptes justes ; rouge",
+       f"{e1['Couleur']} ({e1['Titre']}), comptes justes : {comptes_ok} ; avec le 401 : {e2['Couleur']} ({e2['Titre']})",
+       e1["Couleur"] == "orange" and comptes_ok and e2["Couleur"] == "rouge")
+
+# ================================================================== extinction
+m = Monde()
+res_e = []
+m.monde["psscripts"] = os.path.join(m.ctrl, "GroupPolicy", "psscripts.ini")        # fichier absent
+m.ecrire_monde()
+s, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+res_e.append(("absent", etat(s, 0, "extinction")["Couleur"]))
+os.makedirs(os.path.join(m.ctrl, "GroupPolicy"))
+for nom, cible in (("vers ce paquet", os.path.join(m.paquet, "envoi", "readyroom_envoi.ps1")), ("vers un autre", os.path.join(m.ancien, "envoi", "readyroom_envoi.ps1"))):
+    txt = "\r\n[Shutdown]\r\n0CmdLine=" + cible + "\r\n0Parameters=-Mode extinction\r\n"
+    with open(m.monde["psscripts"], "wb") as f:
+        f.write(b"\xff\xfe" + txt.encode("utf-16-le"))                  # Windows l'ecrit en UTF-16 avec BOM
+    s, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+    res_e.append((nom, etat(s, 0, "extinction")["Couleur"]))
+ajoute("extinction", "psscripts.ini absent ; posé vers ce paquet ; posé vers un autre : gris ; vert ; orange",
+       " ; ".join(f"{n} : {c}" for n, c in res_e), [c for _, c in res_e] == ["gris", "vert", "orange"])
+
+# ================================================================== passe
+m = Monde()
+m.tache()
+anciennes = ["2026-11-26T00:00:00Z\tperiodique\t-\tpasse : debut", "2026-11-26T00:00:01Z\tperiodique\t-\tpasse : fin, envoyes 0, sans joueur 0, refuses 0, echecs 0, en cours 0"]
+nouvelles = ["2026-11-26T01:05:00Z\tperiodique\t-\tpasse : debut", "2026-11-26T01:05:02Z\tperiodique\t-\tpasse : fin, envoyes 0, sans joueur 0, refuses 0, echecs 0, en cours 0"]
+m.journal(anciennes)
+m.monde["passe_lignes"] = nouvelles
+m.ecrire_monde()
+s, _ = m.op([{"op": "passe"}])
+r = s["sorties"][0]["r"] if s["ok"] else {"Ok": False, "Lignes": []}
+journalistiques = [l for l in r["Lignes"] if "\t" in l]
+lancements = [a for a in m.appels() if a["f"] == "Start-TacheEnvoiEtAttendre"]
+ajoute("passe", "la doublure de la tâche ajoute deux lignes au journal : les deux lignes, et elles seules, au résultat",
+       f"Ok {r['Ok']} ; lancements de la tâche : {len(lancements)} ; lignes du journal au résultat : {len(journalistiques)} ({'les deux nouvelles' if journalistiques == nouvelles else 'AUTRES'})",
+       s["ok"] and r["Ok"] and journalistiques == nouvelles and len(lancements) == 1)
+
+# ================================================================== désinstaller
+m = Monde()
+inst = m.inst_chemin()
+m.tache()
+hook = m.hook_en_place()
+cfgp = m.config_paquet()
+m.rrlog("rr_a.rrlog", "envoye", 5 * H)
+m.rrlog("rr_b.rrlog", None, 5 * H)
+decoy = os.path.join(inst, "Logs", "ReadyRoom", "notes.txt")
+open(decoy, "w").write("a garder\n")
+scripts = {f: sha256_fichier(os.path.join(m.paquet, "envoi", f)) for f in ("readyroom_envoi.ps1", "installer_envoi.ps1")}
+rrdir = rel(os.path.join(inst, "Logs", "ReadyRoom"), m.racine)
+hookrel = rel(hook, m.racine)
+cfgrel = rel(cfgp, m.racine)
+# 1. cases par défaut : tâche et agent
+s1, d1 = m.op([{"op": "desinstaller", "instance": "DCS.server"}], supprimables=[re.escape(hookrel)])
+unreg = [a for a in m.appels() if a["f"] == "Unregister-ScheduledTask"]
+hook_retire1 = not os.path.exists(hook)
+cfg_intacte1 = os.path.exists(cfgp)
+rr_intacts1 = os.path.exists(os.path.join(inst, "Logs", "ReadyRoom", "rr_a.rrlog")) and os.path.exists(os.path.join(inst, "Logs", "ReadyRoom", "rr_b.rrlog")) \
+    and os.path.exists(os.path.join(inst, "Logs", "ReadyRoom", "rr_a.rrlog.envoye"))
+ok1 = s1["ok"] and len(unreg) == 1 and hook_retire1 and cfg_intacte1 and rr_intacts1
+# 2. les quatre cochées (et l'envoi à l'extinction posé : rappel)
+m.monde["psscripts"] = os.path.join(m.ctrl, "psscripts.ini")
+with open(m.monde["psscripts"], "wb") as f:
+    f.write(b"\xff\xfe" + ("[Shutdown]\r\n0CmdLine=" + os.path.join(m.paquet, "envoi", "readyroom_envoi.ps1") + "\r\n").encode("utf-16-le"))
+m.ecrire_monde()
+m.hook_en_place()
+m.tache()
+s2, d2 = m.op([{"op": "desinstaller", "instance": "DCS.server", "tache": True, "agent": True, "config": True, "enregistrements": True}],
+              supprimables=[re.escape(hookrel), re.escape(cfgrel), re.escape(rrdir) + r"/rr_[ab]\.rrlog(\.(envoye|sansjoueur|refuse))?"])
+r2 = s2["sorties"][0]["r"] if s2["ok"] else {"Lignes": []}
+reste = sorted(os.listdir(os.path.join(inst, "Logs", "ReadyRoom")))
+intacts = all(sha256_fichier(os.path.join(m.paquet, "envoi", f)) == h for f, h in scripts.items())
+ok2 = (s2["ok"] and not os.path.exists(hook) and not os.path.exists(cfgp) and reste == ["notes.txt"] and intacts
+       and any("gpedit.msc" in l for l in r2["Lignes"]) and len([a for a in m.appels() if a["f"] == "Unregister-ScheduledTask"]) == 2)
+ajoute("désinstaller", "cases par défaut ; puis les quatre cochées : tâche retirée par -Desinstaller, hook retiré, configuration et .rrlog intacts ; puis configuration et .rrlog supprimés, rien d'autre",
+       f"défaut : {len(unreg)} retrait(s) de la tâche par -Desinstaller, hook retiré {hook_retire1}, configuration intacte {cfg_intacte1}, .rrlog et marqueurs intacts {rr_intacts1} ; "
+       f"quatre cochées : 2e retrait de la tâche {len([a for a in m.appels() if a['f'] == 'Unregister-ScheduledTask']) == 2}, configuration retirée {not os.path.exists(cfgp)}, dossier des enregistrements après : {reste}, "
+       f"scripts d'envoi intacts : {intacts}, rappel gpedit.msc : {any('gpedit.msc' in l for l in r2['Lignes'])}",
+       ok1 and ok2)
+
+# ================================================================== diagnostic
+srv = serveur(jeton=JETON)
+m = Monde()
+inst = m.inst_chemin()
+m.hook_en_place()
+m.config_paquet(adresse=srv.adresse, jeton=JETON)
+m.tache()
+m.rrlog("rr_a.rrlog", "envoye", 3 * H)
+m.journal(["2026-11-26T01:00:01Z\tperiodique\trr_a.rrlog\tenvoye 201"])
+m.monde["psscripts"] = os.path.join(m.ctrl, "psscripts.ini")
+with open(m.monde["psscripts"], "wb") as f:
+    f.write(b"\xff\xfe" + ("[Shutdown]\r\n0CmdLine=" + os.path.join(m.paquet, "envoi", "readyroom_envoi.ps1") + "\r\n").encode("utf-16-le"))
+m.ecrire_monde()
+JETONS_A_CHERCHER.add(JETON)
+s, _ = m.op([{"op": "diagnostic", "instance": "DCS.server"}])                       # le geste « Enregistrer le diagnostic » : sans sonde
+texte_fen = s["sorties"][0]["r"]["texte"] if s["ok"] else ""
+fichier = s["sorties"][0]["r"]["fichier"] if s["ok"] else ""
+fichier_txt = lire(fichier, "r") if fichier and os.path.exists(fichier) else ""
+s_t, _ = m.op([{"op": "tester"}, {"op": "diagnostic", "instance": "DCS.server"}])    # avec la sonde : elle figure au diagnostic
+texte_sonde = s_t["sorties"][1]["r"]["texte"] if s_t["ok"] else ""
+assistant_m = os.path.join(m.paquet, "assistant", "assistant.ps1")
+env_c = m.env()
+
+
+def diag_cli(langue):
+    p = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", assistant_m, "-Diagnostic", "-Compte", COMPTE, "-Langue", langue],
+                       cwd=m.cwd, env=env_c, capture_output=True, timeout=300)
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+
+
+avant = instantane(m.racine)
+rc_fr, out_fr, err_fr = diag_cli("fr")
+rc_en, out_en, err_en = diag_cli("en")
+ecart_cli = differences(avant, instantane(m.racine))
+for k, etat_ in ecart_cli.items():
+    VIOLATIONS.append(f"[diag] {k} {etat_}")
+TEXTE_VU.extend([out_fr, err_fr, out_en, err_en, texte_fen, fichier_txt, texte_sonde])
+six = ["Agent (hook)", "Envoi", "Tâche planifiée", "Ready Room", "Derniers envois", "Envoi à l'extinction"]
+six_en = ["Agent (hook)", "Upload", "Scheduled task", "Ready Room", "Recent uploads", "Upload at shutdown"]
+
+
+def norm(t_):
+    return [l.rstrip() for l in t_.replace("\r\n", "\n").split("\n") if l.strip() and not l.startswith("Date (UTC)")]
+
+
+meme_texte = bool(norm(out_fr)) and norm(out_fr) == norm(texte_fen) and norm(fichier_txt.lstrip("\ufeff")) == norm(texte_fen)
+etats_ok = all(re.search(r"^\[[A-Z]+\] " + re.escape(n) + " : ", out_fr, re.M) for n in six) and all(re.search(r"^\[[A-Z]+\] " + re.escape(n) + " : ", out_en, re.M) for n in six_en)
+jeton_ok = all(JETON not in t_ for t_ in (out_fr, err_fr, out_en, err_en, texte_fen, fichier_txt, texte_sonde)) and "Jeton : présent" in out_fr and "Token: present" in out_en
+sonde_au_diag = "Dernière liaison testée" in texte_sonde and "jeton" in texte_sonde.lower()
+ajoute("diagnostic", "-Diagnostic sur une installation complète, jeton JETON-DU-BANC-123 : code 0 ; les six états ; le jeton ni dans la sortie, ni dans le fichier, ni dans aucun résultat de tout le banc",
+       f"code fr {rc_fr}, en {rc_en} ; six états (fr et en) : {etats_ok} ; même texte au geste, à -Diagnostic et au fichier écrit : {meme_texte} ; jeton absent de la sortie, du texte du geste, du fichier et du diagnostic avec sonde : {jeton_ok} ; "
+       f"sonde au diagnostic : {sonde_au_diag} ; fichiers touchés par -Diagnostic : {len(ecart_cli)} ; sortie : {len(out_fr.splitlines())} ligne(s)",
+       s["ok"] and s_t["ok"] and rc_fr == 0 and rc_en == 0 and etats_ok and meme_texte and jeton_ok and sonde_au_diag and bool(fichier_txt) and not ecart_cli)
+
+srv.arreter()
+
+# ================================================================== ce qu'il touche (les contrôles de jeton sur tout le banc sont plus bas)
+ajoute("ce qu'il touche", "toutes les passes du banc : aucun fichier créé, modifié ou supprimé hors du §3.11 ; aucune requête autre que la sonde ; le jeton ne figure dans aucune sortie du banc",
+       "", True)      # complétée après les dernières portes
+
+# ================================================================== interdits
+tout = {f: OCTETS[f].decode("utf-8-sig") for f in FICHIERS_ASSISTANT}
+tout["ReadyRoom_Assistant.cmd"] = cmd_b.decode("ascii", "replace")
+interdit_txt = re.compile(r"Invoke-Expression|\biex\b|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|DownloadString|DownloadFile|DownloadData|WebClient|"
+                          r"Set-ExecutionPolicy|New-ItemProperty|Set-ItemProperty|Remove-ItemProperty|\.(SetValue|CreateSubKey|DeleteValue|DeleteSubKey|DeleteSubKeyTree)\(|OpenSubKey\([^)]*\$true|OpenBaseKey|RegistryKeyPermissionCheck|\breg(\.exe)?\s+(add|delete|import)|"
+                          r"New-NetFirewallRule|Set-NetFirewallRule|netsh|secedit|gpupdate|LGPO|Register-ScheduledTask|Unregister-ScheduledTask|Set-ScheduledTask|"
+                          r"Add-Type\s+-(TypeDefinition|MemberDefinition)|Invoke-Command|Enable-PSRemoting|Get-Credential|ConvertTo-SecureString|Remove-Item|Set-Content|Out-File")
+trouve = [f"{n} : {mm.group(0)}" for n, t_ in tout.items() for mm in interdit_txt.finditer(t_)]
+# les commandes appelées : aucune autre que celles que l'assistant se donne le droit d'utiliser
+OK_CMD = {"Set-StrictMode", "Join-Path", "Split-Path", "Add-Type", "New-Object", "ConvertFrom-Json", "ConvertTo-Json", "Where-Object", "Sort-Object", "ForEach-Object",
+          "Write-Host", "Write-Output", "Start-Process", "Start-Sleep", "Get-Process", "Get-ItemProperty", "Get-CimInstance", "Get-ScheduledTask", "Get-ScheduledTaskInfo",
+          "Start-ScheduledTask", "Get-UICulture", "Get-ExecutionPolicy", "Get-Content", "Get-Command", "Out-String", "Select-Object", "Resolve-Path"}
+fonctions = set()
+for f in FICHIERS_ASSISTANT:
+    fonctions |= set(ASTS[f]["fonctions"])
+hors = sorted({c for f in FICHIERS_ASSISTANT for c in ASTS[f]["commandes"] if c not in OK_CMD and c not in fonctions and c != "<dynamique>"})
+dyn = sorted({f for f in FICHIERS_ASSISTANT if "<dynamique>" in ASTS[f]["commandes"]})
+ok_i = not trouve and not hors
+ajoute("interdits", "ni Invoke-Expression, ni téléchargement, ni Set-ExecutionPolicy, ni écriture au registre ou à la stratégie de groupe ; Register-ScheduledTask et Unregister-ScheduledTask absents d'assistant/",
+       f"motifs interdits : {trouve or 'aucun'} ; commandes hors liste : {hors or 'aucune'} ; appels dynamiques (& $x) : {dyn or 'aucun'} ; Register/Unregister-ScheduledTask dans assistant/ : "
+       f"{any(re.search(r'(Un)?[Rr]egister-ScheduledTask', t_) for t_ in tout.values())}", ok_i)
+
+# ================================================================== presse-papiers (version 0.2.2)
+motif_pp = re.compile(r"clipboard|clip\.exe|pressepapiers", re.I)
+occ_pp = {f: len(motif_pp.findall(tout[f])) for f in FICHIERS_ASSISTANT}
+ajoute("presse-papiers", "dans les trois .ps1 d'assistant/, aucune occurrence (sans tenir compte de la casse, commentaires compris) de clipboard, clip.exe ni PressePapiers",
+       "occurrences : " + " ; ".join(f"{f} {n}" for f, n in occ_pp.items()), not any(occ_pp.values()))
+
+# ================================================================== la ligne de crédit (D1 : en tête de la fenêtre et du diagnostic)
+CREDIT = "Based on Squadron Ready Room Agent by MirabelleBenou and the 4th VEAW virtual wing — https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent"
+
+
+def deuxieme_ligne(t_):
+    ls = [l.rstrip("\r") for l in t_.lstrip("\ufeff").replace("\r\n", "\n").split("\n")]
+    return ls[1] if len(ls) > 1 else ""
+
+
+credit_textes = fr_.get("credit") == CREDIT and en_.get("credit") == CREDIT
+credit_fenetre = "(T 'credit')" in tout["assistant.ps1"]
+credit_diag = all(deuxieme_ligne(t_) == CREDIT for t_ in (out_fr, out_en, texte_fen, fichier_txt, texte_sonde))
+ajoute("crédit", "la ligne d'attribution de la LICENSE (avec l'adresse du dépôt) : clé credit identique en fr et en ; affichée en tête de la fenêtre ; 2e ligne du diagnostic (-Diagnostic fr et en, geste, fichier écrit, avec sonde)",
+       f"clé fr et en au mot près : {credit_textes} ; étiquette sous le titre de la fenêtre : {credit_fenetre} ; 2e ligne du diagnostic : {credit_diag}",
+       credit_textes and credit_fenetre and credit_diag)
+
+# ================================================================== intouchables
+INTOUCHABLES = ["readyroom_agent.lua", "envoi/readyroom_envoi.ps1", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v4.md"]
+sha_base = json.load(open(os.path.join(ici, "sha256_base.json"), encoding="utf-8")) if os.path.exists(os.path.join(ici, "sha256_base.json")) else {}
+src = sorted(f for f in os.listdir(os.path.join(RACINE, "banc", "src")))
+ecarts_i = []
+mesures = {}
+for f in INTOUCHABLES + ["banc/src/" + x for x in src]:
+    h = sha256_fichier(os.path.join(RACINE, f))
+    mesures[f] = h
+    if sha_base.get(f) != h:
+        ecarts_i.append(f)
+ajoute("intouchables", "readyroom_agent.lua, banc/src/*, envoi/*, FORMAT_RRLOG_v4.md identiques à la base (sha256)",
+       f"{len(mesures)} fichiers comparés ; écarts : {ecarts_i or 'aucun'}", not ecarts_i and len(sha_base) == len(mesures))
+
+# ================================================================== la porte « ce qu'il touche », complétée
+tout_texte = "\n".join(TEXTE_VU)
+jetons = {JETON, *JETONS_A_CHERCHER}
+fuite = sorted(j for j in jetons if j in tout_texte)
+for i, (p_, a_, m_, v_) in enumerate(lignes):
+    if p_ == "ce qu'il touche":
+        ok_t = not VIOLATIONS and not REQUETES_MAUVAISES and NB_RUNS[0] > 20 and not fuite
+        lignes[i] = (p_, a_, f"{NB_RUNS[0]} passes ; écarts au §3.11 : {VIOLATIONS[:5] or 'aucun'} ; requêtes autres que la sonde : {REQUETES_MAUVAISES[:5] or 'aucune'} ; "
+                     f"jetons ({len(jetons)}) retrouvés dans une sortie : {fuite or 'nulle part'}", "OK" if ok_t else "ECART")
+
+# ================================================================== sortie
+for d in TMPS:
+    shutil.rmtree(d, ignore_errors=True)
+ORDRE = ["syntaxe", "5.1", "encodage", "textes", "instances", "saved games", "agent", "adresse", "installer", "installer : garder", "installer : refus", "installer : autre dossier",
+         "sonde", "tâche", "envois", "extinction", "passe", "désinstaller", "diagnostic", "crédit", "ce qu'il touche", "interdits", "presse-papiers", "intouchables"]
+ordre_init = [x[0] for x in lignes]
+lignes.sort(key=lambda l: (ORDRE.index(l[0]) if l[0] in ORDRE else 100 + ordre_init.index(l[0])))
+sortie = ["| porte | attendu | mesure | verdict |", "|---|---|---|---|"]
+for p_, a_, m_, v_ in lignes:
+    sortie.append(f"| {p_} | {a_} | {m_} | {v_} |")
+print("\n".join(sortie))
+nb = sum(1 for l in lignes if l[3] != "OK")
+print(f"\n{len(lignes) - nb} porte(s) OK, {nb} ecart(s).")
+sys.exit(1 if nb else 0)
