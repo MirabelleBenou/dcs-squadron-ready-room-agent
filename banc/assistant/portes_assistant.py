@@ -125,7 +125,8 @@ def pose_age(chemin, secondes):
 class Monde:
     """Un monde de banc : un faux paquet, un faux profil, l'etat des doublures."""
 
-    def __init__(self, nom_paquet="paquet d'essai", sous_paquet=None, instances=("DCS.server",), langue="fr", compte=COMPTE):
+    def __init__(self, nom_paquet="paquet d'essai", sous_paquet=None, instances=("DCS.server",), langue="fr", compte=COMPTE, src=None):
+        self.src = src or RACINE        # l'arbre dont le faux paquet est la copie (par defaut celui qu'on eprouve)
         self.racine = tempfile.mkdtemp(prefix="rrassist_")
         TMPS.append(self.racine)
         self.compte, self.langue = compte, langue
@@ -156,12 +157,12 @@ class Monde:
     def _copie_paquet(self, dest):
         os.makedirs(os.path.join(dest, "envoi"), exist_ok=True)
         os.makedirs(os.path.join(dest, "assistant"), exist_ok=True)
-        shutil.copy(os.path.join(RACINE, "readyroom_agent.lua"), dest)
-        for f in os.listdir(os.path.join(RACINE, "envoi")):
-            shutil.copy(os.path.join(RACINE, "envoi", f), os.path.join(dest, "envoi"))
-        shutil.copy(os.path.join(RACINE, "ReadyRoom_Assistant.cmd"), dest)
+        shutil.copy(os.path.join(self.src, "readyroom_agent.lua"), dest)
+        for f in os.listdir(os.path.join(self.src, "envoi")):
+            shutil.copy(os.path.join(self.src, "envoi", f), os.path.join(dest, "envoi"))
+        shutil.copy(os.path.join(self.src, "ReadyRoom_Assistant.cmd"), dest)
         for f in FICHIERS_ASSISTANT:
-            shutil.copy(os.path.join(RACINE, "assistant", f), os.path.join(dest, "assistant"))
+            shutil.copy(os.path.join(self.src, "assistant", f), os.path.join(dest, "assistant"))
         noyau = os.path.join(dest, "assistant", "noyau.ps1")
         t = lire(noyau).decode("utf-8")
         i, j = t.index("#region PLATEFORME\n"), t.index("#endregion PLATEFORME\n")
@@ -971,7 +972,7 @@ ajoute("crédit", "la ligne d'attribution de la LICENSE (avec l'adresse du dép�
        credit_textes and credit_fenetre and credit_diag)
 
 # ================================================================== intouchables
-INTOUCHABLES = ["readyroom_agent.lua", "envoi/readyroom_envoi.ps1", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v4.md"]
+INTOUCHABLES = ["readyroom_agent.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v4.md"]
 sha_base = json.load(open(os.path.join(ici, "sha256_base.json"), encoding="utf-8")) if os.path.exists(os.path.join(ici, "sha256_base.json")) else {}
 src = sorted(f for f in os.listdir(os.path.join(RACINE, "banc", "src")))
 ecarts_i = []
@@ -981,8 +982,208 @@ for f in INTOUCHABLES + ["banc/src/" + x for x in src]:
     mesures[f] = h
     if sha_base.get(f) != h:
         ecarts_i.append(f)
-ajoute("intouchables", "readyroom_agent.lua, banc/src/*, envoi/*, FORMAT_RRLOG_v4.md identiques à la base (sha256)",
+ajoute("intouchables", "readyroom_agent.lua, ReadyRoom_Assistant.cmd, banc/src/*, envoi/*, FORMAT_RRLOG_v4.md identiques à la base (sha256)",
        f"{len(mesures)} fichiers comparés ; écarts : {ecarts_i or 'aucun'}", not ecarts_i and len(sha_base) == len(mesures))
+
+# ================================================================== le design de la fenêtre : portes sur les textes, la marque, la langue, le diagnostic
+SRC_ASSISTANT = tout["assistant.ps1"]
+ASSISTANT_PS1 = {f: tout[f] for f in FICHIERS_ASSISTANT}
+
+# -- toute clé utilisée par la fenêtre existe en fr et en
+cles = set(re.findall(r"\bT '([a-z_0-9]+)'", SRC_ASSISTANT))
+cles |= set(re.findall(r"New-Bouton(?:Langue)? '([a-z_0-9]+)'", SRC_ASSISTANT))
+cles |= set(re.findall(r"Set-CleTexte \$[A-Za-z_:.0-9]+ '([a-z_0-9]+)'", SRC_ASSISTANT))
+cles |= set(re.findall(r"@\('(lien_[a-z]+)'", SRC_ASSISTANT))
+cles |= {"pastille_" + c for c in ("vert", "orange", "rouge", "gris")}
+NOUVELLES = ["bandeau_titre", "sous_titre", "langue_fr", "langue_en", "langue_aide", "pastille_vert", "pastille_orange", "pastille_rouge", "pastille_gris",
+             "lien_github", "lien_courriel", "lien_discord", "ui_lien_erreur"]
+manque_fr = sorted(k for k in cles if k not in fr_)
+manque_en = sorted(k for k in cles if k not in en_)
+nouv_ko = sorted(k for k in NOUVELLES if k not in cles or not fr_.get(k, "").strip() or not en_.get(k, "").strip())
+MOTS = {"fr": ("EN ORDRE", "À VOIR", "À FAIRE", "INFO"), "en": ("OK", "CHECK", "TO DO", "INFO")}
+mots_ok = tuple(fr_.get("pastille_" + c) for c in ("vert", "orange", "rouge", "gris")) == MOTS["fr"] and tuple(en_.get("pastille_" + c) for c in ("vert", "orange", "rouge", "gris")) == MOTS["en"]
+liens_txt_ok = (fr_.get("lien_courriel") == "Écrire : mirabellebenou@ikmail.com" and en_.get("lien_courriel") == "Email: mirabellebenou@ikmail.com"
+                and fr_.get("lien_github") == en_.get("lien_github") == "GitHub — dcs-squadron-ready-room-agent"
+                and fr_.get("lien_discord") == en_.get("lien_discord") == "Discord — L'atelier DCS OS")
+ajoute("design : clés de textes", "chaque clé utilisée par assistant.ps1 (T, boutons, Set-CleTexte, liens, pastilles) existe en fr et en ; les 13 clés nouvelles sont non vides des deux côtés ; les mots des pastilles et les libellés des liens au mot près",
+       f"{len(cles)} clés utilisées ; absentes en fr : {manque_fr or 'aucune'} ; absentes en en : {manque_en or 'aucune'} ; nouvelles manquantes ou vides : {nouv_ko or 'aucune'} ; "
+       f"mots des pastilles (EN ORDRE/À VOIR/À FAIRE/INFO ; OK/CHECK/TO DO/INFO) : {mots_ok} ; libellés des liens : {liens_txt_ok}",
+       not manque_fr and not manque_en and not nouv_ko and mots_ok and liens_txt_ok and len(cles) > 30)
+
+# -- les trois adresses exactes, vivant une seule fois dans textes.ps1
+ADRESSES = {"github": "https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent", "courriel": "mailto:mirabellebenou@ikmail.com", "discord": "https://discord.gg/8SMcWkYzY"}
+rc, out = pwsh_json(["-Command", ". '" + CHEMINS["textes.ps1"] + "'; ConvertTo-Json -InputObject (Get-AdressesLiens) -Depth 3"])
+try:
+    adr = json.loads(out)
+except ValueError:
+    adr = {}
+N_LIENS = SRC_ASSISTANT.count("@('lien_")
+UN_LINKLABEL = SRC_ASSISTANT.count("System.Windows.Forms.LinkLabel") == 1
+ailleurs = sorted(f for f in ("assistant.ps1", "noyau.ps1") if re.search(r"discord\.gg|mailto:|ikmail|https?://github\.com/MirabelleBenou", ASSISTANT_PS1[f]))
+ajoute("design : adresses des liens", "les trois adresses exactes (GitHub, mailto, Discord) dans Get-AdressesLiens de textes.ps1 et nulle part ailleurs dans le code ; la fenêtre les lit par Get-AdressesLiens et les ouvre par Start-Process",
+       f"adresses lues : {adr} ; égales : {adr == ADRESSES} ; autres fichiers qui les écrivent : {ailleurs or 'aucun'} ; Get-AdressesLiens appelée par la fenêtre : {'Get-AdressesLiens' in SRC_ASSISTANT} ; "
+       f"Start-Process dans Open-Lien : {'Start-Process -FilePath $Adresse' in SRC_ASSISTANT} ; trois LinkLabel (une boucle, trois clés) : {UN_LINKLABEL and N_LIENS == 3}",
+       adr == ADRESSES and not ailleurs and "Get-AdressesLiens" in SRC_ASSISTANT and "Start-Process -FilePath $Adresse" in SRC_ASSISTANT and UN_LINKLABEL and N_LIENS == 3)
+
+# -- rien d'encodé dans assistant/ : ni base64 long, ni Add-Type -TypeDefinition
+b64 = {f: [x for x in re.findall(r"[A-Za-z0-9+/]{200,}={0,2}", t_)] for f, t_ in ASSISTANT_PS1.items()}
+b64_n = {f: len(v) for f, v in b64.items()}
+TYPES_ADD = sorted(set(re.findall(r"Add-Type\s+(-\w+)", SRC_ASSISTANT)))
+addtype = {f: len(re.findall(r"Add-Type\s+-(TypeDefinition|MemberDefinition)|FromBase64String|\[Convert\]::ToBase64", t_, re.I)) for f, t_ in ASSISTANT_PS1.items()}
+telech = {f: len(re.findall(r"Invoke-WebRequest|Invoke-RestMethod|DownloadFile|DownloadString|WebClient|Start-BitsTransfer|Get-Clipboard|Set-Clipboard|\bclip\b", t_, re.I)) for f, t_ in ASSISTANT_PS1.items()}
+plus_long = max([len(x) for v in b64.values() for x in v] or [0])
+ajoute("design : rien d'encodé", "dans les trois .ps1 d'assistant/ : aucune chaîne base64 de plus de 200 caractères, aucun Add-Type -TypeDefinition ni FromBase64String, aucun téléchargement, aucun presse-papiers",
+       f"chaînes base64 ≥ 200 : {b64_n} (plus longue chaîne alphanumérique : {plus_long}) ; Add-Type de code / base64 : {addtype} ; téléchargement ou presse-papiers : {telech} ; "
+       f"options d'Add-Type utilisées : {TYPES_ADD}",
+       not any(b64_n.values()) and not any(addtype.values()) and not any(telech.values()) and set(TYPES_ADD) <= {"-AssemblyName"})
+
+# -- la marque, à côté du script : présente, empreintes
+MARQUE = os.path.join(RACINE, "assistant", "marque")
+EMPREINTES = {"insigne-ready-room-agent-128.png": "5cc3e89bd02e648d022966e2fb76a7b009a080c759e7c623ebf43b634623fc70",     # SHA256SUMS de la Ready Room (png/)
+              "OFL-Oswald.txt": "0687c51a3126ae6963389181135a2eaea02f2e88f31230d27409952f28e84da5",                        # licence de la police, identique à .github/marque/
+              "oswald-600.ttf": "0c7e15ea13c92b790e546d2b5db09aeca7367ec468a7b0048f513fe461f29522"}                        # Oswald 600, TrueType
+present = sorted(os.listdir(MARQUE)) if os.path.isdir(MARQUE) else []
+mes_h = {f: (sha256_fichier(os.path.join(MARQUE, f)) if f in present else None) for f in EMPREINTES}
+png = lire(os.path.join(MARQUE, "insigne-ready-room-agent-128.png")) if "insigne-ready-room-agent-128.png" in present else b""
+png_ok = png[:8] == b"\x89PNG\r\n\x1a\n" and int.from_bytes(png[16:20], "big") == 128 and int.from_bytes(png[20:24], "big") == 128
+ttf = lire(os.path.join(MARQUE, "oswald-600.ttf")) if "oswald-600.ttf" in present else b""
+ttf_ok = ttf[:4] in (b"\x00\x01\x00\x00", b"true") and (b"Oswald" in ttf or b"\x00O\x00s\x00w\x00a\x00l\x00d" in ttf)
+ofl_gh = sha256_fichier(os.path.join(RACINE, ".github", "marque", "OFL-Oswald.txt")) if os.path.exists(os.path.join(RACINE, ".github", "marque", "OFL-Oswald.txt")) else None
+ga_txt = "\n".join(l.strip() for l in lire(os.path.join(RACINE, ".gitattributes"), "r").splitlines())
+binaires = ("assistant/marque/*.png binary" in ga_txt) and ("assistant/marque/*.ttf binary" in ga_txt)
+ajoute("design : marque", "assistant/marque/ contient l'insigne 128 px (empreinte de SHA256SUMS), oswald-600.ttf (TrueType) et OFL-Oswald.txt (même empreinte que .github/marque/) ; déclarés binaires dans .gitattributes ; le code les cherche à côté du script",
+       f"présents : {present} ; empreintes : {mes_h} ; conformes : {all(mes_h[f] == h for f, h in EMPREINTES.items())} ; PNG 128 × 128 : {png_ok} ; TTF reconnu : {bool(ttf_ok)} ; "
+       f"licence = celle de .github/marque : {mes_h['OFL-Oswald.txt'] == ofl_gh} ; .gitattributes binaire : {binaires} ; "
+       f"chemins par marque\\ : {'marque' in SRC_ASSISTANT and 'oswald-600.ttf' in SRC_ASSISTANT and 'insigne-ready-room-agent-128.png' in SRC_ASSISTANT}",
+       present == sorted(EMPREINTES) and all(mes_h[f] == h for f, h in EMPREINTES.items()) and png_ok and bool(ttf_ok) and mes_h["OFL-Oswald.txt"] == ofl_gh and binaires
+       and "oswald-600.ttf" in SRC_ASSISTANT and "insigne-ready-room-agent-128.png" in SRC_ASSISTANT)
+
+# -- la langue choisie : ReadyRoom_Assistant.json, fonctions isolées de noyau.ps1, éprouvées sous pwsh
+mL = Monde()
+dossier_l = os.path.join(mL.racine, "langue")
+os.makedirs(dossier_l)
+rc, out = pwsh_json(["-File", os.path.join(ici, "essai_langue.ps1"), os.path.join(mL.paquet, "assistant"), dossier_l])
+try:
+    L = json.loads(out)
+except ValueError:
+    L = {"erreur": out[:400]}
+ill = L.get("illisible", {})
+attendu_ill = {k: "" for k in ("accolade", "vide", "autre_langue", "liste", "nombre", "sans_cle", "nul", "texte_fou")}
+win = L.get("windows")
+langue_ok = (L.get("nom") == "ReadyRoom_Assistant.json" and L.get("absent") == "" and L.get("ecrit_en") is True and L.get("contenu_en") == '{"langue":"en"}' and L.get("octets_en") == 15
+             and L.get("lu_en") == "en" and L.get("ecrit_fr") is True and L.get("contenu_fr") == '{"langue":"fr"}' and L.get("lu_fr") == "fr" and L.get("json_langue") == "fr"
+             and ill == attendu_ill and L.get("ctx_fichier_en") == "en" and L.get("ctx_force_fr") == "fr" and L.get("ctx_fichier_fr") == "fr" and L.get("ctx_force_en") == "en"
+             and win in ("fr", "en") and L.get("ctx_illisible") == win and L.get("ctx_absent") == win
+             and L.get("ecrit_dossier_absent") is False and L.get("ecrit_invalide") is False and L.get("apres_invalide") == '{"langue":"fr"}'
+             and L.get("paquet_vide_lu") == "" and L.get("paquet_vide_ecrit") is False)
+noyau_modifie = tout["noyau.ps1"]
+ajoute("design : langue choisie", "ReadyRoom_Assistant.json à la racine du paquet, {\"langue\":\"en\"} : lu, écrit, absent, illisible (accolade, vide, autre langue, liste, nombre, sans clé, nul, binaire) → chaîne vide sans exception ; -Langue prime, puis le fichier, puis Windows ; écriture impossible → faux sans exception ; noyau.ps1 ne charge jamais WinForms",
+       (f"fichier {L.get('nom')} ; absent {L.get('absent')!r} ; écrit en {L.get('ecrit_en')} ({L.get('octets_en')} octets, {L.get('contenu_en')}) lu {L.get('lu_en')!r} ; écrit fr {L.get('ecrit_fr')} lu {L.get('lu_fr')!r} ; illisibles : {ill} ; "
+        f"contexte : fichier en → {L.get('ctx_fichier_en')}, -Langue fr sur fichier en → {L.get('ctx_force_fr')}, fichier fr → {L.get('ctx_fichier_fr')}, -Langue en sur fichier fr → {L.get('ctx_force_en')}, "
+        f"illisible → {L.get('ctx_illisible')}, absent → {L.get('ctx_absent')} (Windows : {win}) ; dossier absent → {L.get('ecrit_dossier_absent')} ; langue invalide → {L.get('ecrit_invalide')}, fichier inchangé {L.get('apres_invalide')} ; "
+        f"paquet vide : lu {L.get('paquet_vide_lu')!r}, écrit {L.get('paquet_vide_ecrit')}" + (f" ; ERREUR {L['erreur']}" if "erreur" in L else "")),
+       langue_ok and "Windows.Forms" not in noyau_modifie and "System.Drawing" not in noyau_modifie)
+
+# -- la fenêtre : ce qu'on peut vérifier sans Windows (le rendu, lui, est vu par Benoit)
+F = ASTS["assistant.ps1"]["textes"]
+couleurs = ["1D2B4E", "26385F", "C9A64A", "9C7E2F", "F4F1EA", "FBFAF6", "D9D2C1", "1E2433", "6B6F78", "B23A3A", "C98A2B", "3E8E5A", "8A8F99"]
+coul_absentes = [c for c in couleurs if c.lower() not in SRC_ASSISTANT.lower()]
+fonct = lambda n: F.get(n, "")
+ctrl = {
+    "police : PrivateFontCollection, repli Segoe UI Semibold, try/catch": "PrivateFontCollection" in fonct("Initialize-PoliceMarque") and "Segoe UI Semibold" in fonct("Initialize-PoliceMarque") and "catch" in fonct("Initialize-PoliceMarque"),
+    "insigne : absent ou illisible → $null, try/catch": "return $null" in fonct("New-ImageInsigne") and "catch" in fonct("New-ImageInsigne"),
+    "pastilles dessinées (GraphicsPath, AddArc, lissage)": all(x in fonct("Invoke-DessinPastille") for x in ("GraphicsPath", "AddArc", "SmoothingMode")),
+    "liens : Start-Process, erreur dans le résultat": "Start-Process" in fonct("Open-Lien") and "Show-Lignes" in fonct("Open-Lien") and "catch" in fonct("Open-Lien"),
+    "sélecteur : Set-LangueFenetre écrit le choix, relit les textes, relance les états": all(x in fonct("Set-LangueFenetre") for x in ("Save-LangueChoisie", "Update-Textes", "Update-Fenetre", "Get-TablesTextes")),
+    "Update-Textes relit toutes les clés liées": "Get-TexteLie" in fonct("Update-Textes") and "Set-PositionLiens" in fonct("Update-Textes"),
+    "deux boutons de langue FR et EN": SRC_ASSISTANT.count("New-BoutonLangue 'langue_") == 2,
+    "la relance élevée passe la langue courante": "-Langue ' + $ctx.Langue" in SRC_ASSISTANT,
+    "mise à l'échelle : AutoScaleMode Dpi": "AutoScaleMode]::Dpi" in SRC_ASSISTANT,
+    "aucune zone codée pour un seul texte (Set-CleTexte sur les étiquettes)": SRC_ASSISTANT.count("Set-CleTexte") >= 12,
+}
+ajoute("design : fenêtre", "les 13 couleurs de la charte dans le code ; police Oswald avec repli sans message ; insigne facultatif ; pastilles dessinées ; trois liens par Start-Process ; sélecteur qui relit les textes et les états ; langue passée à la relance élevée ; AutoScaleMode Dpi",
+       f"couleurs absentes : {coul_absentes or 'aucune'} ; " + " ; ".join(f"{k} : {v}" for k, v in ctrl.items()),
+       not coul_absentes and all(ctrl.values()))
+
+# -- boutons dessinés par nous, largeurs calculées, crédit entier (addendum 1)
+rc, out = pwsh_json(["-File", os.path.join(ici, "analyse_boutons.ps1"), CHEMINS["assistant.ps1"]])
+try:
+    AB = json.loads(out)
+except ValueError:
+    AB = {"appels": [], "parametres": [], "erreur": out[:300]}
+appels_b = AB.get("appels", [])
+largeur_const = [a for a in appels_b if a.get("entiers", 0) or a.get("arguments") != 2]
+FB = ASTS["assistant.ps1"]["textes"]
+fb = lambda n: FB.get(n, "")
+COULEURS_B = ["5A6683", "E6E1D3", "B8BCC6", "8A8F99", "1D2B4E", "C9A64A"]
+cb_absentes = [c for c in COULEURS_B if c.lower() not in SRC_ASSISTANT.lower()]
+ctrl_b = {
+    "six appels de New-Bouton, deux arguments (clé, gras), aucun entier": len(appels_b) == 6 and not largeur_const and AB.get("parametres") == ["Cle", "Gras"],
+    "le texte est dessiné par TextRenderer.DrawText, centré, sans ellipse": all(x in fb("Invoke-DessinBouton") for x in ("TextRenderer]::DrawText", "HorizontalCenter", "VerticalCenter", "SingleLine")) and "EndEllipsis" not in fb("Invoke-DessinBouton"),
+    "dessin sur l'état Enabled, survol et focus (liseré or)": all(x in fb("Invoke-DessinBouton") for x in ("$Ctl.Enabled", "Survol", "$Ctl.Focused", "$c.Or")),
+    "chaque bouton d'action a son Paint, MouseEnter, MouseLeave, GotFocus, LostFocus": all(x in fb("New-Bouton") for x in ("Add_Paint", "Add_MouseEnter", "Add_MouseLeave", "Add_GotFocus", "Add_LostFocus")),
+    "largeur mesurée : MeasureText + 24, minimum 74, écart 6, repli d'un demi-point": "MeasureText" in fb("Get-LargeursBoutons") and "+ 24" in fb("Get-LargeursBoutons") and "74" in fb("Get-LargeursBoutons")
+        and "$ecart = 6" in fb("Set-PositionBoutons") and "- 0.5" in fb("Set-PositionBoutons"),
+    "la rangée est recalculée à chaque changement de langue (Update-Textes)": "Set-PositionBoutons" in fb("Update-Textes") and "Update-Credit" in fb("Update-Textes"),
+    "crédit : mesuré, deux lignes avant « — https:// », le pied grandit, aucune ellipse": "MeasureText" in fb("Update-Credit") and "`n— https://" in fb("Update-Credit") and "$script:Pied.Height" in fb("Update-Credit") and "ClientSize" in fb("Update-Credit")
+        and "$credit.AutoEllipsis = $false" in SRC_ASSISTANT,
+}
+ajoute("design : boutons et crédit", "texte de chaque bouton d'action dessiné par nous (actif ou non) ; la largeur d'un bouton n'est plus une constante (arbre syntaxique : New-Bouton ne reçoit que la clé et le gras) ; crédit mesuré, sur deux lignes si besoin, jamais d'ellipse",
+       f"appels de New-Bouton : {[(a.get('arguments'), a.get('entiers')) for a in appels_b]} ; paramètres {AB.get('parametres')} ; couleurs absentes : {cb_absentes or 'aucune'} ; " + " ; ".join(f"{k} : {v}" for k, v in ctrl_b.items()),
+       all(ctrl_b.values()) and not cb_absentes)
+
+# -- le diagnostic, identique à celui de la base (585a2fe) : deux mondes jumeaux, l'un copié de la base, l'autre de l'arbre éprouvé
+BASE_SHA = "585a2fe04a6962ef20a12abcc7fd53c697def944"
+
+
+def arbre_base():
+    d = os.environ.get("AGENT_BASE")
+    if d and os.path.isdir(d):
+        return d, "AGENT_BASE"
+    try:
+        subprocess.run(["git", "-C", RACINE, "fetch", "--quiet", "--depth", "1", "origin", BASE_SHA], check=True, capture_output=True, timeout=300)
+        dest = tempfile.mkdtemp(prefix="rrbase_")
+        TMPS.append(dest)
+        a = subprocess.run(["git", "-C", RACINE, "archive", "--format=tar", BASE_SHA], capture_output=True, check=True, timeout=120)
+        subprocess.run(["tar", "-x", "-C", dest], input=a.stdout, check=True, timeout=120)
+        return dest, "git fetch " + BASE_SHA[:7]
+    except Exception as ex:      # pas de dépôt, pas de réseau, base introuvable
+        return None, f"base introuvable ({type(ex).__name__})"
+
+
+def diag_jumeau(src):
+    mm = Monde(src=src)
+    mm.hook_en_place()
+    mm.config_paquet(adresse="http://127.0.0.1:9" + ROUTE, jeton=JETON)
+    mm.tache()
+    mm.rrlog("rr_a.rrlog", "envoye", 3 * H)
+    mm.journal(["2026-11-26T01:00:01Z\tperiodique\trr_a.rrlog\tenvoye 201"])
+    mm.monde["psscripts"] = os.path.join(mm.ctrl, "psscripts.ini")
+    with open(mm.monde["psscripts"], "wb") as f:
+        f.write(b"\xff\xfe" + ("[Shutdown]\r\n0CmdLine=" + os.path.join(mm.paquet, "envoi", "readyroom_envoi.ps1") + "\r\n").encode("utf-16-le"))
+    mm.ecrire_monde()
+    res = {}
+    for lg in ("fr", "en"):
+        p = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", os.path.join(mm.paquet, "assistant", "assistant.ps1"), "-Diagnostic", "-Compte", COMPTE, "-Langue", lg],
+                           cwd=mm.cwd, env=mm.env(), capture_output=True, timeout=300)
+        sortie = (p.stdout + p.stderr).decode("utf-8", "replace").replace(mm.racine, "<MONDE>")
+        res[lg] = (p.returncode, [l.rstrip() for l in sortie.replace("\r\n", "\n").split("\n") if not l.startswith("Date (UTC)")])
+    return res
+
+
+base, d_base = arbre_base()
+if base:
+    avant_d = diag_jumeau(base)
+    apres_d = diag_jumeau(RACINE)
+    ident = {lg: avant_d[lg] == apres_d[lg] for lg in ("fr", "en")}
+    h_ = {lg: hashlib.sha256("\n".join(apres_d[lg][1]).encode("utf-8")).hexdigest()[:12] for lg in ("fr", "en")}
+    ajoute("diagnostic : identique à la base", f"-Diagnostic (fr et en) sur deux mondes jumeaux, l'un copié du commit de base {BASE_SHA[:7]}, l'autre de l'arbre éprouvé : même code de sortie, mêmes lignes (hors date), crédit en 2e ligne",
+           f"base obtenue par {d_base} ; codes base {avant_d['fr'][0]}/{avant_d['en'][0]}, éprouvé {apres_d['fr'][0]}/{apres_d['en'][0]} ; lignes fr {len(apres_d['fr'][1])} identiques : {ident['fr']}, "
+           f"en {len(apres_d['en'][1])} identiques : {ident['en']} ; empreintes des sorties éprouvées (12 car.) : {h_} ; 2e ligne = crédit : {all(len(x[1]) > 1 and x[1][1] == CREDIT for x in apres_d.values())}",
+           all(ident.values()) and avant_d["fr"][0] == 0 and avant_d["en"][0] == 0 and len(apres_d["fr"][1]) > 20 and all(len(x[1]) > 1 and x[1][1] == CREDIT for x in apres_d.values())
+           and sha256_fichier(os.path.join(base, "assistant", "assistant.ps1")) != sha256_fichier(os.path.join(RACINE, "assistant", "assistant.ps1")))
+else:
+    ajoute("diagnostic : identique à la base", f"-Diagnostic comparé à celui du commit de base {BASE_SHA[:7]}", d_base, False)
 
 # ================================================================== la porte « ce qu'il touche », complétée
 tout_texte = "\n".join(TEXTE_VU)
@@ -998,7 +1199,8 @@ for i, (p_, a_, m_, v_) in enumerate(lignes):
 for d in TMPS:
     shutil.rmtree(d, ignore_errors=True)
 ORDRE = ["syntaxe", "5.1", "encodage", "textes", "instances", "saved games", "agent", "adresse", "installer", "installer : garder", "installer : refus", "installer : autre dossier",
-         "sonde", "tâche", "envois", "extinction", "passe", "désinstaller", "diagnostic", "crédit", "ce qu'il touche", "interdits", "presse-papiers", "intouchables"]
+         "sonde", "tâche", "envois", "extinction", "passe", "désinstaller", "diagnostic", "diagnostic : identique à la base", "crédit", "design : clés de textes", "design : adresses des liens", "design : rien d'encodé",
+         "design : marque", "design : langue choisie", "design : fenêtre", "design : boutons et crédit", "ce qu'il touche", "interdits", "presse-papiers", "intouchables"]
 ordre_init = [x[0] for x in lignes]
 lignes.sort(key=lambda l: (ORDRE.index(l[0]) if l[0] in ORDRE else 100 + ordre_init.index(l[0])))
 sortie = ["| porte | attendu | mesure | verdict |", "|---|---|---|---|"]

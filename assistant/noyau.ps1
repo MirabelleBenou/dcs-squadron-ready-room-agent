@@ -194,8 +194,44 @@ function Get-LangueWindows {
     return 'en'
 }
 
+function Get-CheminPreferences {
+    param([string]$Paquet)
+    return [System.IO.Path]::Combine($Paquet, 'ReadyRoom_Assistant.json')
+}
+
+function Get-LangueChoisie {
+    # la langue choisie au selecteur de la fenetre : 'fr' ou 'en' ; '' si le fichier est absent, illisible ou ne dit rien de valide
+    param([string]$Paquet)
+    if ([string]::IsNullOrEmpty($Paquet)) { return '' }
+    try {
+        $chemin = Get-CheminPreferences -Paquet $Paquet
+        if (-not [System.IO.File]::Exists($chemin)) { return '' }
+        $texte = [System.IO.File]::ReadAllText($chemin, (New-Object System.Text.UTF8Encoding($false)))
+        $o = ConvertFrom-Json -InputObject $texte
+        $p = $o.PSObject.Properties['langue']
+        if ($null -eq $p) { return '' }
+        $v = [string]$p.Value
+        if (($v -eq 'fr') -or ($v -eq 'en')) { return $v }
+    }
+    catch { }
+    return ''
+}
+
+function Save-LangueChoisie {
+    # ecrit {"langue":"fr"} (ou en) a la racine du paquet ; rend $false, sans exception, si l'ecriture echoue
+    param([string]$Paquet, [string]$Langue)
+    if (($Langue -ne 'fr') -and ($Langue -ne 'en')) { return $false }
+    if ([string]::IsNullOrEmpty($Paquet)) { return $false }
+    try {
+        Write-FichierUtf8 -Chemin (Get-CheminPreferences -Paquet $Paquet) -Texte ('{"langue":"' + $Langue + '"}') -AvecBom $false
+        return $true
+    }
+    catch { return $false }
+}
+
 function New-Contexte {
     param([string]$Paquet, [string]$Compte, [string]$Langue)
+    if (($Langue -ne 'fr') -and ($Langue -ne 'en')) { $Langue = Get-LangueChoisie -Paquet $Paquet }
     if (($Langue -ne 'fr') -and ($Langue -ne 'en')) { $Langue = Get-LangueWindows }
     $tables = Get-TablesTextes
     return @{

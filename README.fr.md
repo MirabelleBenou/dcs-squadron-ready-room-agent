@@ -20,7 +20,8 @@ fichier `.rrlog` et l'envoie à une Ready Room.
   HTTPS, avec un jeton propre à votre serveur. La Ready Room en tire les débriefings de mission.
 - **L'assistant de l'administrateur** — une petite fenêtre Windows (`ReadyRoom_Assistant.cmd`) qui montre l'état de
   chaque pièce par un voyant vert, orange, rouge ou gris, et fait les gestes à votre place : installer ou mettre à jour,
-  tester la liaison avec la Ready Room, lancer une passe d'envoi, enregistrer un diagnostic, désinstaller.
+  tester la liaison avec la Ready Room, lancer une passe d'envoi, enregistrer un diagnostic, désinstaller. Elle parle
+  français et anglais : un sélecteur FR / EN dans son bandeau change tous les textes d'un coup.
 
 ## Ce qu'il faut
 
@@ -88,6 +89,14 @@ Fait pour la communauté de l'aviation virtuelle de DCS World.
   briefings ;
 - **[DCS Mission Tools](https://github.com/MirabelleBenou/dcs-mission-tools)** — l'édition des fichiers de mission ;
 - **[DCS Airfield Charts](https://github.com/MirabelleBenou/dcs-airfield-charts)** — les cartes d'aérodromes.
+
+## Aide
+
+Une question, un problème, une idée ? Les trois mêmes liens figurent au pied de la fenêtre de l'assistant.
+
+- **GitHub** — [ouvrir une *issue*](https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent/issues) sur [dcs-squadron-ready-room-agent](https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent) ;
+- **Courriel** — [mirabellebenou@ikmail.com](mailto:mirabellebenou@ikmail.com) ;
+- **Discord** — [L'atelier DCS OS](https://discord.gg/8SMcWkYzY).
 
 Les changements, version par version : [`CHANGELOG.md`](CHANGELOG.md) (en anglais).
 

@@ -20,7 +20,8 @@
   HTTPS, with a token specific to your server. The Ready Room builds the mission debriefings from it.
 - **The administrator's assistant** — a small Windows window (`ReadyRoom_Assistant.cmd`) that shows the state of each
   piece with a green, orange, red or grey light, and does the work for you: install or update, test the link with the
-  Ready Room, run an upload pass now, save a diagnostic, uninstall.
+  Ready Room, run an upload pass now, save a diagnostic, uninstall. It speaks English and French: an FR / EN switch in
+  its banner changes every text at once.
 
 ## What you need
 
@@ -86,6 +87,14 @@ Built for the DCS World virtual aviation community.
 - **[DCS Mission Plan](https://github.com/MirabelleBenou/dcs-mission-plan)** — mission planning and briefing;
 - **[DCS Mission Tools](https://github.com/MirabelleBenou/dcs-mission-tools)** — mission file editing;
 - **[DCS Airfield Charts](https://github.com/MirabelleBenou/dcs-airfield-charts)** — airfield charts.
+
+## Support
+
+A question, a problem, an idea? The same three links are at the foot of the assistant's window.
+
+- **GitHub** — [open an issue](https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent/issues) on [dcs-squadron-ready-room-agent](https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent);
+- **Email** — [mirabellebenou@ikmail.com](mailto:mirabellebenou@ikmail.com);
+- **Discord** — [L'atelier DCS OS](https://discord.gg/8SMcWkYzY).
 
 Changes, release by release: [`CHANGELOG.md`](CHANGELOG.md).
 

@@ -15,7 +15,7 @@ En cas de doute, le mode `eteint` (§4) ou la suppression du fichier le neutrali
 
 ## Installer avec l'assistant (recommandé)
 
-L'assistant est une petite fenêtre Windows. Elle montre l'état de chaque pièce (l'agent, l'envoi, la tâche planifiée, la liaison avec la Ready Room, les derniers envois, l'envoi à l'extinction) par un voyant **vert**, **orange**, **rouge** ou **gris**, et elle fait les gestes à votre place : installer ou mettre à jour, tester la liaison, lancer une passe, désinstaller. Elle trouve seule l'instance DCS, le compte et les dossiers.
+L'assistant est une petite fenêtre Windows. Elle montre l'état de chaque pièce (l'agent, l'envoi, la tâche planifiée, la liaison avec la Ready Room, les derniers envois, l'envoi à l'extinction) par un voyant **vert**, **orange**, **rouge** ou **gris**, et elle fait les gestes à votre place : installer ou mettre à jour, tester la liaison, lancer une passe, désinstaller. Elle trouve seule l'instance DCS, le compte et les dossiers. Le sélecteur **FR / EN** du bandeau change la langue de toute la fenêtre sur-le-champ ; le choix est gardé dans le fichier `ReadyRoom_Assistant.json`, à la racine du paquet, et sert au lancement suivant (sans lui, l'assistant prend la langue de Windows).
 
 1. **Décompressez le paquet dans un dossier à vous**, sous votre profil (par exemple `C:\Users\<compte>\ReadyRoom\`). **Jamais** sous `Program Files`, ni dans `Scripts\Hooks\`, ni sur un chemin réseau. **Ne déplacez plus ce dossier ensuite** : la tâche planifiée y pointe.
 2. **Ouvrez une session Windows avec le compte qui fait tourner DCS.** C'est ce compte-là que la tâche utilisera (l'assistant le montre, il ne le demande pas).
@@ -119,4 +119,8 @@ L'agent, lui, n'envoie rien. L'envoi est **un script à part**, `envoi\readyroom
 6. **La purge.** Un fichier envoyé (ou écarté) est supprimé, avec son marqueur, **30 jours** après la pose du marqueur (`purge_jours`). Un fichier qui n'est pas parti n'est jamais supprimé.
 7. **Arrêter.** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer_envoi.ps1 -Desinstaller` retire la tâche ; il ne supprime aucun fichier. Retirez aussi, s'il est posé, le script d'arrêt de `gpedit.msc`. Vous pouvez ensuite supprimer le dossier `envoi\`.
 
-N'hésitez pas à signaler au projet ce qui vous gêne.
+N'hésitez pas à signaler au projet ce qui vous gêne, par l'un de ces trois canaux (les mêmes liens figurent au pied de la fenêtre de l'assistant) :
+
+- le serveur Discord « L'atelier DCS OS » : https://discord.gg/8SMcWkYzY ;
+- le courriel : mirabellebenou@ikmail.com ;
+- les *Issues* du dépôt public : https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent/issues.

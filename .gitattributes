@@ -9,3 +9,7 @@ tools/              export-ignore
 # Fins de ligne : ne pas normaliser — readyroom_agent.lua se remet tel quel.
 *.zip  binary
 *.cmd eol=crlf
+
+# La marque de l'assistant (insigne, police) : des octets, jamais normalises.
+assistant/marque/*.png binary
+assistant/marque/*.ttf binary

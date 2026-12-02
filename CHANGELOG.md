@@ -30,7 +30,9 @@ The first public release: the DCS World server agent records each mission, an op
 - No other network call, no downloaded code, no elevation of rights, no module to install.
 
 **The administrator's assistant**
-- `ReadyRoom_Assistant.cmd` opens a window with a green, orange, red or grey light for the agent, the upload, the scheduled task, the link with the Ready Room, the latest uploads and the upload at shutdown.
+- `ReadyRoom_Assistant.cmd` opens a window with a green, orange, red or grey badge (a word and a colour) for the agent, the upload, the scheduled task, the link with the Ready Room, the latest uploads and the upload at shutdown.
+- The window wears the project's colours (night blue and gold banner with the insignia, Oswald lettering) and speaks English and French: an FR / EN switch in the banner changes every text at once, and the choice is kept in `ReadyRoom_Assistant.json` beside the package for the next launch. The brand files (insignia, font and its licence) are in `assistant\marque\`; if one is missing the window still opens, without the image or in a standard font.
+- A footer carries three links: the project on GitHub, an email address and the Discord server “L'atelier DCS OS”.
 - Install or update, test the link (name, connection, certificate, then token, without sending anything), run an upload pass now, uninstall.
 - It finds the DCS server instance for the Windows account even when the “Saved Games” folder was moved to another disk.
 - It saves a diagnostic as a text file beside the package, to attach to a message; the token never appears in it. The assistant does not use the clipboard.

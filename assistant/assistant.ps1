@@ -7,8 +7,12 @@ il affiche ce qu'il rend. Les textes sont dans textes.ps1.
 Lancement : double-clic sur ReadyRoom_Assistant.cmd (a la racine du paquet). Le script se relance lui-meme en administrateur.
 
   -Diagnostic    imprime le diagnostic (sans fenetre, sans elevation) et rend 0.
-  -Langue        fr ou en : force la langue (par defaut, celle de l'interface de Windows).
+  -Langue        fr ou en : force la langue (par defaut, le dernier choix du selecteur FR / EN de la fenetre, enregistre dans
+                 ReadyRoom_Assistant.json a la racine du paquet, sinon la langue de l'interface de Windows).
   -Compte, -Eleve   pour son propre usage : le relancement eleve recoit le compte de la session d'origine.
+
+La marque (insigne, police Oswald) est a cote du script, dans assistant\marque\ : jamais encodee dans un .ps1. Un fichier absent ou une
+police refusee ne fait jamais de message : Segoe UI Semibold, ou le bandeau sans image.
 
 Fichier en UTF-8 avec BOM (Windows PowerShell 5.1 lit un fichier sans BOM dans la page de code du systeme).
 #>
@@ -91,7 +95,7 @@ function T {
 }
 
 function New-Etiquette {
-    param([string]$Texte, [int]$X, [int]$Y, [int]$L, [int]$H, [bool]$Gras)
+    param([string]$Texte, [int]$X, [int]$Y, [int]$L, [int]$H, [bool]$Gras, $Parent)
     $e = New-Object System.Windows.Forms.Label
     $e.Text = $Texte
     $e.Location = New-Object System.Drawing.Point($X, $Y)
@@ -99,21 +103,371 @@ function New-Etiquette {
     $e.AutoSize = $false
     $e.AutoEllipsis = $true
     if ($Gras) { $e.Font = New-Object System.Drawing.Font($script:Form.Font, [System.Drawing.FontStyle]::Bold) }
-    $script:Form.Controls.Add($e)
+    if ($null -eq $Parent) { $Parent = $script:Form }
+    $Parent.Controls.Add($e)
     return $e
 }
 
 function New-Bouton {
-    param([string]$Cle, [int]$X, [int]$L, [bool]$Gras)
+    # un bouton d'action ; le principal (Gras) est plein bleu nuit, texte or. Son texte, son fond et son bord sont dessines par
+    # Invoke-DessinBouton (active ou non) ; sa position et sa largeur, par Set-PositionBoutons, sur le texte de la langue courante.
+    param([string]$Cle, [bool]$Gras)
     $b = New-Object System.Windows.Forms.Button
-    $b.Text = (T $Cle)
-    $b.Location = New-Object System.Drawing.Point($X, 536)
-    $b.Size = New-Object System.Drawing.Size($L, 32)
+    $b.Location = New-Object System.Drawing.Point(16, 562)
+    $b.Size = New-Object System.Drawing.Size(120, 32)
+    $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $b.UseVisualStyleBackColor = $false
+    $b.FlatAppearance.BorderSize = 0
     if ($Gras) { $b.Font = New-Object System.Drawing.Font($script:Form.Font, [System.Drawing.FontStyle]::Bold) }
+    $b.Tag = @{ Principal = $Gras; Survol = $false }
+    $b.Add_Paint({ param($s, $e) Invoke-DessinBouton $s $e })
+    $b.Add_MouseEnter({ param($s, $e) $s.Tag.Survol = $true; $s.Invalidate() })
+    $b.Add_MouseLeave({ param($s, $e) $s.Tag.Survol = $false; $s.Invalidate() })
+    $b.Add_GotFocus({ param($s, $e) $s.Invalidate() })
+    $b.Add_LostFocus({ param($s, $e) $s.Invalidate() })
     $script:Form.Controls.Add($b)
+    Set-CleTexte $b $Cle
     $script:Boutons += $b
     return $b
 }
+
+function Invoke-DessinBouton {
+    # fond, bord et texte du bouton, dessines par nous : Windows grise le texte d'un bouton desactive sans tenir compte de ForeColor
+    param($Ctl, $E)
+    $c = $script:Charte
+    $d = $Ctl.Tag
+    $actif = $Ctl.Enabled
+    if ($d.Principal) {
+        if ($actif) {
+            $fond = $c.Nuit
+            if ($d.Survol) { $fond = $c.Nuit2 }
+            $trait = $c.Nuit
+            $texte = $c.Or
+        }
+        else { $fond = $c.NuitPale; $trait = $c.NuitPale; $texte = $c.Ivoire }
+    }
+    else {
+        $fond = $c.Blanc
+        if ($actif) {
+            if ($d.Survol) { $fond = $c.SurvolPale }
+            $trait = $c.Nuit
+            $texte = $c.Nuit
+        }
+        else { $trait = $c.GrisBord; $texte = $c.GrisTexte }
+    }
+    $g = $E.Graphics
+    $w = $Ctl.ClientSize.Width
+    $h = $Ctl.ClientSize.Height
+    $pinceau = New-Object System.Drawing.SolidBrush($fond)
+    $g.FillRectangle($pinceau, 0, 0, $w, $h)
+    $pinceau.Dispose()
+    $stylo = New-Object System.Drawing.Pen($trait, [single]1)
+    $g.DrawRectangle($stylo, 0, 0, ($w - 1), ($h - 1))
+    $stylo.Dispose()
+    if ($actif -and ($d.Survol -or $Ctl.Focused)) {
+        $liserePen = New-Object System.Drawing.Pen($c.Or, [single]2)
+        $g.DrawRectangle($liserePen, 1, 1, ($w - 3), ($h - 3))
+        $liserePen.Dispose()
+    }
+    $zone = New-Object System.Drawing.Rectangle(2, 0, ($w - 4), $h)
+    $format = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $Ctl.Text, $Ctl.Font, $zone, $texte, $format)
+}
+
+function Get-LargeursBoutons {
+    # la largeur de chaque bouton : son texte mesure avec sa police, plus 24 px de marge, au moins 74 px
+    $res = @()
+    foreach ($b in $script:Boutons) {
+        $w = [System.Windows.Forms.TextRenderer]::MeasureText($b.Text, $b.Font).Width + 24
+        if ($w -lt 74) { $w = 74 }
+        $res += $w
+    }
+    return @($res)
+}
+
+function Get-SommeEntiers {
+    param($Valeurs)
+    $s = 0
+    foreach ($v in $Valeurs) { $s += [int]$v }
+    return $s
+}
+
+function Set-PositionBoutons {
+    # la rangee se place de gauche a droite, 6 px d'ecart ; l'espace restant jusqu'au bord droit (x = 784) se repartit entre les boutons ;
+    # recalcul a chaque changement de langue. Trop large : les boutons secondaires descendent d'un demi-point, une fois.
+    $dispo = 768
+    $ecart = 6
+    $n = @($script:Boutons).Count
+    foreach ($b in $script:Boutons) { if (-not $b.Tag.Principal) { $b.Font = $script:Form.Font } }
+    $largeurs = @(Get-LargeursBoutons)
+    $total = (Get-SommeEntiers $largeurs) + ($ecart * ($n - 1))
+    if ($total -gt $dispo) {
+        $petite = New-Object System.Drawing.Font($script:Form.Font.FontFamily, ($script:Form.Font.SizeInPoints - 0.5))
+        foreach ($b in $script:Boutons) { if (-not $b.Tag.Principal) { $b.Font = $petite } }
+        $largeurs = @(Get-LargeursBoutons)
+        $total = (Get-SommeEntiers $largeurs) + ($ecart * ($n - 1))
+    }
+    $script:BoutonsTropLarges = ($total -gt $dispo)
+    $reste = $dispo - $total
+    if ($reste -ge 0) {
+        $part = [int][Math]::Floor($reste / $n)
+        for ($k = 0; $k -lt $n; $k++) { $largeurs[$k] = $largeurs[$k] + $part }
+        $largeurs[$n - 1] = $largeurs[$n - 1] + ($reste - ($part * $n))
+    }
+    else {
+        # garde-fou : rogner la marge de chaque bouton plutot que sortir de la fenetre
+        $part = [int][Math]::Ceiling((-$reste) / $n)
+        for ($k = 0; $k -lt $n; $k++) { $largeurs[$k] = $largeurs[$k] - $part }
+    }
+    $x = 16
+    for ($k = 0; $k -lt $n; $k++) {
+        $b = $script:Boutons[$k]
+        $b.Left = $x
+        $b.Width = $largeurs[$k]
+        $b.Invalidate()
+        $x += $largeurs[$k] + $ecart
+    }
+}
+
+function New-BoutonLangue {
+    # un des deux boutons a bascule FR / EN du bandeau ; Update-Selecteur lui donne son aspect (actif : or plein)
+    param([string]$Cle, [int]$X)
+    $c = $script:Charte
+    $b = New-Object System.Windows.Forms.Button
+    $b.Location = New-Object System.Drawing.Point($X, 16)
+    $b.Size = New-Object System.Drawing.Size(48, 24)
+    $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $b.UseVisualStyleBackColor = $false
+    $b.FlatAppearance.BorderSize = 1
+    $b.FlatAppearance.BorderColor = $c.OrSombre
+    $script:Bandeau.Controls.Add($b)
+    Set-CleTexte $b $Cle
+    return $b
+}
+
+# ------------------------------------------------------------------ les textes de la fenetre : chaque controle garde sa cle
+function Get-TexteLie {
+    param($Lien)
+    $s = (T $Lien.Cle)
+    if ($Lien.Majuscules) { $s = $s.ToUpperInvariant() }
+    return $s
+}
+
+function Set-CleTexte {
+    # lie un controle a une cle de textes.ps1 : Update-Textes relit toutes les cles quand la langue change
+    param($Ctl, [string]$Cle, [bool]$Majuscules)
+    $lien = @{ Ctl = $Ctl; Cle = $Cle; Majuscules = $Majuscules }
+    $script:Textuels += , $lien
+    $Ctl.Text = (Get-TexteLie $lien)
+}
+
+function Update-Selecteur {
+    $c = $script:Charte
+    foreach ($def in @(@($script:BtnLangueFr, 'fr'), @($script:BtnLangueEn, 'en'))) {
+        $b = $def[0]
+        if ($script:Ctx.Langue -eq $def[1]) {
+            $b.BackColor = $c.Or
+            $b.ForeColor = $c.Nuit
+            $b.Font = New-Object System.Drawing.Font($script:Form.Font, [System.Drawing.FontStyle]::Bold)
+            $b.FlatAppearance.MouseOverBackColor = $c.Or
+            $b.FlatAppearance.MouseDownBackColor = $c.Or
+        }
+        else {
+            $b.BackColor = $c.Nuit
+            $b.ForeColor = $c.Or
+            $b.Font = $script:Form.Font
+            $b.FlatAppearance.MouseOverBackColor = $c.Nuit2
+            $b.FlatAppearance.MouseDownBackColor = $c.Nuit2
+        }
+    }
+}
+
+function Set-PositionLiens {
+    # les trois liens du pied, cote a cote, chacun a la largeur de son texte (qui change avec la langue)
+    $x = 16
+    foreach ($l in $script:Liens) {
+        $w = $l.GetPreferredSize((New-Object System.Drawing.Size(0, 0))).Width + 2
+        $l.Left = $x
+        $l.Width = $w
+        $x += $w + 20
+    }
+}
+
+function Update-Textes {
+    foreach ($lien in $script:Textuels) { $lien.Ctl.Text = (Get-TexteLie $lien) }
+    $script:LigneInfo.Text = ((T 'compte') + ' : ' + $script:Ctx.Compte + '  ·  ' + (T 'paquet') + ' : ' + $script:Ctx.Paquet)
+    $script:Info.SetToolTip($script:LigneInfo, $script:LigneInfo.Text)
+    $script:Info.SetToolTip($script:BtnLangueFr, (T 'langue_aide'))
+    $script:Info.SetToolTip($script:BtnLangueEn, (T 'langue_aide'))
+    Set-PositionLiens
+    Set-PositionBoutons
+    Update-Credit
+    Update-Selecteur
+}
+
+function Update-Credit {
+    # la ligne de credit (l'attribution de la licence) s'affiche en entier, jamais d'ellipse : mesuree ; trop large pour le pied, elle passe
+    # sur deux lignes (coupure avant « — https:// ») et le pied, avec la fenetre, grandit d'autant
+    $texte = (T 'credit')
+    $police = $script:Credit.Font
+    $largeurUtile = 764
+    $lignes = 1
+    if ([System.Windows.Forms.TextRenderer]::MeasureText($texte, $police).Width -gt $largeurUtile) {
+        $texte = $texte.Replace(' — https://', "`n— https://")
+        $lignes = 2
+    }
+    $hauteur = $police.Height + 1
+    $script:Credit.Text = $texte
+    $script:Credit.Height = $lignes * $hauteur
+    $pied = 52 + (($lignes - 1) * $hauteur)
+    $script:Pied.Height = $pied
+    $script:Form.ClientSize = New-Object System.Drawing.Size(800, (744 + $pied))
+}
+
+# ------------------------------------------------------------------ la marque : police, insigne (fichiers a cote du script)
+function Initialize-PoliceMarque {
+    # Oswald 600 par PrivateFontCollection ; tout echec (fichier absent, chargement refuse) : Segoe UI Semibold, sans message
+    $script:FamilleMarque = $null
+    $script:CollectionMarque = $null
+    try {
+        $fichier = [System.IO.Path]::Combine($DossierAssistant, 'marque', 'oswald-600.ttf')
+        if ([System.IO.File]::Exists($fichier)) {
+            $col = New-Object System.Drawing.Text.PrivateFontCollection
+            $col.AddFontFile($fichier)
+            if ($col.Families.Length -gt 0) {
+                $script:CollectionMarque = $col
+                $script:FamilleMarque = $col.Families[0]
+            }
+        }
+    }
+    catch { $script:FamilleMarque = $null }
+    if ($null -eq $script:FamilleMarque) {
+        try { $script:FamilleMarque = New-Object System.Drawing.FontFamily('Segoe UI Semibold') }
+        catch { $script:FamilleMarque = $script:Form.Font.FontFamily }
+    }
+}
+
+function New-PoliceMarque {
+    param([double]$Pixels)
+    try { return (New-Object System.Drawing.Font($script:FamilleMarque, [single]$Pixels, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)) }
+    catch { return (New-Object System.Drawing.Font($script:Form.Font.FontFamily, [single]$Pixels, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)) }
+}
+
+function New-ImageInsigne {
+    # l'insigne (PNG 128 px) reduit a Taille px, lissage de qualite ; $null s'il manque ou ne se lit pas : le bandeau reste sans image
+    param([int]$Taille)
+    try {
+        $fichier = [System.IO.Path]::Combine($DossierAssistant, 'marque', 'insigne-ready-room-agent-128.png')
+        if (-not [System.IO.File]::Exists($fichier)) { return $null }
+        $source = [System.Drawing.Image]::FromFile($fichier)
+        $bmp = New-Object System.Drawing.Bitmap($Taille, $Taille)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $g.DrawImage($source, 0, 0, $Taille, $Taille)
+        $g.Dispose()
+        $source.Dispose()
+        return $bmp
+    }
+    catch { return $null }
+}
+
+# ------------------------------------------------------------------ le dessin : pastilles arrondies, cadre des etats
+function Invoke-DessinPastille {
+    # une pastille arrondie (GraphicsPath, lissage) : fond, trait facultatif, mot centre ; tout est dans le Tag du controle
+    param($Ctl, $E)
+    $d = $Ctl.Tag
+    if ($null -eq $d) { return }
+    $g = $E.Graphics
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit
+    [single]$w = $Ctl.ClientSize.Width - 1
+    [single]$h = $Ctl.ClientSize.Height - 1
+    [single]$r = $h
+    $chemin = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $chemin.AddArc([single]0, [single]0, $r, $r, [single]180, [single]90)
+    $chemin.AddArc([single]($w - $r), [single]0, $r, $r, [single]270, [single]90)
+    $chemin.AddArc([single]($w - $r), [single]($h - $r), $r, $r, [single]0, [single]90)
+    $chemin.AddArc([single]0, [single]($h - $r), $r, $r, [single]90, [single]90)
+    $chemin.CloseFigure()
+    $pinceau = New-Object System.Drawing.SolidBrush($d.Fond)
+    $g.FillPath($pinceau, $chemin)
+    $pinceau.Dispose()
+    if ($null -ne $d.Trait) {
+        $stylo = New-Object System.Drawing.Pen($d.Trait, [single]1)
+        $g.DrawPath($stylo, $chemin)
+        $stylo.Dispose()
+    }
+    $chemin.Dispose()
+    $fmt = New-Object System.Drawing.StringFormat
+    $fmt.Alignment = [System.Drawing.StringAlignment]::Center
+    $fmt.LineAlignment = [System.Drawing.StringAlignment]::Center
+    $texte = New-Object System.Drawing.SolidBrush($d.Couleur)
+    $zone = New-Object System.Drawing.RectangleF([single]0, [single]0, [single]($w + 1), [single]($h + 1))
+    $g.DrawString([string]$d.Mot, $d.Police, $texte, $zone, $fmt)
+    $texte.Dispose()
+    $fmt.Dispose()
+}
+
+function Invoke-DessinCadre {
+    # le cadre des etats : trait fin, liseré or de 4 px a gauche, filets pointilles entre les six lignes
+    param($Ctl, $E)
+    $c = $script:Charte
+    $g = $E.Graphics
+    $l = $Ctl.ClientSize.Width
+    $h = $Ctl.ClientSize.Height
+    $trait = New-Object System.Drawing.Pen($c.Trait, [single]1)
+    $g.DrawRectangle($trait, 0, 0, ($l - 1), ($h - 1))
+    $trait.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dot
+    for ($i = 1; $i -lt 6; $i++) {
+        $y = 3 + ($i * 42)
+        $g.DrawLine($trait, 16, $y, ($l - 14), $y)
+    }
+    $trait.Dispose()
+    $or = New-Object System.Drawing.SolidBrush($c.Or)
+    $g.FillRectangle($or, 0, 0, 4, $h)
+    $or.Dispose()
+}
+
+# ------------------------------------------------------------------ les liens, la langue
+function Open-Lien {
+    # l'adresse exacte, par Start-Process ; une erreur s'ecrit dans le resultat, jamais une exception
+    param([string]$Adresse)
+    try { Start-Process -FilePath $Adresse }
+    catch { Show-Lignes @((T 'ui_lien_erreur' @($Adresse, (Get-ErreurInterne -Ex $_.Exception).Message))) }
+}
+
+function Get-LignesOuverture {
+    $lignes = @()
+    if ($null -eq $script:Instance) { $lignes += (T 'ui_aucune_instance' @($script:Ctx.Compte, (Get-MotsSavedGames -Ctx $script:Ctx)[0])) }
+    $refus = Test-DossierPaquetAdmis -Dossier $script:Ctx.Paquet
+    if ($null -ne $refus) { $lignes += (T $refus @($script:Ctx.Paquet)) }
+    return @($lignes)
+}
+
+function Set-LangueFenetre {
+    # un clic sur FR ou EN : tous les textes changent sur-le-champ, les etats sont recalcules (titres et details), le choix est ecrit
+    param([string]$Langue)
+    if ($script:EnGeste) { return }
+    if ($script:Ctx.Langue -eq $Langue) { return }
+    $script:ResultatAvant = $script:Resultat.Text
+    $script:OuvertureAvant = ($script:ResultatAvant -eq $script:TexteOuverture)
+    $script:Ctx.Langue = $Langue
+    $script:Ctx.Textes = (Get-TablesTextes)[$Langue]
+    [void](Save-LangueChoisie -Paquet $script:Ctx.Paquet -Langue $Langue)
+    Update-Textes
+    Invoke-Geste {
+        [void](Update-Fenetre)
+        if ($script:OuvertureAvant) {
+            $lignes = @(Get-LignesOuverture)
+            $script:TexteOuverture = ($lignes -join "`r`n")
+            Show-Lignes $lignes
+        }
+        else { $script:Resultat.Text = $script:ResultatAvant }
+    }
+}
+
 # ------------------------------------------------------------------ ce que la fenetre fait : afficher ce que le noyau rend
 function Update-Fenetre {
     $choisi = ''
@@ -137,7 +491,11 @@ function Update-Fenetre {
     $etats = @(Get-Etats -Ctx $script:Ctx -Instance $script:Instance)
     for ($k = 0; $k -lt 6; $k++) {
         $e = $etats[$k]
-        $script:Voyants[$k].ForeColor = $script:Couleurs[$e.Couleur]
+        $couleur = [string]$e.Couleur
+        if (-not $script:Couleurs.ContainsKey($couleur)) { $couleur = 'gris' }
+        $script:Pastilles[$k].Tag.Fond = $script:Couleurs[$couleur]
+        $script:Pastilles[$k].Tag.Mot = (T ('pastille_' + $couleur))
+        $script:Pastilles[$k].Invalidate()
         $script:TitresEtat[$k].Text = (T $e.Cle) + ' : ' + $e.Titre
         $script:DetailsEtat[$k].Text = $e.Detail
         $script:Info.SetToolTip($script:DetailsEtat[$k], ($e.Detail + "`r`n" + (@($e.Faits) -join "`r`n")))
@@ -230,107 +588,244 @@ function Show-Fenetre {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
+    # la charte : bleu nuit, or, papier, carte, trait, texte, gris ; les quatre couleurs des pastilles
+    $script:Charte = @{
+        Nuit    = [System.Drawing.ColorTranslator]::FromHtml('#1D2B4E')
+        Nuit2   = [System.Drawing.ColorTranslator]::FromHtml('#26385F')
+        Or      = [System.Drawing.ColorTranslator]::FromHtml('#C9A64A')
+        OrSombre = [System.Drawing.ColorTranslator]::FromHtml('#9C7E2F')
+        Papier  = [System.Drawing.ColorTranslator]::FromHtml('#F4F1EA')
+        Carte   = [System.Drawing.ColorTranslator]::FromHtml('#FBFAF6')
+        Trait   = [System.Drawing.ColorTranslator]::FromHtml('#D9D2C1')
+        Texte   = [System.Drawing.ColorTranslator]::FromHtml('#1E2433')
+        Gris    = [System.Drawing.ColorTranslator]::FromHtml('#6B6F78')
+        GrisClair = [System.Drawing.ColorTranslator]::FromHtml('#9AA3B8')
+        Sous    = [System.Drawing.ColorTranslator]::FromHtml('#C9CFDD')
+        Blanc   = [System.Drawing.Color]::White
+        NuitPale = [System.Drawing.ColorTranslator]::FromHtml('#5A6683')
+        Ivoire  = [System.Drawing.ColorTranslator]::FromHtml('#E6E1D3')
+        GrisBord = [System.Drawing.ColorTranslator]::FromHtml('#B8BCC6')
+        GrisTexte = [System.Drawing.ColorTranslator]::FromHtml('#8A8F99')
+        SurvolPale = [System.Drawing.ColorTranslator]::FromHtml('#EDF0F6')
+    }
     $script:Couleurs = @{
-        'vert'   = [System.Drawing.Color]::FromArgb(46, 160, 67)
-        'orange' = [System.Drawing.Color]::FromArgb(230, 140, 0)
-        'rouge'  = [System.Drawing.Color]::FromArgb(210, 45, 45)
-        'gris'   = [System.Drawing.Color]::FromArgb(140, 140, 140)
+        'vert'   = [System.Drawing.ColorTranslator]::FromHtml('#3E8E5A')
+        'orange' = [System.Drawing.ColorTranslator]::FromHtml('#C98A2B')
+        'rouge'  = [System.Drawing.ColorTranslator]::FromHtml('#B23A3A')
+        'gris'   = [System.Drawing.ColorTranslator]::FromHtml('#8A8F99')
     }
     $script:Instances = @()
     $script:Instance = $null
     $script:Boutons = @()
+    $script:Textuels = @()
     $script:EnGeste = $false
     $script:EnMajListe = $false
+    $script:TexteOuverture = ''
+    $script:ResultatAvant = ''
+    $c = $script:Charte
 
     $script:Form = New-Object System.Windows.Forms.Form
-    $script:Form.Text = (T 'titre')
     $script:Form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
     $script:Form.MaximizeBox = $false
     $script:Form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
     $script:Form.Font = [System.Drawing.SystemFonts]::MessageBoxFont
-    $script:Form.ClientSize = New-Object System.Drawing.Size(800, 740)
+    $script:Form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
+    $script:Form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Dpi
+    $script:Form.ClientSize = New-Object System.Drawing.Size(800, 796)
     $script:Form.AutoScroll = $true
+    $script:Form.BackColor = $c.Papier
+    $script:Form.ForeColor = $c.Texte
     $script:Info = New-Object System.Windows.Forms.ToolTip
+    Set-CleTexte $script:Form 'titre'
+    Initialize-PoliceMarque
 
-    $titre = New-Etiquette (T 'titre') 14 10 772 24 $true
-    $titre.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, ($script:Form.Font.Size + 4), [System.Drawing.FontStyle]::Bold)
-    $credit = New-Etiquette (T 'credit') 14 34 772 16 $false
-    $credit.ForeColor = [System.Drawing.Color]::DimGray
+    # ---- le bandeau : insigne, titre, sous-titre, version (le selecteur de langue est pose en dernier, plus bas)
+    $script:Bandeau = New-Object System.Windows.Forms.Panel
+    $script:Bandeau.Location = New-Object System.Drawing.Point(0, 0)
+    $script:Bandeau.Size = New-Object System.Drawing.Size(800, 92)
+    $script:Bandeau.BackColor = $c.Nuit
+    $script:Form.Controls.Add($script:Bandeau)
+    $filet = New-Object System.Windows.Forms.Panel
+    $filet.Location = New-Object System.Drawing.Point(0, 89)
+    $filet.Size = New-Object System.Drawing.Size(800, 3)
+    $filet.BackColor = $c.Or
+    $script:Bandeau.Controls.Add($filet)
+    $image = New-ImageInsigne 70
+    if ($null -ne $image) {
+        $insigne = New-Object System.Windows.Forms.PictureBox
+        $insigne.Location = New-Object System.Drawing.Point(18, 9)
+        $insigne.Size = New-Object System.Drawing.Size(70, 70)
+        $insigne.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
+        $insigne.BackColor = $c.Nuit
+        $insigne.Image = $image
+        $script:Bandeau.Controls.Add($insigne)
+    }
+    $titre = New-Etiquette '' 102 14 540 36 $false $script:Bandeau
+    $titre.Font = New-PoliceMarque 25
+    $titre.UseCompatibleTextRendering = $true
+    $titre.ForeColor = $c.Or
+    $titre.BackColor = $c.Nuit
+    Set-CleTexte $titre 'bandeau_titre'
+    $sous = New-Etiquette '' 104 52 540 20 $false $script:Bandeau
+    $sous.ForeColor = $c.Sous
+    $sous.BackColor = $c.Nuit
+    Set-CleTexte $sous 'sous_titre'
+    $version = New-Object System.Windows.Forms.Panel
+    $version.Location = New-Object System.Drawing.Point(720, 54)
+    $version.Size = New-Object System.Drawing.Size(64, 20)
+    $version.BackColor = $c.Nuit
+    $version.Tag = @{ Fond = $c.Nuit; Trait = $c.OrSombre; Couleur = $c.Or; Mot = ('v' + $script:Ctx.Version); Police = (New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8)) }
+    $version.Add_Paint({ param($s, $e) Invoke-DessinPastille $s $e })
+    $script:Bandeau.Controls.Add($version)
 
-    [void](New-Etiquette (T 'instance') 14 48 120 22 $false)
+    # ---- le corps : instance, compte et dossier
+    $e0 = New-Etiquette '' 16 109 170 22 $false
+    Set-CleTexte $e0 'instance'
     $script:ListeInstances = New-Object System.Windows.Forms.ComboBox
     $script:ListeInstances.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
-    $script:ListeInstances.Location = New-Object System.Drawing.Point(140, 45)
-    $script:ListeInstances.Size = New-Object System.Drawing.Size(646, 24)
+    $script:ListeInstances.Location = New-Object System.Drawing.Point(190, 106)
+    $script:ListeInstances.Size = New-Object System.Drawing.Size(594, 24)
     $script:Form.Controls.Add($script:ListeInstances)
+    $script:LigneInfo = New-Etiquette '' 16 138 768 18 $false
+    $script:LigneInfo.ForeColor = $c.Gris
+    $script:LigneInfo.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8.25)
 
-    [void](New-Etiquette ((T 'compte') + ' : ' + $script:Ctx.Compte) 14 76 772 20 $false)
-    [void](New-Etiquette ((T 'paquet') + ' : ' + $script:Ctx.Paquet) 14 96 772 20 $false)
-
-    # les six lignes d'etat : voyant, titre, detail
-    $script:Voyants = @()
+    # ---- le cadre des etats : fond carte, lisere or a gauche ; par ligne, une pastille, le titre, le detail
+    $script:Cadre = New-Object System.Windows.Forms.Panel
+    $script:Cadre.Location = New-Object System.Drawing.Point(16, 160)
+    $script:Cadre.Size = New-Object System.Drawing.Size(768, 264)
+    $script:Cadre.BackColor = $c.Carte
+    $script:Cadre.Add_Paint({ param($s, $e) Invoke-DessinCadre $s $e })
+    $script:Form.Controls.Add($script:Cadre)
+    $script:Pastilles = @()
     $script:TitresEtat = @()
     $script:DetailsEtat = @()
+    $policePastille = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 7.5, [System.Drawing.FontStyle]::Bold)
     for ($i = 0; $i -lt 6; $i++) {
-        $y = 126 + ($i * 46)
-        $v = New-Etiquette ([string][char]0x25CF) 14 $y 26 34 $false
-        $v.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 18)
-        $v.ForeColor = $script:Couleurs['gris']
-        $t = New-Etiquette '' 44 $y 742 20 $true
-        $d = New-Etiquette '' 44 ($y + 20) 742 24 $false
-        $script:Voyants += $v
+        $y = 6 + ($i * 42)
+        $p = New-Object System.Windows.Forms.Panel
+        $p.Location = New-Object System.Drawing.Point(18, ($y + 1))
+        $p.Size = New-Object System.Drawing.Size(82, 18)
+        $p.BackColor = $c.Carte
+        $p.Tag = @{ Fond = $script:Couleurs['gris']; Trait = $null; Couleur = $c.Blanc; Mot = ''; Police = $policePastille }
+        $p.Add_Paint({ param($s, $e) Invoke-DessinPastille $s $e })
+        $script:Cadre.Controls.Add($p)
+        $t = New-Etiquette '' 110 $y 640 18 $true $script:Cadre
+        $d = New-Etiquette '' 110 ($y + 18) 640 20 $false $script:Cadre
+        $d.ForeColor = $c.Gris
+        $script:Pastilles += $p
         $script:TitresEtat += $t
         $script:DetailsEtat += $d
     }
 
-    # le formulaire d'installation
-    [void](New-Etiquette (T 'adresse') 14 410 240 22 $false)
+    # ---- le formulaire d'installation
+    $e1 = New-Etiquette '' 16 438 170 22 $false
+    Set-CleTexte $e1 'adresse'
     $script:ChampAdresse = New-Object System.Windows.Forms.TextBox
-    $script:ChampAdresse.Location = New-Object System.Drawing.Point(260, 407)
-    $script:ChampAdresse.Size = New-Object System.Drawing.Size(526, 24)
+    $script:ChampAdresse.Location = New-Object System.Drawing.Point(190, 435)
+    $script:ChampAdresse.Size = New-Object System.Drawing.Size(594, 24)
+    $script:ChampAdresse.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $script:ChampAdresse.BackColor = $c.Blanc
     $script:Form.Controls.Add($script:ChampAdresse)
-    $aideAdresse = New-Etiquette (T 'adresse_aide') 260 432 526 18 $false
-    $aideAdresse.ForeColor = [System.Drawing.Color]::DimGray
+    $aideAdresse = New-Etiquette '' 190 462 594 16 $false
+    $aideAdresse.ForeColor = $c.Gris
+    $aideAdresse.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8)
+    Set-CleTexte $aideAdresse 'adresse_aide'
 
-    [void](New-Etiquette (T 'jeton') 14 456 240 22 $false)
+    $e2 = New-Etiquette '' 16 487 170 22 $false
+    Set-CleTexte $e2 'jeton'
     $script:ChampJeton = New-Object System.Windows.Forms.TextBox
-    $script:ChampJeton.Location = New-Object System.Drawing.Point(260, 453)
-    $script:ChampJeton.Size = New-Object System.Drawing.Size(526, 24)
+    $script:ChampJeton.Location = New-Object System.Drawing.Point(190, 484)
+    $script:ChampJeton.Size = New-Object System.Drawing.Size(594, 24)
+    $script:ChampJeton.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $script:ChampJeton.BackColor = $c.Blanc
     $script:ChampJeton.UseSystemPasswordChar = $true
     $script:Form.Controls.Add($script:ChampJeton)
-    $aideJeton = New-Etiquette (T 'jeton_aide') 260 478 526 18 $false
-    $aideJeton.ForeColor = [System.Drawing.Color]::DimGray
+    $aideJeton = New-Etiquette '' 190 511 594 16 $false
+    $aideJeton.ForeColor = $c.Gris
+    $aideJeton.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8)
+    Set-CleTexte $aideJeton 'jeton_aide'
 
     $script:CaseAgent = New-Object System.Windows.Forms.CheckBox
-    $script:CaseAgent.Text = (T 'case_agent')
     $script:CaseAgent.Checked = $true
     $script:CaseAgent.AutoSize = $true
-    $script:CaseAgent.Location = New-Object System.Drawing.Point(260, 504)
+    $script:CaseAgent.Location = New-Object System.Drawing.Point(190, 534)
     $script:Form.Controls.Add($script:CaseAgent)
+    Set-CleTexte $script:CaseAgent 'case_agent'
     $script:CaseEnvoi = New-Object System.Windows.Forms.CheckBox
-    $script:CaseEnvoi.Text = (T 'case_envoi')
     $script:CaseEnvoi.Checked = $true
     $script:CaseEnvoi.AutoSize = $true
-    $script:CaseEnvoi.Location = New-Object System.Drawing.Point(460, 504)
+    $script:CaseEnvoi.Location = New-Object System.Drawing.Point(420, 534)
     $script:Form.Controls.Add($script:CaseEnvoi)
+    Set-CleTexte $script:CaseEnvoi 'case_envoi'
 
-    # les boutons
-    $script:BtnInstaller = New-Bouton 'installer' 14 188 $true
-    $script:BtnTester = New-Bouton 'tester' 206 124 $false
-    $script:BtnPasse = New-Bouton 'passe' 334 124 $false
-    $script:BtnDiagnostic = New-Bouton 'diagnostic' 462 144 $false
-    $script:BtnDesinstaller = New-Bouton 'desinstaller' 610 100 $false
-    $script:BtnActualiser = New-Bouton 'actualiser' 714 72 $false
+    # ---- les boutons : le premier, plein bleu nuit et or ; les autres bordes de bleu nuit
+    $script:BtnInstaller = New-Bouton 'installer' $true
+    $script:BtnTester = New-Bouton 'tester' $false
+    $script:BtnPasse = New-Bouton 'passe' $false
+    $script:BtnDiagnostic = New-Bouton 'diagnostic' $false
+    $script:BtnDesinstaller = New-Bouton 'desinstaller' $false
+    $script:BtnActualiser = New-Bouton 'actualiser' $false
     $script:Form.AcceptButton = $script:BtnInstaller
 
-    [void](New-Etiquette (T 'resultat') 14 580 772 20 $true)
+    $lr = New-Etiquette '' 16 604 400 22 $false
+    $lr.Font = New-PoliceMarque 17
+    $lr.UseCompatibleTextRendering = $true
+    $lr.ForeColor = $c.Nuit
+    Set-CleTexte $lr 'resultat' $true
     $script:Resultat = New-Object System.Windows.Forms.TextBox
     $script:Resultat.Multiline = $true
     $script:Resultat.ReadOnly = $true
     $script:Resultat.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
-    $script:Resultat.Location = New-Object System.Drawing.Point(14, 602)
-    $script:Resultat.Size = New-Object System.Drawing.Size(772, 126)
+    $script:Resultat.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $script:Resultat.BackColor = $c.Blanc
+    $script:Resultat.Font = New-Object System.Drawing.Font('Consolas', 9)
+    $script:Resultat.Location = New-Object System.Drawing.Point(16, 628)
+    $script:Resultat.Size = New-Object System.Drawing.Size(768, 104)
     $script:Form.Controls.Add($script:Resultat)
+
+    # ---- le pied : trois liens or, la ligne de credit dessous
+    $script:Pied = New-Object System.Windows.Forms.Panel
+    $script:Pied.Location = New-Object System.Drawing.Point(0, 744)
+    $script:Pied.Size = New-Object System.Drawing.Size(800, 52)
+    $script:Pied.BackColor = $c.Nuit
+    $script:Form.Controls.Add($script:Pied)
+    $filetPied = New-Object System.Windows.Forms.Panel
+    $filetPied.Location = New-Object System.Drawing.Point(0, 0)
+    $filetPied.Size = New-Object System.Drawing.Size(800, 3)
+    $filetPied.BackColor = $c.Or
+    $script:Pied.Controls.Add($filetPied)
+    $adresses = Get-AdressesLiens
+    $script:Liens = @()
+    foreach ($def in @(@('lien_github', $adresses['github']), @('lien_courriel', $adresses['courriel']), @('lien_discord', $adresses['discord']))) {
+        $l = New-Object System.Windows.Forms.LinkLabel
+        $l.AutoSize = $false
+        $l.Height = 18
+        $l.Top = 10
+        $l.BackColor = $c.Nuit
+        $l.LinkColor = $c.Or
+        $l.ActiveLinkColor = $c.Blanc
+        $l.VisitedLinkColor = $c.Or
+        $l.LinkBehavior = [System.Windows.Forms.LinkBehavior]::AlwaysUnderline
+        $l.Tag = [string]$def[1]
+        $l.Add_LinkClicked({ param($s, $e) Open-Lien ([string]$s.Tag) })
+        $script:Info.SetToolTip($l, [string]$def[1])
+        $script:Pied.Controls.Add($l)
+        Set-CleTexte $l ([string]$def[0])
+        $script:Liens += $l
+    }
+    $credit = New-Etiquette (T 'credit') 16 31 768 16 $false $script:Pied
+    $credit.AutoEllipsis = $false
+    $script:Credit = $credit
+    $credit.ForeColor = $c.GrisClair
+    $credit.BackColor = $c.Nuit
+    $credit.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8)
+
+    # ---- le selecteur de langue : deux boutons a bascule, dans le bandeau
+    $script:BtnLangueFr = New-BoutonLangue 'langue_fr' 688
+    $script:BtnLangueEn = New-BoutonLangue 'langue_en' 736
+    $script:BtnLangueFr.Add_Click({ Set-LangueFenetre 'fr' })
+    $script:BtnLangueEn.Add_Click({ Set-LangueFenetre 'en' })
 
     $script:BtnInstaller.Add_Click({
             Invoke-Geste {
@@ -386,11 +881,10 @@ function Show-Fenetre {
 
     # ------------------------------------------------------------------ l'ouverture
     try {
+        Update-Textes
         [void](Update-Fenetre)
-        $lignes = @()
-        if ($null -eq $script:Instance) { $lignes += (T 'ui_aucune_instance' @($script:Ctx.Compte, (Get-MotsSavedGames -Ctx $script:Ctx)[0])) }
-        $refus = Test-DossierPaquetAdmis -Dossier $script:Ctx.Paquet
-        if ($null -ne $refus) { $lignes += (T $refus @($script:Ctx.Paquet)) }
+        $lignes = @(Get-LignesOuverture)
+        $script:TexteOuverture = ($lignes -join "`r`n")
         Show-Lignes $lignes
         [void]$script:Form.ShowDialog()
         return 0

@@ -241,6 +241,19 @@ function Get-TablesTextes {
         diag_jeton_absent = "Jeton : absent"
         diag_sonde = "Dernière liaison testée : {0}, {1}"
         diag_sonde_aucune = "Liaison : pas encore testée."
+        bandeau_titre = "SQUADRON READY ROOM — AGENT"
+        sous_titre = "Assistant de l'administrateur du serveur DCS"
+        langue_fr = "FR"
+        langue_en = "EN"
+        langue_aide = "Langue de l'assistant"
+        pastille_vert = "EN ORDRE"
+        pastille_orange = "À VOIR"
+        pastille_rouge = "À FAIRE"
+        pastille_gris = "INFO"
+        lien_github = "GitHub — dcs-squadron-ready-room-agent"
+        lien_courriel = "Écrire : mirabellebenou@ikmail.com"
+        lien_discord = "Discord — L'atelier DCS OS"
+        ui_lien_erreur = "Impossible d'ouvrir {0} : {1}"
     }
     $en = @{
         titre = "Ready Room — agent assistant"
@@ -480,6 +493,28 @@ function Get-TablesTextes {
         diag_jeton_absent = "Token: absent"
         diag_sonde = "Last connection test: {0}, {1}"
         diag_sonde_aucune = "Connection: not tested yet."
+        bandeau_titre = "SQUADRON READY ROOM — AGENT"
+        sous_titre = "DCS server administrator's assistant"
+        langue_fr = "FR"
+        langue_en = "EN"
+        langue_aide = "Assistant language"
+        pastille_vert = "OK"
+        pastille_orange = "CHECK"
+        pastille_rouge = "TO DO"
+        pastille_gris = "INFO"
+        lien_github = "GitHub — dcs-squadron-ready-room-agent"
+        lien_courriel = "Email: mirabellebenou@ikmail.com"
+        lien_discord = "Discord — L'atelier DCS OS"
+        ui_lien_erreur = "Cannot open {0}: {1}"
     }
     return @{ fr = $fr; en = $en }
+}
+
+function Get-AdressesLiens {
+    # les trois adresses du pied de la fenetre, une seule fois, les memes dans les deux langues
+    return @{
+        github  = 'https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent'
+        courriel = 'mailto:mirabellebenou@ikmail.com'
+        discord = 'https://discord.gg/8SMcWkYzY'
+    }
 }
