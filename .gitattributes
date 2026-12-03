@@ -3,6 +3,7 @@
 banc/               export-ignore
 outils/             export-ignore
 tools/              export-ignore
+docs/               export-ignore
 .github/            export-ignore
 .gitattributes      export-ignore
 

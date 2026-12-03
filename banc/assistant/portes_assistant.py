@@ -972,7 +972,7 @@ ajoute("crédit", "la ligne d'attribution de la LICENSE (avec l'adresse du dép�
        credit_textes and credit_fenetre and credit_diag)
 
 # ================================================================== intouchables
-INTOUCHABLES = ["readyroom_agent.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v4.md"]
+INTOUCHABLES = ["readyroom_agent.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v4.fr.md"]
 sha_base = json.load(open(os.path.join(ici, "sha256_base.json"), encoding="utf-8")) if os.path.exists(os.path.join(ici, "sha256_base.json")) else {}
 src = sorted(f for f in os.listdir(os.path.join(RACINE, "banc", "src")))
 ecarts_i = []
@@ -982,7 +982,7 @@ for f in INTOUCHABLES + ["banc/src/" + x for x in src]:
     mesures[f] = h
     if sha_base.get(f) != h:
         ecarts_i.append(f)
-ajoute("intouchables", "readyroom_agent.lua, ReadyRoom_Assistant.cmd, banc/src/*, envoi/*, FORMAT_RRLOG_v4.md identiques à la base (sha256)",
+ajoute("intouchables", "readyroom_agent.lua, ReadyRoom_Assistant.cmd, banc/src/*, envoi/*, FORMAT_RRLOG_v4.fr.md identiques à la base (sha256)",
        f"{len(mesures)} fichiers comparés ; écarts : {ecarts_i or 'aucun'}", not ecarts_i and len(sha_base) == len(mesures))
 
 # ================================================================== le design de la fenêtre : portes sur les textes, la marque, la langue, le diagnostic
@@ -1132,23 +1132,31 @@ ajoute("design : boutons et crédit", "texte de chaque bouton d'action dessiné 
        f"appels de New-Bouton : {[(a.get('arguments'), a.get('entiers')) for a in appels_b]} ; paramètres {AB.get('parametres')} ; couleurs absentes : {cb_absentes or 'aucune'} ; " + " ; ".join(f"{k} : {v}" for k, v in ctrl_b.items()),
        all(ctrl_b.values()) and not cb_absentes)
 
-# -- le diagnostic, identique à celui de la base (585a2fe) : deux mondes jumeaux, l'un copié de la base, l'autre de l'arbre éprouvé
-BASE_SHA = "585a2fe04a6962ef20a12abcc7fd53c697def944"
+# -- le diagnostic, identique à celui de la base (arbre 0cb392b) : deux mondes jumeaux, l'un copié de la base, l'autre de l'arbre éprouvé
+BASE_ARBRE = "0cb392b1ac98689262687a16ca5fd5435d977162"      # la base est désignée par son ARBRE
+BASE_COMMITS = ("585a2fe04a6962ef20a12abcc7fd53c697def944", "b87a89a8344fa41d46ff501a8506e07a9f0cd524")     # privé, puis public : même arbre
 
 
 def arbre_base():
     d = os.environ.get("AGENT_BASE")
     if d and os.path.isdir(d):
         return d, "AGENT_BASE"
-    try:
-        subprocess.run(["git", "-C", RACINE, "fetch", "--quiet", "--depth", "1", "origin", BASE_SHA], check=True, capture_output=True, timeout=300)
-        dest = tempfile.mkdtemp(prefix="rrbase_")
-        TMPS.append(dest)
-        a = subprocess.run(["git", "-C", RACINE, "archive", "--format=tar", BASE_SHA], capture_output=True, check=True, timeout=120)
-        subprocess.run(["tar", "-x", "-C", dest], input=a.stdout, check=True, timeout=120)
-        return dest, "git fetch " + BASE_SHA[:7]
-    except Exception as ex:      # pas de dépôt, pas de réseau, base introuvable
-        return None, f"base introuvable ({type(ex).__name__})"
+    vus = []
+    for sha in BASE_COMMITS:
+        try:
+            subprocess.run(["git", "-C", RACINE, "fetch", "--quiet", "--depth", "1", "origin", sha], check=True, capture_output=True, timeout=300)
+            arbre = subprocess.run(["git", "-C", RACINE, "rev-parse", sha + "^{tree}"], check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+            if arbre != BASE_ARBRE:
+                vus.append(f"{sha[:7]} : arbre {arbre[:7]}")
+                continue
+            dest = tempfile.mkdtemp(prefix="rrbase_")
+            TMPS.append(dest)
+            a = subprocess.run(["git", "-C", RACINE, "archive", "--format=tar", sha], capture_output=True, check=True, timeout=120)
+            subprocess.run(["tar", "-x", "-C", dest], input=a.stdout, check=True, timeout=120)
+            return dest, "git fetch " + sha[:7] + " (arbre " + BASE_ARBRE[:7] + ")"
+        except Exception as ex:      # pas de dépôt, pas de réseau, commit absent de ce dépôt
+            vus.append(f"{sha[:7]} : {type(ex).__name__}")
+    return None, "base introuvable (" + " ; ".join(vus) + ")"
 
 
 def diag_jumeau(src):
@@ -1177,7 +1185,7 @@ if base:
     apres_d = diag_jumeau(RACINE)
     ident = {lg: avant_d[lg] == apres_d[lg] for lg in ("fr", "en")}
     h_ = {lg: hashlib.sha256("\n".join(apres_d[lg][1]).encode("utf-8")).hexdigest()[:12] for lg in ("fr", "en")}
-    ajoute("diagnostic : identique à la base", f"-Diagnostic (fr et en) sur deux mondes jumeaux, l'un copié du commit de base {BASE_SHA[:7]}, l'autre de l'arbre éprouvé : même code de sortie, mêmes lignes (hors date), crédit en 2e ligne",
+    ajoute("diagnostic : identique à la base", f"-Diagnostic (fr et en) sur deux mondes jumeaux, l'un copié de la base (arbre {BASE_ARBRE[:7]}), l'autre de l'arbre éprouvé : même code de sortie, mêmes lignes (hors date), crédit en 2e ligne",
            f"base obtenue par {d_base} ; codes base {avant_d['fr'][0]}/{avant_d['en'][0]}, éprouvé {apres_d['fr'][0]}/{apres_d['en'][0]} ; lignes fr {len(apres_d['fr'][1])} identiques : {ident['fr']}, "
            f"en {len(apres_d['en'][1])} identiques : {ident['en']} ; empreintes des sorties éprouvées (12 car.) : {h_} ; 2e ligne = crédit : {all(len(x[1]) > 1 and x[1][1] == CREDIT for x in apres_d.values())}",
            all(ident.values()) and avant_d["fr"][0] == 0 and avant_d["en"][0] == 0 and len(apres_d["fr"][1]) > 20 and all(len(x[1]) > 1 and x[1][1] == CREDIT for x in apres_d.values())

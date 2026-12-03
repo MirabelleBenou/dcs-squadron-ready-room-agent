@@ -260,7 +260,7 @@ class ArchiveReelle(unittest.TestCase):
         suivis = [f for f in ('readyroom_agent.lua', 'ReadyRoom_Assistant.cmd', 'assistant/assistant.ps1', 'assistant/noyau.ps1',
                               'assistant/textes.ps1', 'envoi/readyroom_envoi.ps1', 'envoi/installer_envoi.ps1',
                               'envoi/readyroom_envoi.exemple.json', 'README.md', 'README.fr.md', 'LICENSE', 'CHANGELOG.md',
-                              'README_ADMIN.md', 'FORMAT_RRLOG_v4.md')]
+                              'README_ADMIN.md', 'README_ADMIN.fr.md', 'FORMAT_RRLOG_v4.md', 'FORMAT_RRLOG_v4.fr.md')]
         for f in suivis:
             self.assertEqual(z.read(pref + f), (RACINE / f).read_bytes(), f)
         self.assertIn(b'\r\n', z.read(pref + 'ReadyRoom_Assistant.cmd'))

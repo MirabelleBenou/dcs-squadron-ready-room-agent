@@ -12,6 +12,10 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 
 The components of the package carry the version of the release: the hook `readyroom_agent.lua` (written in the first line of every recording), the upload script and its installer in `envoi\`, and the assistant (shown in its diagnostic). In `RRA-V1.0.0` all of them are at 1.0.0. The `.rrlog` format has its own number, currently 4 (`FORMAT_RRLOG_v4.md`), which is the second field of the first line of every recording.
 
+## Unreleased
+
+English versions of the administrator's guide (`README_ADMIN.md`) and of the recording format (`FORMAT_RRLOG_v4.md`); the French originals are now `README_ADMIN.fr.md` and `FORMAT_RRLOG_v4.fr.md`.
+
 ## RRA-V1.0.0 — 2026-12-02
 
 The first public release: the DCS World server agent records each mission, an optional script sends it to your Ready Room, and an assistant installs and checks it all.

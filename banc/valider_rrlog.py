@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validateur du format .rrlog v4 (voir FORMAT_RRLOG_v4.md).
+"""Validateur du format .rrlog v4 (voir FORMAT_RRLOG_v4.fr.md).
 
 Usage : python3 valider_rrlog.py fichier.rrlog [--json]
 

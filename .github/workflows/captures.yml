@@ -1,0 +1,62 @@
+name: Captures
+
+# Les captures de l'assistant pour les README : la vraie fenetre (Windows PowerShell 5.1), sur une machine Windows de GitHub,
+# dans l'etat « tout est en ordre », en francais et en anglais. Elles sortent en artefact (captures-assistant) ; on les commite
+# dans docs/captures/ (voir outils/captures/LISEZMOI.md).
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'lot/**'
+    paths:
+      - 'outils/captures/**'
+      - '.github/workflows/captures.yml'
+      - 'assistant/**'
+      - 'banc/assistant/doublures.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  assistant:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Monde des captures
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File outils\captures\preparer_monde.ps1 -Depot "$env:GITHUB_WORKSPACE"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Resolution de l'ecran
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File outils\captures\resolution.ps1
+
+      - name: Capture FR et EN
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          foreach ($l in 'fr', 'en') {
+            $p = Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', "$env:GITHUB_WORKSPACE\outils\captures\capturer_assistant.ps1", '-Lang', $l, '-Sortie', "$env:GITHUB_WORKSPACE\out\assistant-$l.png") -PassThru -Wait
+            Write-Host "$l : code $($p.ExitCode)"
+            if (Test-Path "out\assistant-$l.png.log") { Get-Content "out\assistant-$l.png.log" }
+            if (-not (Test-Path "out\assistant-$l.png")) { Write-Host "pas de capture $l"; $echec = $true }
+          }
+          foreach ($f in Get-ChildItem out -File) {
+            Write-Host ("BEGIN64 " + $f.Name)
+            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
+            for ($i = 0; $i -lt $b.Length; $i += 200) { Write-Host ("B64 " + $b.Substring($i, [Math]::Min(200, $b.Length - $i))) }
+            Write-Host ("END64 " + $f.Name)
+          }
+          if ($echec) { exit 1 }
+          Get-FileHash out\*.png -Algorithm SHA256 | Format-Table Hash, Path -AutoSize
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: captures-assistant
+          path: out/

@@ -46,14 +46,18 @@ L'archive `ReadyRoom-Agent-RRA-V<x.y.z>.zip` est jointe à chaque
 5. **Redémarrez DCS complètement** (les hooks ne sont lus qu'au démarrage), puis cliquez sur **Actualiser** : les
    voyants passent au vert.
 
+La fenêtre de l'assistant quand tout est en ordre (un serveur d'exemple, une adresse fictive) :
+
+![L'assistant de l'administrateur : six voyants verts, le résultat du test de liaison](docs/captures/assistant-fr.png)
+
 La notice détaillée — installation à la main, réglages, lecture du journal, mesure de l'impact sur votre serveur — est
-[`README_ADMIN.md`](README_ADMIN.md).
+[`README_ADMIN.fr.md`](README_ADMIN.fr.md).
 
 ## Les données collectées
 
 Un `.rrlog` contient ce qui se passe sur le serveur pendant une mission, **y compris les noms et les identifiants DCS
 des joueurs qui s'y connectent**. Le contenu exact, ligne par ligne, est documenté dans
-[`FORMAT_RRLOG_v4.md`](FORMAT_RRLOG_v4.md).
+[`FORMAT_RRLOG_v4.fr.md`](FORMAT_RRLOG_v4.fr.md).
 
 Les fichiers ne sont envoyés **qu'**à la Ready Room configurée sur votre serveur, en HTTPS avec votre jeton ; l'agent
 n'envoie rien lui-même, et un fichier où aucun joueur ne s'est connecté ne part pas. Rien n'est envoyé ailleurs, aucun
@@ -65,7 +69,7 @@ code n'est téléchargé, et sans le script d'envoi rien ne quitte le serveur. U
 Avec l'assistant : **Désinstaller** (il demande ce qu'il faut retirer : la tâche, l'agent et, si vous le cochez, la
 configuration de l'envoi avec son jeton et les enregistrements), puis redémarrez DCS. À la main : supprimez
 `readyroom_agent.lua` de `Scripts\Hooks\` dans le dossier « Saved Games » du serveur et redémarrez DCS ; si vous avez
-installé l'envoi, retirez sa tâche avec `installer_envoi.ps1 -Desinstaller` (voir [`README_ADMIN.md`](README_ADMIN.md),
+installé l'envoi, retirez sa tâche avec `installer_envoi.ps1 -Desinstaller` (voir [`README_ADMIN.fr.md`](README_ADMIN.fr.md),
 §7). Vous pouvez ensuite supprimer le dossier `Logs\ReadyRoom\`.
 
 ## Licence

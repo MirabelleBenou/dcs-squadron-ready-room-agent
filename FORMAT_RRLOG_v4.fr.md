@@ -1,0 +1,222 @@
+# Format `.rrlog` — version 4
+
+*[English version](FORMAT_RRLOG_v4.md)*
+
+*Livré avec l'agent `readyroom_agent.lua` 1.0.0 (la version 4 du format a été introduite par l'agent 0.1.3 et reste inchangée jusqu'à l'agent 1.0.0 : voir « Ce qui change avec l'agent 0.2.0 »). Il remplace `FORMAT_RRLOG_v3.md`. La première partie est le format ; la deuxième dit ce qui change avec l'agent 0.2.0, puis depuis la version 3, puis depuis la version 2, puis depuis la version 1 ; la troisième fixe les précisions d'implémentation de la v0.2.0 ; la dernière dit où trouver, dans un `.rrlog`, ce que le moteur du Débrief lit dans un `debrief.log`.*
+
+**Un lecteur reconnaît la version au 2ᵉ champ de la ligne `H`** : `1` pour un fichier de la v0.1, `2` pour un fichier de la v0.1.1, `3` pour un fichier de la v0.1.2, `4` pour un fichier de la v0.1.3 ou de la v0.2.0 (l'agent est dit au 3ᵉ champ).
+
+## Le format `.rrlog`, version 4
+
+**Texte UTF-8, une ligne par enregistrement, champs séparés par une tabulation, type en premier champ.** Dans les
+noms, toute tabulation ou fin de ligne est remplacée par une espace. `t` est le temps de mission en secondes
+(`timer.getTime()`, trois décimales). Les positions sont dans le repère DCS en mètres : `x` vers le nord, `z` vers
+l'est, `alt` est le `y` de DCS. **Les champs nouveaux des versions 2 et 4 ont été ajoutés en fin de ligne** (la version 3 n'en ajoute aucun), jamais au milieu : dans
+les lignes `O` et `E`, les champs des versions précédentes gardent leur rang.
+
+| type | champs, dans l'ordre | quand |
+|---|---|---|
+| `H` | `rrlog`, **`4`**, version de l'agent (`1.0.0`), nom de la mission, théâtre (`env.mission.theatre`), date de mission `AAAA-MM-JJ` (`env.mission.date`), heure de départ en s (`env.mission.start_time`), date réelle UTC ISO 8601 du départ | une fois, en tête |
+| `C` | `x`, `z`, latitude, longitude — par `coord.LOtoLL` | 9 lignes en tête : une grille 3 × 3 de pas 100 km autour de (0, 0) — **ou aucune, si l'agent s'est endormi avant d'avoir rien reçu de la mission (voir `Z`)** |
+| `J` | `t`, date réelle UTC, action (`connexion` · `slot` · `deconnexion`), id réseau, nom, ucid, côté, slot (**tel que DCS le donne : `<slot du pilote>_2` est le second siège d'un appareil multiplace**) — **le nom n'est jamais vide** | hook : `onPlayerConnect`, `onPlayerChangeSlot`, `onPlayerDisconnect` |
+| `O` | `t`, `id_`, id de mission ou vide, catégorie (`avion` · `helico` · `sol` · `mer` · `statique` · `arme`), type (`getTypeName`), nom, coalition, pays, groupe, joueur ou vide, **catégorie de l'arme (`desc.category`), catégorie de missile (`desc.missileCategory`), guidage (`desc.guidance`)** | à la première rencontre de l'objet, avant son premier `P` ; **ou, pour un avion ou un hélicoptère qui naît, à l'évènement de naissance** |
+| `P` | `t`, `id_`, `x`, `z`, `alt`, cap en degrés (0 à 360, entier), vitesse en m/s (une décimale) | relevé ; **pour un avion ou un hélicoptère, pas de relevé tant qu'il est immobile (voir les précisions)** |
+| `E` | `t`, code, nom de l'évènement (`world.event`, nom inversé), `id_` de l'initiateur, `id_` de la cible, `id_` de l'arme, type d'arme, lieu (base), `x`, `z`, `alt` de l'initiateur, `x`, `z`, `alt` de la cible, **joueur de l'initiateur, joueur de la cible, obus restants à l'initiateur**, **vie de la cible, vie initiale de la cible (`S_EVENT_HIT` seulement)** — champ vide si absent | chaque évènement de `world.addEventHandler`, **en mode `evenements` comme en mode `complet`** |
+| `D` | `t`, `id_` | quand un objet suivi n'existe plus |
+| **`M`** | direction et vitesse du vent au sol, à 2 000 m, à 8 000 m ; température au sol ; QNH ; nuages : base, épaisseur, densité, préréglage ; visibilité ; brouillard : actif, visibilité, épaisseur ; poussière : active, densité ; turbulence au sol — **19 champs, valeurs brutes de `env.mission.weather`** | **une seule fois, juste après les lignes `C`** (comme `C`, absente si l'agent s'est endormi avant d'avoir rien reçu de la mission) |
+| **`A`** | `t`, `id_`, moment (`debut` · `decollage` · `atterrissage` · `fin`), carburant (`getFuel`, trois décimales), emport (`getAmmo` : `type=nombre` séparés par `;`, ou vide) | **avions et hélicoptères seulement** : à leur annonce, à chaque décollage, à chaque atterrissage, et à leur fin (une fois) ; les deux modes |
+| `S` | date réelle UTC, `t`, images/s moyennes, plus long intervalle entre deux images en ms, ms passées dans l'agent côté hook sur la minute, plus longue relève en ms, objets suivis, lignes écrites, octets écrits | chaque minute réelle, **jusqu'à la fin de la mission, y compris après `Z`** |
+| **`Z`** | date réelle UTC, `t`, cause | **une seule fois, à la mise en sommeil de l'agent** |
+| `F` | date réelle UTC, `t`, raison (**`fin`**), totaux par type de ligne | **une fois, à la fin de la mission** |
+
+**Règles de cohérence.**
+- Un `id_` n'a de `P` qu'après son `O`, et plus aucun `P` après son `D`.
+- **Après `Z`, plus aucune ligne `C`, `M`, `O`, `P`, `E`, `D`, `A`.** Seules `S` et `J` continuent, puis `F`.
+- **`M` paraît au plus une fois, juste après les `C`.** Une ligne `A` ne concerne qu'un `id_` d'avion ou d'hélicoptère ; un `id_` a au plus un `debut` et une `fin`.
+- `H` est la première ligne, `F` la dernière ; `Z` paraît au plus une fois.
+
+---
+
+## Ce qui change avec l'agent 0.2.0
+
+**Le format ne change pas** : la version reste **4**, aucun type de ligne, aucun champ ne s'ajoute ni ne bouge ; seule la version de l'agent, au 3ᵉ champ de `H`, devient `0.2.0`. Un lecteur de la version 4 lit un fichier de la v0.2.0 sans rien changer. Ce qui change, c'est ce que l'agent écrit dans deux cas :
+
+| | agent 0.1.3 | agent 0.2.0 |
+|---|---|---|
+| `E` `S_EVENT_HIT`, champ 20 (vie initiale de la cible) | `getLife0()` ; **vide** quand il ne répond pas, ce qui est le cas des véhicules au sol et du décor sur le serveur | `getLife0()` s'il rend un nombre ; **sinon `getDesc().life`** s'il rend un nombre ; sinon vide. Le champ 19 (`getLife()`) ne change pas |
+| `J` d'une prise de slot dynamique | DCS appelle deux fois `onPlayerChangeSlot` : la ligne était écrite deux fois, au même `t` | **la seconde n'est pas écrite** (règle ci-dessous) |
+
+Le script d'envoi (`envoi/readyroom_envoi.ps1`) ne lit un `.rrlog` que pour le poster tel quel (il y cherche seulement une ligne `J` de type `connexion` et, pour savoir si le fichier est fini, une dernière ligne `F`) ; il n'écrit jamais dans un `.rrlog`.
+
+---
+
+## Ce qui change depuis la version 3
+
+Deux types de lignes s'ajoutent, deux champs s'ajoutent en fin de ligne `E` ; aucun champ existant ne bouge : un lecteur de la version 3 qui ignore les lignes `M` et `A` et les champs 19 et 20 de `E` lit un fichier de la version 4.
+
+| | version 3 | version 4 |
+|---|---|---|
+| `H` | 2ᵉ champ `3`, agent `0.1.2` | 2ᵉ champ **`4`**, agent **`0.1.3`** |
+| `E` | 18 champs | **20 champs** : vie de la cible et vie initiale de la cible en fin de ligne, sur `S_EVENT_HIT` seulement |
+| `M` | n'existe pas | **nouvelle ligne** : la météo de la mission, une fois, juste après les `C` |
+| `A` | n'existe pas | **nouvelle ligne** : carburant et emport d'un avion ou d'un hélicoptère, à son annonce, à chaque décollage, à chaque atterrissage et à sa fin |
+| `F` | totaux `H=…,C=…,J=…,O=…,P=…,E=…,D=…,S=…,Z=…` | les mêmes, **suivis de `M=…,A=…`** : `H=…,C=…,J=…,O=…,P=…,E=…,D=…,S=…,Z=…,M=…,A=…` |
+| après `Z` | plus de `C`, `O`, `P`, `E`, `D` | plus de `C`, `M`, `O`, `P`, `E`, `D`, `A` |
+| `J`, `O`, `E` d'un appareil multiplace | (non dit) | **précisé** : le slot d'une `J` est celui que DCS donne (`<slot du pilote>_2` pour le second siège) ; le champ « joueur » de `O` et de `E` nomme le pilote ; l'équipage complet se lit dans les lignes `J` |
+
+---
+
+## Ce qui change depuis la version 2
+
+Aucun champ ne s'ajoute, aucun ne bouge : un lecteur de la version 2 lit un fichier de la version 3. Ce qui change, c'est ce que le fichier contient.
+
+| | version 2 | version 3 |
+|---|---|---|
+| `H` | 2ᵉ champ `2`, agent `0.1.1` | 2ᵉ champ **`3`**, agent **`0.1.2`** |
+| `P` d'un avion ou d'un hélicoptère | un relevé toutes les 2 s, mobile ou non | **un aéronef immobile n'a qu'un relevé par minute** ; quand il repart, son dernier relevé à l'arrêt est écrit avant le premier en mouvement (réglages `SEUIL_AIR_M`, `SEUIL_AIR_CAP`, `GARDE_AIR_S`) |
+| `J` | un changement de slot dont la fiche est vide écrivait une ligne vide, et la `deconnexion` n'avait plus rien à reprendre | le changement de slot d'un joueur qui s'en va (fiche vide) **n'écrit rien** ; la `deconnexion` porte nom, ucid, côté et slot ; un passage en spectateur s'écrit avec un slot vide |
+| `E` | `t` = `event.time` de DCS, absolu pour les marques de carte | **`t` = temps de mission** pour tous les évènements |
+
+---
+
+## Ce qui change depuis la version 1
+
+| | version 1 | version 2 |
+|---|---|---|
+| `H` | 2ᵉ champ `1`, agent `0.1` | 2ᵉ champ **`2`**, agent **`0.1.1`** |
+| `O` | 11 champs | **14 champs** : catégorie, catégorie de missile, guidage de l'arme en fin |
+| `E` | 15 champs | **18 champs** : joueur de l'initiateur, joueur de la cible, obus restants en fin |
+| `Z` | n'existe pas | **nouvelle ligne**, à la mise en sommeil |
+| `F` | raison `fin` ou `sommeil:<cause>` ; écrite aussi à la mise en sommeil | raison **`fin`** seulement ; **une fois, à la fin de la mission** ; le compte par type inclut `Z` |
+| après un sommeil | plus aucune ligne, `F` est la dernière | **`S` et `J` continuent** jusqu'à `F` ; la cause est dans `Z` |
+| `C` | toujours 9 lignes | 9 lignes, **ou aucune** si `Z` est là et que l'agent n'a rien reçu de la mission |
+| naissance d'un avion | suivi à la prochaine reconstitution des listes (30 s au plus) | **suivi à l'évènement de naissance** |
+| noms globaux dans la mission | `RR`, `RR_CFG` | `RRAGENT`, `RRAGENT_CFG` (n'intéresse que l'administrateur qui lit un `dcs.log` ou débogue) |
+
+---
+
+## Précisions d'implémentation (agent v0.2.0)
+
+Ces points complètent la partie « Le format `.rrlog`, version 4 » sans la contredire. Ils décrivent ce que l'agent écrit réellement ; ceux des versions précédentes qui n'ont pas changé sont repris tels quels, pour que ce document se suffise.
+
+**Valeurs numériques**
+- `coalition` (champ de `O`) et `côté` (champ de `J`) : l'identifiant numérique DCS — `0` neutre, `1` rouge, `2` bleu. `pays` : l'identifiant numérique DCS du pays.
+- `x`, `z`, `alt` (`P`, `E`, `C`) : mètres, arrondis à l'entier. Latitude et longitude (`C`) : six décimales.
+- `cap` : entier de 0 à 359 (jamais 360) ; vide si `getPosition()` échoue. `vitesse` : m/s, une décimale ; vide si `getVelocity()` échoue.
+- `t` : trois décimales. `S` : images/s et durées en millisecondes avec une décimale, sauf l'intervalle maximal (entier).
+
+**Lignes `O`, `P`, `D`**
+- Un objet n'est annoncé (`O`) qu'à sa première lecture réussie, juste avant son premier `P`. Un objet qui n'existe déjà plus à sa première visite n'écrit rien (ni `O`, ni `D`).
+- Le champ `joueur` de `O` n'est rempli que pour les avions, hélicoptères et véhicules au sol, et seulement si un joueur occupe l'unité à cet instant ; une prise de slot ultérieure est visible dans les lignes `J` et dans le champ « joueur » des lignes `E`.
+- **Naissance.** Sur `S_EVENT_BIRTH` d'un avion ou d'un hélicoptère (catégorie d'unité `desc.category` = 0 ou 1), le collecteur l'ajoute aussitôt à sa liste d'aéronefs et le relève à l'évènement même : son `O` et son premier `P` portent le `t` de l'évènement, et le `P` suivant vient à la cadence normale. La reconstitution suivante des listes ne le double pas (un seul `O`, aucun `P` double au même `t`). Les unités du sol, les navires et les statiques ne sont pas suivis à leur naissance.
+- **Armes.** Les champs 12 à 14 de `O` ne sont remplis que pour la catégorie `arme` ; ce sont les nombres DCS `desc.category` (`1` missile, `2` roquette, `3` bombe), `desc.missileCategory` et `desc.guidance`, **vides si DCS ne les donne pas** (une bombe n'a pas de catégorie de missile). Pour tout autre objet, les trois champs sont vides. La correspondance vers la famille d'arme du moteur du Débrief (sous-munitions, armes unitaires…) n'est pas faite par l'agent : elle se fera à l'ingestion.
+- Les objets **statiques** sont lus une seule fois (un `O`, un `P`) : leur destruction ultérieure n'écrit pas de `D`. Elle reste visible dans les lignes `E`.
+- Les **armes** (missiles, roquettes, bombes) ont leur `O` et un premier `P` à l'évènement de tir, puis un `P` par seconde de mission tant qu'elles existent ; leur `D` est écrit au premier relevé qui constate leur disparition. Les obus n'ont ni `O`, ni `P`, ni `D` (leur tir est une ligne `E`).
+- **Avions et hélicoptères** : à chaque relevé (toutes les `CADENCE_AIR` s), l'aéronef est comparé à **son dernier `P` écrit**. Il est **immobile** quand il a bougé d'au plus `SEUIL_AIR_M` m à l'horizontale (2 par défaut), que son altitude a changé d'au plus `SEUIL_AIR_M` m, et que son cap a tourné d'au plus `SEUIL_AIR_CAP` degrés (2 par défaut). Un relevé immobile n'écrit pas de `P`, sauf si le dernier `P` écrit a `GARDE_AIR_S` s de mission ou plus (60 par défaut) : ce relevé de garde s'écrit et devient le dernier `P` écrit. Quand un aéronef repart (un relevé non immobile suit un ou plusieurs relevés immobiles non écrits), le **dernier relevé immobile non écrit** s'écrit d'abord, avec son `t` et sa position, puis le relevé courant : une interpolation entre deux `P` ne fait jamais glisser un avion qui attendait. Un cap illisible compte comme inchangé ; une position illisible suit la règle des autres objets. Le premier `P` d'un aéronef, celui de sa naissance et le mode `evenements` (aucun `P`) ne changent pas. Au parking, un avion n'a donc un `P` que toutes les 60 s.
+- Sol et mer : après le premier `P`, un relevé n'est écrit que si l'objet a bougé de plus de `SEUIL_M` mètres ou tourné de plus de `SEUIL_CAP` degrés depuis le dernier `P` écrit. Un véhicule immobile n'a donc qu'un seul `P`.
+- Un identifiant de repli de la forme `u<N>` (où `N` est `Unit.getID`) n'est utilisé que si le champ `id_` d'un objet est illisible. L'agent ne prétend pas que `id_` égale l'`object_id` du `debrief.log` : c'est une hypothèse à vérifier.
+
+**Lignes `E`**
+- Une ligne par évènement reçu, quel qu'il soit. **Son `t` est le temps de mission** : `event.time` quand il s'écarte d'au plus 1 s de `timer.getTime()`, `timer.getTime()` sinon (DCS date les marques de carte, `S_EVENT_MARK_ADDED`, `MARK_CHANGE` et `MARK_REMOVED`, en temps absolu). Le nom est celui de la constante de `world.event` (par exemple `S_EVENT_SHOT`). Les champs absents sont vides.
+- En mode `evenements`, les six champs de position sont vides : aucune position n'est lue. **Les trois champs nouveaux sont lus dans les deux modes.**
+- **Vie de la cible, vie initiale de la cible** (champs 19 et 20) : `target:getLife()` et `target:getLife0()`, sous `pcall`, au format `%g` de Lua (`12`, `30`), **seulement sur `S_EVENT_HIT`** et quand la cible est là et répond ; vides sur tout autre évènement, et vides quand la lecture échoue (chacun des deux champs séparément). Les deux modes. **Depuis l'agent 0.2.0**, la vie initiale (champ 20) est `target:getLife0()` s'il rend un nombre, **sinon `target:getDesc().life`** s'il rend un nombre (`getLife0()` ne répond pas pour les véhicules au sol ni pour le décor), sinon vide ; les deux lectures sont sous `pcall`, sur `S_EVENT_HIT` seulement ; le champ 19 (`getLife()`) ne change pas. *On ne sait pas encore si DCS donne la vie d'avant ou d'après le coup, ni si `getDesc().life` existe pour le décor : à vérifier sur le serveur.*
+- Pour un évènement de mort, l'initiateur peut être l'objet mort lui-même, et sa position peut être vide (objet déjà détruit).
+- **Joueur de l'initiateur, joueur de la cible** (champs 16 et 17) : `getPlayerName()` sous `pcall`, sur l'initiateur et sur la cible quand ce sont des unités ; vide sinon, ou si personne n'occupe l'unité, ou si l'objet n'existe plus. Chaque `E` d'une même unité porte le nom du joueur qui l'occupe à cet instant : les `E` `S_EVENT_BIRTH` et `S_EVENT_PLAYER_ENTER_UNIT` marquent chaque vie d'un joueur, et les lignes `J` donnent son ucid et son slot.
+- **Obus restants** (champ 18) : **seulement sur `S_EVENT_SHOOTING_START` et `S_EVENT_SHOOTING_END`**, vide sur tout autre évènement. C'est la somme des `count` des entrées de `initiator:getAmmo()` dont `desc.category` vaut `0` (obus) ; vide si l'appel échoue ou si l'unité n'a pas d'obus. **Le nombre d'obus tirés par une rafale se déduit de la différence entre le `START` et le `END` de cette rafale** (c'est à l'ingestion de le faire). Le type de l'arme de la rafale est le champ « type d'arme » (`weapon_name` de DCS).
+
+**Ligne `M` — la météo**
+- **Une seule ligne**, écrite par le collecteur à son démarrage, **juste après les lignes `C`**, dans les modes `complet` et `evenements`. Comme `C`, elle n'existe pas si l'agent s'est endormi avant d'avoir rien reçu de la mission. Si `env.mission.weather` manque entièrement, la ligne s'écrit quand même, ses 19 champs vides.
+- **Valeurs brutes, telles que DCS les donne** : aucune conversion (la direction du vent est celle de DCS, les unités aussi ; l'ingestion convertira). Les 19 champs, dans l'ordre :
+
+| rang | champ | source dans `env.mission.weather` |
+|---|---|---|
+| 1, 2 | vent au sol : direction, vitesse | `wind.atGround.dir`, `wind.atGround.speed` |
+| 3, 4 | vent à 2 000 m : direction, vitesse | `wind.at2000.dir`, `wind.at2000.speed` |
+| 5, 6 | vent à 8 000 m : direction, vitesse | `wind.at8000.dir`, `wind.at8000.speed` |
+| 7 | température au sol | `season.temperature` |
+| 8 | QNH | `qnh` |
+| 9, 10, 11 | nuages : base, épaisseur, densité | `clouds.base`, `clouds.thickness`, `clouds.density` |
+| 12 | nuages : préréglage (texte) | `clouds.preset` |
+| 13 | visibilité | `visibility.distance` |
+| 14, 15, 16 | brouillard : actif, visibilité, épaisseur | `enable_fog`, `fog.visibility`, `fog.thickness` |
+| 17, 18 | poussière : active, densité | `enable_dust`, `dust_density` |
+| 19 | turbulence au sol | `groundTurbulence` |
+
+- **Écriture** : un nombre au format `%g` de Lua (`3`, `10.5`, `80000`) ; un booléen `1` ou `0` ; un texte nettoyé comme les noms (tabulation et fins de ligne deviennent des espaces) ; **vide** si la valeur manque ou n'a pas le bon type.
+
+**Ligne `A` — le carburant et l'emport d'un aéronef**
+- **Champs** : `A`, `t`, `id_`, moment, carburant, emport. **Carburant** : `getFuel()`, trois décimales (`0.797`). **Emport** : les entrées de `getAmmo()`, dans leur ordre, chacune `<desc.typeName>=<count>`, séparées par `;` (`AIM-9P=2;M61=500`) ; dans un nom de type, tout `;`, `=`, tabulation ou fin de ligne devient `_` ; **vide** si `getAmmo()` ne rend pas de table (un aéronef sans munitions) ; une entrée sans nom ou sans nombre entier est sautée.
+- **Un aéronef** : `getDesc().category` vaut `0` (avion) ou `1` (hélicoptère) ; à défaut (objet qui ne répond plus), un objet déjà annoncé comme `avion` ou `helico`. **La ligne `A` ne s'écrit que si `getFuel()` rend un nombre** : un aéronef détruit qui ne répond plus n'en écrit pas.
+- **Les moments** :
+
+| moment | quand |
+|---|---|
+| `debut` | **mode `complet`** : juste après la ligne `O` de l'aéronef, au même `t` (que l'`O` vienne de sa naissance ou de la reconstitution des listes) ; **mode `evenements`** (il n'y a pas d'`O`) : à son `S_EVENT_BIRTH` |
+| `decollage` | `S_EVENT_TAKEOFF` dont il est l'initiateur (pas `S_EVENT_RUNWAY_TAKEOFF`, qui le double) |
+| `atterrissage` | `S_EVENT_LAND` dont il est l'initiateur |
+| `fin` | le **premier** de `S_EVENT_PLAYER_LEAVE_UNIT`, `S_EVENT_EJECTION`, `S_EVENT_PILOT_DEAD`, `S_EVENT_CRASH`, `S_EVENT_DEAD`, `S_EVENT_UNIT_LOST` dont il est l'initiateur ; **une seule `fin` par `id_`** (le premier évènement la consomme, même si la lecture du carburant a échoué) |
+
+- La ligne `A` d'un évènement s'écrit **juste après la ligne `E` de cet évènement**, au même `t`. Les deux modes, comme les joueurs et les obus des lignes `E`. **Après `Z`, aucune `A`.** Les lectures se font sous `pcall`.
+- Un aéronef peut avoir plusieurs `decollage` et `atterrissage` : une ligne à chaque évènement.
+- `S_EVENT_PLAYER_LEAVE_UNIT` ferme la vie de l'aéronef **du point de vue de l'agent** même si l'appareil continue d'exister : ce `fin` est le seul de l'`id_`.
+
+**Appareil multiplace et équipage**
+- DCS donne au second siège d'un appareil un slot de la forme **`<slot du pilote>_2`** (`_3`… pour les suivants) : **le hook écrit le slot d'une ligne `J` tel que DCS le donne**, sans le tronquer ni le convertir (le banc l'éprouve avec `Hind-1-1_2`).
+- `getPlayerName()` d'une unité, donc le champ « joueur » de `O` et de `E`, nomme **le pilote** (premier siège). **L'équipage complet d'une unité se lit dans les lignes `J`** : le joueur dont le slot est `<slot du pilote>_2` est au second siège.
+
+**Lignes `J`**
+- Écrites par le hook dès l'évènement, sans passer par le tampon de la mission : une ligne `J` peut donc précéder de `RELEVE_S` secondes au plus des lignes de la mission dont le `t` est inférieur. Elle n'est écrite qu'après la ligne `H`.
+- **Une fiche lisible** (`net.get_player_info` rend au moins un des quatre champs) **fait foi pour ses quatre champs**, à la connexion comme au changement de slot : un slot vide s'écrit vide (un joueur qui passe en spectateur), et la fiche gardée est la fiche rendue.
+- **Un changement de slot dont `net.get_player_info` ne rend rien n'écrit pas de ligne `J`** : DCS l'appelle juste avant la déconnexion, quand la fiche du joueur a déjà disparu. Un vrai changement de slot (fiche lisible) s'écrit.
+- `deconnexion` prend, champ par champ, ce que le serveur rend encore, et sinon ce qui est gardé : nom, ucid, côté et slot. **Aucune ligne `J` n'a un nom vide.**
+- **Une `J` identique à la dernière `J` écrite pour le même id réseau n'est pas écrite** (agent 0.2.0) : même action, même `t` (tel qu'écrit, au millième), mêmes nom, ucid, côté et slot. DCS appelle deux fois `onPlayerChangeSlot` pour une prise de slot dynamique ; la seconde ligne serait identique à la première. Une `J` qui diffère d'un seul champ s'écrit ; rien d'autre ne change dans les `J`.
+- **Écrites aussi après `Z`** : le sommeil n'arrête que la relève de la mission.
+
+**Lignes `S`**
+- Écrite à chaque minute réelle depuis le démarrage de la mission (échéances à 60, 120, 180… s), sans dérive, **jusqu'à la fin de la mission, sommeil ou non** : la charge du serveur se mesure sans le pont.
+- `lignes écrites` et `octets écrits` sont des **cumuls depuis l'ouverture du fichier** (ils comptent les lignes écrites avant celle-ci, pas celle-ci). `ms passées dans l'agent` et `plus longue relève` portent sur la minute écoulée. **`plus longue relève` est la durée du plus long appel de relève** (un appel rend au plus 1 000 lignes) : c'est elle qui dira le poids d'une grosse chaîne à travers `a_do_script`.
+- `objets suivis` : objets annoncés par `O` et pas encore morts, au moment de la dernière relève (figé après `Z`).
+
+**Ligne `Z` — la mise en sommeil**
+- `Z` est écrite **une seule fois**, au moment où l'agent renonce à relever la mission pour le reste de cette mission. Ses champs : date réelle UTC, `t`, cause (au plus 120 caractères). Les causes :
+
+| cause | ce qu'elle dit |
+|---|---|
+| `collecteur:pont muet` | cinq relèves de suite ont rendu une réponse vide : sur cette version de DCS, `a_do_script` ne rend plus rien |
+| `collecteur:pont:<message>` | cinq échecs de suite du pont, autre que muet (erreur de `net.dostring_in`, réponse sans marqueur…) |
+| `collecteur:tour:<message>` | le minuteur du collecteur, dans la mission, a échoué cinq fois de suite |
+| `collecteur:garde-fou:<…>` | le hook n'avait pas parlé à la mission depuis 600 s de mission : le collecteur s'est arrêté de lui-même (le hook ne l'apprend que s'il revient) |
+| `hook:<nom>:<message>` | le hook lui-même a échoué cinq fois de suite (écriture disque, par exemple) |
+
+- À la mise en sommeil, le hook **envoie un ordre d'arrêt** au collecteur (l'aller marche même quand le retour est muet) : le collecteur retire son gestionnaire d'évènements, ne reprogramme plus son minuteur et libère son tampon. Si l'ordre n'arrive pas, le collecteur s'arrête de lui-même après 600 s de mission sans relève.
+- Avant `Z`, les lignes que la mission avait déjà rendues sont écrites ; **après `Z`, plus aucune ligne `C`, `M`, `O`, `P`, `E`, `D`, `A`**.
+- Si le hook lui-même est en panne au point de ne plus pouvoir écrire, `Z` peut manquer, et `S` et `J` s'arrêtent : l'agent le dit dans `dcs.log` (`[READYROOM]`).
+
+**Lignes `F`**
+- Écrite **une seule fois, à la fin de la mission**, raison `fin`, que l'agent ait dormi ou non. Le champ « totaux par type de ligne » a la forme `H=1,C=9,J=13,O=307,P=24127,E=112,D=56,S=60,Z=0,M=1,A=21` : les lignes écrites avant la ligne `F`, `Z` compris (`Z=0` ou `Z=1`), puis `M` et `A`, **à la fin**.
+- Si DCS s'arrête sans fermer la mission (plantage), le fichier n'a pas de `F` ; il reste lisible jusqu'à la dernière relève (au plus `RELEVE_S` secondes perdues).
+
+**Fichier**
+- Fins de ligne `\n` (LF), jamais `\r\n`. Nom : `rr_<AAAAMMJJ-HHMMSS UTC>_<nom de mission nettoyé>.rrlog` ; si le nom existe déjà, `_2`, `_3`… est ajouté avant l'extension. Le nom de mission est nettoyé en ne gardant que lettres, chiffres, `-` et `_` (le reste devient `_`), limité à 60 caractères.
+
+---
+
+## Où trouver, dans un `.rrlog`, ce que le moteur du Débrief lit dans un `debrief.log`
+
+Le `.rrlog` remplace le `debrief.log` des pilotes et l'ACMI quand l'escadre vole sur le serveur ; ceux-ci restent le repli. Le tableau dit où chercher, pour **tous** les participants.
+
+| le moteur lit dans le `debrief.log` | pour | dans le `.rrlog` v4 |
+|---|---|---|
+| `shot` (arme, tireur, `weapon_type`) | tirs, précision | `E` `S_EVENT_SHOT` : `id_` du tireur, `id_` de l'arme, type d'arme |
+| `hit`, et son `linked_event_id` vers le tir | coups au but | `E` `S_EVENT_HIT` : l'`id_` de l'arme égale celui du tir |
+| `kill` | victoires | `E` `S_EVENT_KILL` |
+| `takeoff`, `land`, `engine startup/shutdown`, `crash`, `eject`, `pilot dead` | phases d'un vol | les `E` correspondants, lieu (base) compris |
+| coalition et type de l'initiateur et de la cible | camps, types | `O` (par l'`id_`) |
+| carburant, emport (munitions, missiles, roquettes) d'un aéronef au départ, au décollage, à l'atterrissage, à la fin | état de l'appareil, consommation | `A` (par l'`id_`) : `getFuel`, `getAmmo` |
+| vie restante de la cible d'un coup au but | dégâts | `E` `S_EVENT_HIT` : champs 19 (vie) et 20 (vie initiale) |
+| équipage d'un appareil multiplace | qui est au second siège | `J` : le slot `<slot du pilote>_2` ; `O` et `E` nomment le pilote seulement |
+| météo | conditions de la mission | `M` (valeurs brutes de `env.mission.weather`) |
+| `graveyard` (position de chaque destruction) | carte, cimetière | positions des `E` de mort, de perte, de crash ; à défaut, le dernier `P` de l'objet |
+| `start shooting` / `end shooting` et `ammo_consumption` (obus tirés par rafale) | rafales, précision canon | `E` `S_EVENT_SHOOTING_START` et `S_EVENT_SHOOTING_END` : champ « obus restants » ; la rafale a tiré `restants(START) − restants(END)` obus |
+| `under control` (chaque vie d'un joueur) et le marqueur `PLAYER` | qui pilote quoi | champs « joueur de l'initiateur / de la cible » de chaque `E` ; `E` `S_EVENT_BIRTH` et `S_EVENT_PLAYER_ENTER_UNIT` pour chaque vie ; `J` pour l'ucid et le slot |
+| `weapon_type` (famille d'arme) | familles d'armes | champs 12 à 14 du `O` d'une arme (`desc.category`, `desc.missileCategory`, `desc.guidance`) ; la famille se déduit à l'ingestion |

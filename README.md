@@ -45,14 +45,17 @@ release notes.
    without sending anything.
 5. **Restart DCS completely** (hooks are read only at startup), then click **Refresh**: the lights turn green.
 
+The assistant's window once everything is in order (an example server, a fictitious address):
+
+![The administrator's assistant: six green lights, the result of the link test](docs/captures/assistant-en.png)
+
 The detailed guide — manual installation, settings, how to read the log, measuring the impact on your server — is
-[`README_ADMIN.md`](README_ADMIN.md) (in French).
+[`README_ADMIN.md`](README_ADMIN.md).
 
 ## Data collected
 
 A `.rrlog` holds what happens on the server during a mission, **including the names and DCS identifiers of the
-players who connect**. The exact content, line by line, is documented in [`FORMAT_RRLOG_v4.md`](FORMAT_RRLOG_v4.md)
-(in French).
+players who connect**. The exact content, line by line, is documented in [`FORMAT_RRLOG_v4.md`](FORMAT_RRLOG_v4.md).
 
 Files are sent **only** to the Ready Room configured on your server, over HTTPS with your token; the agent sends
 nothing itself, and a file in which no player connected is not sent. Nothing is sent anywhere else, no code is
