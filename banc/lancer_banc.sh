@@ -12,7 +12,7 @@ command -v luac5.1 >/dev/null || { echo "luac5.1 introuvable (apt install lua5.1
 
 rm -rf "$SORTIE"
 mkdir -p "$SORTIE"
-for profil in ref pont_direct pont_muet evenements eteint panne_unite panne_collecteur deux_missions tampon paquets cfg_air_m cfg_air_cap cfg_garde; do
+for profil in ref pont_direct pont_muet evenements eteint panne_unite panne_collecteur deux_missions tampon paquets cfg_air_m cfg_air_cap cfg_garde decoupe_ref decoupe decoupe_zero decoupe_evenements_ref decoupe_evenements vide vide_retour sans_joueur cfg_decoupe cfg_vide chargeur_noyaux chargeur_casse chargeur_absent chargeur_remplace chargeur_reglages chargeur_rappel; do
   mkdir -p "$SORTIE/$profil"
   lua5.1 "$ICI/run_banc.lua" "$AGENT" "$SORTIE/$profil" "$profil" || { echo "run $profil en echec"; exit 2; }
 done

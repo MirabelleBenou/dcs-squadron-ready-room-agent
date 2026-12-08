@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Banc de l'envoi (version 0.2.0) : joue chaque scenario contre un faux serveur et imprime le tableau.
+"""Banc de l'envoi (versions 0.2.0 et 1.1.0) : joue chaque scenario contre un faux serveur et imprime le tableau.
 
 Usage : python3 -B portes_envoi.py            (PWSH = chemin de pwsh, par defaut `pwsh`)
 Chaque scenario vit dans un dossier temporaire neuf : <monde>/script (une copie du script d'envoi : journal et verrou y
@@ -45,17 +45,20 @@ def ajoute(porte, attendu, mesure, ok):
 
 
 # ------------------------------------------------------------------ fabrication
-def contenu_rrlog(joueur=True, finir=True, n_p=400, graine=0, deconnexion_seule=False):
-    L = ["H\trrlog\t4\t0.2.0\tMission é test\tCaucasus\t1985-06-15\t28800\t2026-11-10T20:00:00Z"]
+def contenu_rrlog(joueur=True, finir=True, n_p=400, graine=0, deconnexion_seule=False, partie=None, reprise=False):
+    """partie : None = enregistrement d'une seule partie ; (n, derniere) = partie n d'un enregistrement coupe (version 1.1.0)."""
+    num = partie[0] if partie else 1
+    L = ["H\trrlog\t5\t1.1.0\tMission é test\tCaucasus\t1985-06-15\t28800\t2026-11-10T20:00:00Z\trr_20261110-200000_Mission\t%d" % num]
     if joueur:
-        L.append("J\t5.000\t2026-11-10T20:00:05Z\tconnexion\t2\tPilote é\tucid-0001\t2\t")
+        L.append("J\t5.000\t2026-11-10T20:00:05Z\t%s\t2\tPilote é\tucid-0001\t2\t" % ("reprise" if reprise else "connexion"))
     L.append("J\t10.000\t2026-11-10T20:00:10Z\tslot\t2\tPilote é\tucid-0001\t2\tEagle-1-1")
     if deconnexion_seule:
         L.append("J\t20.000\t2026-11-10T20:00:20Z\tdeconnexion\t2\tPilote é\tucid-0001\t2\tEagle-1-1")
     for i in range(n_p):
         L.append(f"P\t{i}.000\t{16777472 + i % 50}\t{100 + i}\t{graine}\t5000\t{i % 360}\t150.0")
     if finir:
-        L.append("F\t2026-11-10T21:00:00Z\t3600.000\tfin\tH=1,C=9,J=2,O=0,P=%d,E=0,D=0,S=60,Z=0,M=0,A=0" % n_p)
+        coupe = bool(partie) and not partie[1]
+        L.append("F\t2026-11-10T21:00:00Z\t3600.000\t%s\tH=1,C=9,J=2,O=0,P=%d,E=0,D=0,S=60,Z=0,M=0,A=0\t%s" % ("partie" if coupe else "fin", n_p, "vide" if coupe else ""))
     return ("\n".join(L) + "\n").encode("utf-8")
 
 
@@ -96,6 +99,12 @@ def audit(avant, apres, purge_jours=30.0):
         if a == b:
             continue
         dossier, _, nom = rel.partition(os.sep)
+        parts_ = rel.split(os.sep)
+        if len(parts_) == 5 and parts_[0] == "saved" and parts_[2] == "Logs" and parts_[3] == "ReadyRoom":
+            dossier, nom = "rrlog", parts_[4]            # les dossiers des instances : memes droits que le dossier des .rrlog
+            avant_k = lambda x: avant.get(os.path.join("saved", parts_[1], "Logs", "ReadyRoom", x))
+        else:
+            avant_k = lambda x: avant.get(os.path.join("rrlog", x))
         etat = "cree" if a is None else ("supprime" if b is None else "modifie")
         if dossier == "script" and os.sep not in nom:
             if nom in ("readyroom_envoi.log", "readyroom_envoi.log.1", "readyroom_envoi.verrou"):
@@ -108,7 +117,7 @@ def audit(avant, apres, purge_jours=30.0):
                 if m and a[2] / 1e9 < limite:
                     continue                                   # un marqueur plus vieux que purge_jours
                 if nom.endswith(".rrlog"):
-                    vieux = [mk for mk in (avant.get(os.path.join("rrlog", nom + "." + x)) for x in ("envoye", "sansjoueur", "refuse"))
+                    vieux = [mk for mk in (avant_k(nom + "." + x) for x in ("envoye", "sansjoueur", "refuse"))
                              if mk and mk[2] / 1e9 < limite]
                     if vieux:
                         continue                               # le .rrlog d'un marqueur plus vieux que purge_jours
@@ -130,6 +139,7 @@ class Monde:
         self.rr = os.path.join(self.monde, "rrlog")
         self.cwd = os.path.join(self.monde, "cwd")
         self.autre = os.path.join(self.monde, "autre")
+        self.saved = os.path.join(self.monde, "saved")      # version 1.1.0 : la racine Saved Games, ses instances
         self.home = os.path.join(self.racine, "home")
         for d in (self.script_dir, self.rr, self.cwd, self.autre, self.home, os.path.join(self.home, "tmp")):
             os.makedirs(d)
@@ -189,6 +199,28 @@ class Monde:
             for rec in self.serveur.recus:
                 if rec["methode"] != "POST" or rec["chemin"] != ROUTE:
                     REQUETES_MAUVAISES.append(f"{rec['methode']} {rec['chemin']}")
+
+    def instance(self, nom, rr=True):
+        """Une instance <saved>\\<nom>\\Logs[\\ReadyRoom] ; rend le dossier des enregistrements (ou de Logs si rr est faux)."""
+        d = os.path.join(self.saved, nom, "Logs", "ReadyRoom") if rr else os.path.join(self.saved, nom, "Logs")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def marqueur_dans(self, dossier, nom, suffixe):
+        p = os.path.join(dossier, nom + "." + suffixe)
+        return open(p, encoding="utf-8").read() if os.path.exists(p) else None
+
+    def marqueurs_de(self, dossier):
+        return sorted(n for n in os.listdir(dossier) if re.search(r"\.rrlog\.(envoye|sansjoueur|refuse)$", n))
+
+    def lignes_journal(self):
+        """[(date, mode, fichier, texte)] du journal."""
+        res = []
+        for l in self.journal().splitlines():
+            c = l.split("\t")
+            if len(c) >= 4:
+                res.append((c[0], c[1], c[2], "\t".join(c[3:])))
+        return res
 
     # ---- aides de lecture
     def marqueur(self, nom, suffixe):
@@ -327,6 +359,18 @@ champs = mk.split() if mk else []
 ok = (r.rc == 0 and not s.recus and m.marqueurs() == [a + ".sansjoueur"] and len(champs) == 2 and champs[1] == "-")
 ajoute("sans joueur", "un fichier fini sans J connexion (avec des J slot) : marqueur .sansjoueur, rien d'envoyé",
        f"rc {r.rc} ; {len(s.recus)} requête ; marqueurs {m.marqueurs()} ; contenu {champs[1:] if champs else None}", ok)
+s.arreter()
+
+# une partie coupee par duree en pleine seance n'a que des J reprise : elle part (addendum 3)
+s = serveur()
+m = Monde(s)
+a = "rr_20261110-200000_Reprise_2.rrlog"
+ecrit(os.path.join(m.rr, a), contenu_rrlog(joueur=True, reprise=True, graine=4, partie=(2, True)), age_s=2 * MIN)
+r = m.lancer()
+mk = m.marqueur(a, "envoye")
+ok = r.rc == 0 and len(s.recus) == 1 and m.marqueurs() == [a + ".envoye"] and not m.marqueur(a, "sansjoueur")
+ajoute("sans joueur : reprise", "une partie 2 finie dont les seules J de joueur sont des reprise (aucune connexion) : elle part, marqueur .envoye, pas .sansjoueur",
+       f"rc {r.rc} ; {len(s.recus)} requête ; marqueurs {m.marqueurs()}", ok)
 s.arreter()
 
 # ================================================================== jeton refusé
@@ -655,13 +699,17 @@ cfg_fichier("ko_exemple_tel_quel", adresse="https://<adresse de la Ready Room>/a
 cfg_fichier("ko_http_distant", adresse="http://readyroom.exemple.org/api")
 cfg_fichier("ko_nombre_booleen", purge_jours=True)
 cfg_fichier("ok_nombres_absents", purge_jours=None)   # cle absente : valeur par defaut
-attendu_ok = [True, True, True, True, False, False, False, True]
+cfg_fichier("ok_saved_games", saved_games=td)
+cfg_fichier("ko_saved_games_relatif", saved_games="saved")
+cfg_fichier("ko_saved_games_absent", saved_games=os.path.join(td, "n_existe_pas"))
+cfg_fichier("ko_saved_games_nombre", saved_games=12)
+attendu_ok = [True, True, True, True, False, False, False, True, True, False, False, False]
 json.dump(["/chemin/absent.json"] + cfgs, open(os.path.join(td, "liste.json"), "w"))
 attendu_ok = [False] + attendu_ok
 rc, out = pwsh_json(["-File", os.path.join(ici, "essai_config.ps1"), INSTALLEUR, os.path.join(td, "liste.json"), os.path.join(td, "sortie.json")])
 res = json.load(open(os.path.join(td, "sortie.json"), encoding="utf-8-sig")) if os.path.exists(os.path.join(td, "sortie.json")) else []
 verdicts = [x["ok"] for x in res]
-defauts_ok = bool(res) and res[4]["purge"] == 7 and res[4]["stable"] == 2.5 and res[4]["borne"] == 30 and res[1]["purge"] == 30 and res[1]["stable"] == 15 and res[1]["borne"] == 90
+defauts_ok = bool(res) and len(res) == 13 and res[9]["sg"] == td and res[1]["sg"] == "" and res[4]["purge"] == 7 and res[4]["stable"] == 2.5 and res[4]["borne"] == 30 and res[1]["purge"] == 30 and res[1]["stable"] == 15 and res[1]["borne"] == 90
 ajoute("configuration commune (hors cadrage)", "le contrôle de la configuration est le même texte dans les trois scripts (readyroom_envoi.ps1, installer_envoi.ps1, assistant/noyau.ps1) ; il accepte une configuration valide (https, adresse du banc, nombres) et refuse l'exemple tel quel, une adresse http distante, un nombre booléen",
        f"texte identique : {identique} ; verdicts {verdicts} (attendus {attendu_ok}) ; défauts 30/15/90 et valeurs posées lues : {defauts_ok}",
        identique and verdicts == attendu_ok and defauts_ok)
@@ -764,6 +812,166 @@ nb_send = T_MAIN.decode("utf-8").count(".SendAsync(")
 ok_i = not hors and not trouve and nb_send == 1
 ajoute("interdits (hors cadrage)", "aucune commande hors liste blanche ; ni Invoke-Expression, ni code téléchargé, ni élévation, ni suppression hors de la purge (File.Delete) ; un seul appel réseau dans le script d'envoi (le POST)",
        f"commandes hors liste : {hors or 'aucune'} ; motifs interdits : {trouve or 'aucun'} ; appels réseau (SendAsync) : {nb_send}", ok_i)
+
+# ================================================================== version 1.1.0 : plusieurs instances
+import stat as _stat  # noqa: E402
+
+
+def noms_recus(s):
+    return [urllib.parse.unquote(x["entetes"]["X-RR-Fichier"]) for x in s.recus]
+
+
+# trois instances sous la racine (deux avec fichiers, une sans dossier ReadyRoom), configuration 1.0.0 (seulement « dossier »)
+s = serveur()
+m = Monde(s)
+d1, d2 = m.instance("DCS.serveur1"), m.instance("DCS.serveur2")
+m.instance("DCS.vide", rr=False)
+os.makedirs(os.path.join(m.saved, "Autre", "Config"))                       # un sous-dossier sans Logs\ReadyRoom : ignoré
+ecrit(os.path.join(m.saved, "notes.txt"), b"leurre\n", age_s=3 * H)
+a1, a2, a3 = "rr_20261110-200001_A1.rrlog", "rr_20261110-200002_A2.rrlog", "rr_20261110-200003_A3.rrlog"
+c1 = ecrit(os.path.join(d1, a1), contenu_rrlog(graine=110), age_s=5 * H)
+c2 = ecrit(os.path.join(d2, a2), contenu_rrlog(graine=111), age_s=4 * H)
+c3 = ecrit(os.path.join(d1, a3), contenu_rrlog(graine=112), age_s=3 * H)
+ecrit(os.path.join(d2, "rr_20261110-200004_A4.rrlog"), contenu_rrlog(joueur=False, graine=113), age_s=2 * H)
+m.ecrire_config(dossier=d1)                                                  # 1.0.0 : seulement « dossier »
+cfg_avant = open(m.config_json, "rb").read()
+r = m.lancer()
+jl = m.lignes_journal()
+fins = [x for x in jl if x[2] != "-"]
+fin_passe = [x for x in jl if x[3].startswith("passe : fin")]
+etiq = {x[2]: x[3] for x in fins}
+ok = (r.rc == 0 and noms_recus(s) == [a1, a2, a3] and all(x["code"] == 201 for x in s.recus)
+      and m.marqueur_dans(d1, a1, "envoye") and m.marqueur_dans(d2, a2, "envoye") and m.marqueur_dans(d1, a3, "envoye")
+      and m.marqueur_dans(d2, "rr_20261110-200004_A4.rrlog", "sansjoueur")
+      and etiq.get("DCS.serveur1\\" + a1) == "envoye 201" and etiq.get("DCS.serveur2\\" + a2) == "envoye 201"
+      and len(fin_passe) == 1 and "envoyes 3, sans joueur 1, refuses 0, echecs 0, en cours 0" in fin_passe[0][3]
+      and not os.path.exists(os.path.join(m.saved, "DCS.vide", "Logs", "ReadyRoom")) and not os.path.exists(os.path.join(m.saved, "Autre", "Logs"))
+      and not m.marqueurs())
+ajoute("instances : racine à trois instances (configuration 1.0.0)", "configuration 1.0.0 (seulement « dossier » = DCS.serveur1) : les fichiers finis de DCS.serveur1 et de DCS.serveur2 partent, du plus ancien au plus récent ; un fichier sans joueur y reçoit .sansjoueur ; chaque marqueur est à côté de son fichier ; DCS.vide (sans ReadyRoom) et Autre ne sont pas touchés ; chaque ligne du journal qui nomme un fichier dit son instance (DCS.serveur1\\rr_….rrlog) ; la fin de passe a la même forme, totaux de tous les dossiers",
+       f"rc {r.rc} ; envoyés {noms_recus(s)} ; lignes du journal {[(x[2], x[3]) for x in fins][:5]} ; fin de passe {fin_passe[0][3] if fin_passe else None}", ok)
+s.arreter()
+
+# configuration avec saved_games : « dossier » est hors de la forme <instance>\Logs\ReadyRoom
+s = serveur()
+m = Monde(s)
+d1 = m.instance("DCS.serveur1")
+d2 = m.instance("DCS.serveur2")
+b1, b2, b3 = "rr_20261110-210001_B1.rrlog", "rr_20261110-210002_B2.rrlog", "rr_20261110-210003_B3.rrlog"
+ecrit(os.path.join(d1, b1), contenu_rrlog(graine=120), age_s=4 * H)
+ecrit(os.path.join(d2, b2), contenu_rrlog(graine=121), age_s=3 * H)
+ecrit(os.path.join(m.rr, b3), contenu_rrlog(graine=122), age_s=2 * H)
+m.ecrire_config(saved_games=m.saved)
+r = m.lancer()
+etiq = [x[2] for x in m.lignes_journal() if x[2] != "-" and x[3].startswith("envoye")]
+ok = (r.rc == 0 and noms_recus(s) == [b1, b2, b3] and m.marqueur_dans(m.rr, b3, "envoye") and m.marqueur_dans(d1, b1, "envoye") and m.marqueur_dans(d2, b2, "envoye"))
+ajoute("instances : saved_games", "« dossier » hors de la forme et « saved_games » = la racine : le dossier de la configuration et les deux instances sont relevés (3 envois, du plus ancien au plus récent) ; chaque marqueur à côté de son fichier",
+       f"rc {r.rc} ; envoyés {noms_recus(s)} ; étiquettes {etiq}", ok)
+s.arreter()
+
+# « dossier » hors de la forme et sans saved_games : ce dossier seul, et le journal le dit
+s = serveur()
+m = Monde(s)
+d1 = m.instance("DCS.serveur1")
+ecrit(os.path.join(d1, "rr_20261110-210001_C1.rrlog"), contenu_rrlog(graine=123), age_s=4 * H)
+ecrit(os.path.join(m.rr, "rr_20261110-210002_C2.rrlog"), contenu_rrlog(graine=124), age_s=3 * H)
+r = m.lancer()
+dit = [x for x in m.lignes_journal() if "ce dossier seul est releve" in x[3]]
+ok = r.rc == 0 and noms_recus(s) == ["rr_20261110-210002_C2.rrlog"] and len(dit) == 1 and not m.marqueurs_de(d1)
+ajoute("instances : dossier hors de la forme", "« dossier » = <monde>/rrlog (pas …\\<instance>\\Logs\\ReadyRoom), sans saved_games : comme en 1.0.0, ce dossier seul est relevé (l'instance voisine n'est pas touchée) et le journal le dit",
+       f"rc {r.rc} ; envoyés {noms_recus(s)} ; ligne au journal : {len(dit)} ; marqueurs chez la voisine : {m.marqueurs_de(d1)}", ok)
+s.arreter()
+
+# saved_games refusé
+s = serveur()
+det, ok = [], True
+for libelle, kw in (("relatif", {"saved_games": "saved"}), ("absent", {"saved_games": "/chemin/qui/n/existe/pas"}), ("nombre", {"saved_games": 12}), ("vide", {"saved_games": "  "})):
+    m = Monde(s, **kw)
+    ecrit(os.path.join(m.rr, "rr_20261110-200000_Fini.rrlog"), contenu_rrlog(graine=125), age_s=2 * MIN)
+    n0 = len(s.recus)
+    r = m.lancer()
+    ok_ = r.rc == 2 and len(s.recus) == n0 and "configuration refusee" in m.journal() and not m.marqueurs()
+    ok = ok and ok_
+    det.append(f"{libelle} : rc {r.rc}{'' if ok_ else ' ECART'}")
+ajoute("instances : saved_games refusé", "saved_games relatif, inexistant, qui n'est pas un texte ou vide : configuration refusée (code 2), rien d'envoyé, aucun marqueur", " ; ".join(det), ok)
+s.arreter()
+
+# liens et jonctions : une instance qui est un lien n'est pas suivie
+s = serveur()
+m = Monde(s)
+d1 = m.instance("DCS.serveur1")
+ecrit(os.path.join(d1, "rr_20261110-210001_L1.rrlog"), contenu_rrlog(graine=126), age_s=4 * H)
+cible = os.path.join(m.autre, "DCS.cible", "Logs", "ReadyRoom")
+os.makedirs(cible)
+ecrit(os.path.join(cible, "rr_20261110-210002_L2.rrlog"), contenu_rrlog(graine=127), age_s=3 * H)
+lien_ok = True
+try:
+    os.symlink(os.path.join(m.autre, "DCS.cible"), os.path.join(m.saved, "DCS.lien"))
+    os.makedirs(os.path.join(m.saved, "DCS.reel", "Logs"))
+    os.symlink(cible, os.path.join(m.saved, "DCS.reel", "Logs", "ReadyRoom"))
+except OSError:
+    lien_ok = False
+m.ecrire_config(dossier=d1)
+r = m.lancer()
+ok = lien_ok and r.rc == 0 and noms_recus(s) == ["rr_20261110-210001_L1.rrlog"] and not os.path.exists(os.path.join(cible, "rr_20261110-210002_L2.rrlog.envoye"))
+ajoute("instances : liens et jonctions", "un sous-dossier de la racine qui est un lien, et un Logs\\ReadyRoom qui est un lien : ni l'un ni l'autre n'est suivi (le fichier de la cible n'est ni envoyé ni marqué)",
+       f"liens posés : {lien_ok} ; rc {r.rc} ; envoyés {noms_recus(s)} ; marqueur chez la cible : {os.path.exists(os.path.join(cible, 'rr_20261110-210002_L2.rrlog.envoye'))}", ok)
+s.arreter()
+
+# un dossier illisible n'arrête pas la passe (sous un compte ordinaire : root ignore les droits)
+s = serveur()
+m = Monde(s)
+dA, dB, dC = m.instance("DCS.a"), m.instance("DCS.b"), m.instance("DCS.c")
+ecrit(os.path.join(dA, "rr_20261110-210001_I1.rrlog"), contenu_rrlog(graine=128), age_s=4 * H)
+ecrit(os.path.join(dB, "rr_20261110-210002_I2.rrlog"), contenu_rrlog(graine=129), age_s=3 * H)
+ecrit(os.path.join(dC, "rr_20261110-210003_I3.rrlog"), contenu_rrlog(graine=130), age_s=2 * H)
+m.ecrire_config(dossier=dA)
+if os.geteuid() == 0:
+    ajoute("instances : dossier illisible", "un Logs\\ReadyRoom de la racine sans droit de lecture : une ligne « dossier illisible » au journal, la passe continue avec les autres instances",
+           "root : chmod sans effet, non éprouvé dans ce monde (éprouvé en intégration continue, sous un compte ordinaire)", True)
+else:
+    os.chmod(dB, 0)
+    r = m.lancer()
+    os.chmod(dB, _stat.S_IRWXU)
+    ill = [x for x in m.lignes_journal() if "dossier illisible" in x[3]]
+    ok = (r.rc == 0 and noms_recus(s) == ["rr_20261110-210001_I1.rrlog", "rr_20261110-210003_I3.rrlog"] and len(ill) == 1 and ill[0][2].startswith("DCS.b")
+          and any(x[3].startswith("passe : fin") for x in m.lignes_journal()))
+    ajoute("instances : dossier illisible", "un Logs\\ReadyRoom de la racine sans droit de lecture : une ligne « dossier illisible » au journal, la passe continue avec les autres instances",
+           f"euid {os.geteuid()} ; rc {r.rc} ; envoyés {noms_recus(s)} ; lignes « illisible » : {[(x[2], x[3]) for x in ill]}", ok)
+s.arreter()
+
+# plus de 32 instances
+s = serveur()
+m = Monde(s)
+dos35 = []
+for i in range(35):
+    d = m.instance("DCS.i%02d" % i)
+    dos35.append(d)
+    ecrit(os.path.join(d, "rr_20261110-2100%02d_P%02d.rrlog" % (i, i)), contenu_rrlog(graine=200 + i, n_p=5), age_s=(40 - i) * MIN)
+m.ecrire_config(dossier=dos35[0])
+r = m.lancer()
+recus = noms_recus(s)
+attendus = ["rr_20261110-2100%02d_P%02d.rrlog" % (i, i) for i in range(32)]
+dit = [x for x in m.lignes_journal() if x[3].startswith("plus de 32 instances")]
+ok = r.rc == 0 and sorted(recus) == sorted(attendus) and len(dit) == 1 and not any(m.marqueurs_de(dos35[i]) for i in (32, 33, 34))
+ajoute("instances : plus de 32", "35 instances, un fichier fini chacune : les 32 premières par ordre alphabétique sont relevées et envoyées, les trois dernières ne sont ni lues ni marquées ; une ligne au journal le dit",
+       f"rc {r.rc} ; {len(recus)} envoyés ; ligne « plus de 32 » : {len(dit)} ; marqueurs chez les trois dernières : {[m.marqueurs_de(dos35[i]) for i in (32, 33, 34)]}", ok)
+s.arreter()
+
+# une partie close part avant la fin de la mission
+s = serveur()
+m = Monde(s)
+d1 = m.instance("DCS.serveur1")
+p1, p2 = "rr_20261110-220000_Foothold.rrlog", "rr_20261110-221500_Foothold.rrlog"
+c_p1 = ecrit(os.path.join(d1, p1), contenu_rrlog(graine=140, partie=(1, False)), age_s=20)
+ecrit(os.path.join(d1, p2), contenu_rrlog(finir=False, graine=141, partie=(2, False)), age_s=5)
+m.ecrire_config(dossier=d1)
+r = m.lancer()
+rec = s.recus[0] if s.recus else None
+ok = (r.rc == 0 and noms_recus(s) == [p1] and rec["decompresse"] == c_p1 and m.marqueur_dans(d1, p1, "envoye") is not None
+      and not m.marqueur_dans(d1, p2, "envoye") and not m.marqueur_dans(d1, p2, "sansjoueur"))
+ajoute("instances : une partie close", "une partie close (dernière ligne F, raison partie, cause vide) part à la passe suivante, écrite il y a 20 s, sans attendre stable_min ; la partie suivante, encore ouverte (sans F, écrite à l'instant), reste pour une passe suivante",
+       f"rc {r.rc} ; envoyés {noms_recus(s)} ; la partie close reçue à l'octet : {bool(rec) and rec['decompresse'] == c_p1} ; marqueurs {m.marqueurs_de(d1)}", ok)
+s.arreter()
 
 # ================================================================== ce qu'il touche
 ajoute("ce qu'il touche", "toutes les passes du banc : aucun fichier créé ou supprimé hors du dossier du script (verrou, journal) et du dossier des .rrlog (marqueurs ; suppressions de la purge seulement), aucune requête autre que le POST de la route",

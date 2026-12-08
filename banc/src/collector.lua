@@ -1,11 +1,11 @@
--- Collecteur Ready Room v1.0.0 : environnement de script de la mission.
+-- Collecteur Ready Room v1.1.0 : environnement de script de la mission.
 -- Injecte par le hook via net.dostring_in("mission", "return (...)(a_do_script(...))").
 -- Seules des chaines (et un 0 de bourrage en fin de chunk) traversent a_do_script : jamais une table.
 -- Ce code ne doit contenir aucun crochet fermant suivi de 4 ou 5 signes egal (verifie a la construction).
 if RRAGENT then return RRAGENT.meta(), 0 end
 
 local CFG = RRAGENT_CFG
-local VERSION = "1.0.0"
+local VERSION = "1.1.0"
 local floor, ceil, sqrt, atan2, abs, max, min = math.floor, math.ceil, math.sqrt, math.atan2, math.abs, math.max, math.min
 local fmt, concat = string.format, table.concat
 local pcall, tostring, type, pairs, ipairs = pcall, tostring, type, pairs, ipairs
@@ -181,14 +181,26 @@ local function pos3(obj)
   return nil, nil, nil, p
 end
 
-local function describe(rec, t)
+local seqn = 0   -- ordre d'annonce des objets : une partie neuve les redit dans le meme ordre
+
+-- la ligne O d'un objet (annonce ; rec.announced est pose par l'appelant)
+local function push_o(rec, t)
   local o = rec.obj
   local ply = ""
   if rec.cat == "avion" or rec.cat == "helico" or rec.cat == "sol" then ply = clean(m(o, "getPlayerName")) end
   local wc, wm, wg = "", "", ""     -- armes : categorie, categorie de missile, guidage (desc.*) ; vides sinon
   if rec.wd then wc, wm, wg = rec.wd[1], rec.wd[2], rec.wd[3] end
+  if not rec.seq then
+    seqn = seqn + 1
+    rec.seq = seqn
+  end
   push(row({ "O", f3(t), rec.id, clean(m(o, "getID")), rec.cat, clean(m(o, "getTypeName")), clean(m(o, "getName")),
     clean(m(o, "getCoalition")), clean(m(o, "getCountry")), clean(rec.grp), ply, wc, wm, wg }))
+end
+
+local function describe(rec, t)
+  local o = rec.obj
+  push_o(rec, t)
   rec.announced = true
   ntracked = ntracked + 1
   if (rec.cat == "avion" or rec.cat == "helico") and not adeb[rec.id] then   -- A debut, juste apres l'O, au meme t
@@ -622,6 +634,33 @@ function RRAGENT.releve(maxn)
   warns = {}
   for i = 1, n do out[#out + 1] = body[i] end
   return concat(out, "\n")
+end
+
+-- Reprise : le hook ouvre une partie neuve ; chaque objet suivi encore en vie y est redit (O, puis un P force), au meme t,
+-- dans l'ordre ou il a ete annonce, pour que la partie se lise seule. Un objet annonce qui n'existe plus : son O puis son D.
+-- Un statique qui n'existe plus n'est pas redit. Les lignes A ne sont pas redites. Rend "#P" et le nombre d'objets.
+function RRAGENT.reprise()
+  last_poll = timer.getTime()
+  if stopped or CFG.MODE ~= "complet" then return "#P\t0" end
+  local t = timer.getTime()
+  local recs = {}
+  for _, rec in pairs(seen) do
+    if rec.announced and (not rec.dead or rec.cat == "statique") then recs[#recs + 1] = rec end
+  end
+  table.sort(recs, function(a, b) return a.seq < b.seq end)
+  local n = 0
+  for _, rec in ipairs(recs) do
+    local okx, ex = pcall(function() return rec.obj:isExist() end)
+    if not (rec.cat == "statique" and okx and ex == false) then
+      local ok, err = pcall(function()
+        push_o(rec, t)
+        rec.wt, rec.pend = nil, nil
+        visit(rec, t, true)
+      end)
+      if ok then n = n + 1 else warn("reprise" .. clean(tostring(err)):sub(1, 60), "[READYROOM] reprise en erreur : " .. tostring(err)) end
+    end
+  end
+  return "#P\t" .. n
 end
 
 -- ---------------------------------------------------------------- demarrage

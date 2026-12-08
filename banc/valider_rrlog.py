@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validateur du format .rrlog v4 (voir FORMAT_RRLOG_v4.fr.md).
+"""Validateur du format .rrlog v5 (voir FORMAT_RRLOG_v5.fr.md).
 
 Usage : python3 valider_rrlog.py fichier.rrlog [--json]
 
@@ -12,15 +12,16 @@ Compte les lignes par type et les P par categorie.
 Code de sortie : 0 si aucune erreur, 1 sinon.
 """
 import json
+import os
 import re
 import sys
 from collections import Counter, defaultdict
 
 # nombre de colonnes, type compris
-NB = {"H": 9, "C": 5, "J": 9, "O": 14, "P": 8, "E": 20, "D": 3, "S": 10, "Z": 4, "F": 5, "M": 20, "A": 6}
+NB = {"H": 11, "C": 5, "J": 9, "O": 14, "P": 8, "E": 20, "D": 3, "S": 10, "Z": 4, "F": 6, "M": 20, "A": 6}
 TYPES_F = ["H", "C", "J", "O", "P", "E", "D", "S", "Z", "M", "A"]   # ordre des totaux de F
 CATS = {"avion", "helico", "sol", "mer", "statique", "arme"}
-ACTIONS = {"connexion", "slot", "deconnexion"}
+ACTIONS = {"connexion", "slot", "deconnexion", "reprise"}
 APRES_Z_INTERDIT = {"C", "O", "P", "E", "D", "M", "A"}
 MOMENTS = {"debut", "decollage", "atterrissage", "fin"}
 EV_OBUS = {"S_EVENT_SHOOTING_START", "S_EVENT_SHOOTING_END"}
@@ -86,8 +87,14 @@ def valider(chemin):
         if ty == "H":
             if n != 1:
                 err(n, "H doit etre unique et en tete")
-            if c[1] != "rrlog" or c[2] != "4":
-                err(n, "H : les champs 2 et 3 doivent etre 'rrlog' et '4'")
+            if c[1] != "rrlog" or c[2] != "5":
+                err(n, "H : les champs 2 et 3 doivent etre 'rrlog' et '5'")
+            if not c[9]:
+                err(n, "H : identifiant d'enregistrement vide")
+            if not RE_INT.match(c[10]) or int(c[10]) < 1:
+                err(n, f"H : numero de partie invalide {c[10]!r}")
+            elif c[10] == "1" and c[9] != os.path.basename(chemin)[:-len(".rrlog")]:
+                err(n, f"H : la partie 1 doit avoir pour enregistrement le nom de son fichier ({c[9]!r})")
             if not c[3]:
                 err(n, "H : version de l'agent vide")
             if not RE_UTC.match(c[8]):
@@ -109,6 +116,13 @@ def valider(chemin):
                 err(n, "J : date reelle invalide")
             if c[3] not in ACTIONS:
                 err(n, f"J : action inconnue {c[3]!r}")
+            if c[3] == "reprise":
+                # v5 : la reprise de l'etat en tete d'une partie >= 2, avant la premiere ligne qui n'est pas de tete (H, C, M, J reprise)
+                partie = rows[0][10] if rows[0][0] == "H" and len(rows[0]) > 10 else ""
+                if partie == "1" or not partie.isdigit():
+                    err(n, "J reprise : interdite dans la partie 1")
+                elif any(x not in ("H", "C", "M", "J") for x in ordre[:-1]) or any(r[0] == "J" and r[3] != "reprise" for r in rows[:-1]):
+                    err(n, "J reprise : seulement en tete de partie, avant la premiere ligne qui n'est pas de tete")
             if not c[5]:
                 err(n, "J : nom vide")
         elif ty == "O":
@@ -230,8 +244,10 @@ def valider(chemin):
         elif ty == "F":
             if n != len(lignes):
                 err(n, "F doit etre la derniere ligne")
-            if c[3] != "fin":
-                err(n, f"F : raison inattendue {c[3]!r} (seule 'fin' existe en v4)")
+            if c[3] not in ("fin", "partie"):
+                err(n, f"F : raison inattendue {c[3]!r} ('fin' ou 'partie')")
+            if (c[3] == "fin" and c[5] != "") or (c[3] == "partie" and c[5] not in ("vide", "duree")):
+                err(n, f"F : cause {c[5]!r} inattendue pour la raison {c[3]!r} (vide pour fin ; vide ou duree pour partie)")
             if not RE_UTC.match(c[1]):
                 err(n, "F : date reelle invalide")
             # totaux : les lignes ecrites avant F
@@ -289,6 +305,33 @@ def valider(chemin):
             cle = cat
         pcat[cle] += k
     return {"erreurs": erreurs, "comptes": dict(comptes), "p_par_categorie": dict(pcat), "rows": rows}
+
+
+def valider_enregistrement(chemins):
+    """Controle les parties d'un meme enregistrement (une liste de fichiers) : meme identifiant, parties 1, 2, 3... sans trou,
+    la partie 1 porte le nom de l'identifiant, F raison 'partie' partout sauf la derniere ('fin'), chaque partie valide seule.
+    Rend (erreurs, resultats par partie tries)."""
+    erreurs, parts = [], []
+    for c in chemins:
+        r = valider(c)
+        erreurs += [f"{os.path.basename(c)} : {e}" for e in r["erreurs"]]
+        h = r["rows"][0] if r["rows"] and r["rows"][0][0] == "H" and len(r["rows"][0]) == 11 else None
+        if h is None:
+            erreurs.append(f"{os.path.basename(c)} : pas d'en-tete H lisible")
+            continue
+        parts.append((int(h[10]) if h[10].isdigit() else 0, h[9], c, r))
+    parts.sort(key=lambda x: x[0])
+    ids = {p[1] for p in parts}
+    if len(ids) > 1:
+        erreurs.append(f"identifiants d'enregistrement differents : {sorted(ids)}")
+    if [p[0] for p in parts] != list(range(1, len(parts) + 1)):
+        erreurs.append(f"numeros de partie {[p[0] for p in parts]} : 1, 2, 3... sans trou attendus")
+    for k, p in enumerate(parts):
+        der = p[3]["rows"][-1] if p[3]["rows"] else []
+        attendu = "fin" if k == len(parts) - 1 else "partie"
+        if len(der) < 4 or der[0] != "F" or der[3] != attendu:
+            erreurs.append(f"partie {p[0]} : F raison {der[3] if len(der) > 3 else None!r} au lieu de {attendu!r}")
+    return erreurs, parts
 
 
 def main():

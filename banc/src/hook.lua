@@ -1,9 +1,9 @@
 
 -- ============================================================================
--- Hook (environnement GUI du serveur) : ecrit sur disque, mesure, note les joueurs.
+-- Noyau (environnement GUI du serveur) : ecrit sur disque, mesure, note les joueurs.
 -- ============================================================================
-local RR_VERSION = "1.0.0"
-local RR_FORMAT = "4"                -- version du format .rrlog
+local RR_VERSION = "1.1.0"
+local RR_FORMAT = "5"                -- version du format .rrlog
 local RELEVE_MAX_LIGNES = 1000       -- lignes rendues par appel de relève au plus
 local RELEVE_MAX_APPELS = 4          -- appels par relève, tant que le tampon de la mission n'est pas vide
 local FIN_MAX_APPELS = 60            -- appels de la relève finale (fin de mission)
@@ -22,6 +22,8 @@ local function clean(s)
   s = s:gsub("[\t\r\n]", " ")
   return s
 end
+
+local function known(v) return v ~= nil and v ~= "" end
 
 local function lv(name) return log and log[name] end
 local function logw(msg, level)
@@ -49,7 +51,6 @@ end
 -- ---------------------------------------------------------------- configuration
 local function config_ok()
   local c = RR_CONFIG
-  if type(c) ~= "table" then return false, "RR_CONFIG absent" end
   if c.MODE ~= "complet" and c.MODE ~= "evenements" and c.MODE ~= "eteint" then
     return false, "MODE inconnu : " .. tostring(c.MODE)
   end
@@ -58,6 +59,14 @@ local function config_ok()
   end
   for _, k in ipairs({ "SEUIL_M", "SEUIL_CAP", "SEUIL_AIR_M", "SEUIL_AIR_CAP" }) do
     if type(c[k]) ~= "number" or c[k] < 0 then return false, k .. " doit etre un nombre >= 0" end
+  end
+  local d = c.DECOUPE_H
+  if type(d) ~= "number" or d ~= d or (d ~= 0 and d < 0.5) then
+    return false, "DECOUPE_H doit valoir 0 (jamais) ou un nombre >= 0.5 (heures de mission)"
+  end
+  local v = c.VIDE_MIN
+  if type(v) ~= "number" or v ~= v or (v ~= 0 and v < 1) then
+    return false, "VIDE_MIN doit valoir 0 (jamais) ou un nombre >= 1 (minutes reelles)"
   end
   return true
 end
@@ -88,13 +97,19 @@ local function out(lines)
   end
 end
 
+local function head_row()
+  local m = S.meta
+  return row({ "H", "rrlog", RR_FORMAT, RR_VERSION, m.name, m.theatre, m.date, m.start, S.start_utc, S.rec, tostring(S.part) })
+end
+
 local function write_head(meta)
   if S.head_done then return end
   S.head_done = true
   meta = meta or {}
   local name = S.name
   if name == "" then name = clean(meta.sortie) end
-  out({ row({ "H", "rrlog", RR_FORMAT, RR_VERSION, name, clean(meta.theatre), clean(meta.date), clean(meta.start), S.start_utc }) })
+  S.meta = { name = name, theatre = clean(meta.theatre), date = clean(meta.date), start = clean(meta.start) }
+  out({ head_row() })
 end
 
 local function flush_pending()
@@ -105,10 +120,10 @@ local function flush_pending()
   end
 end
 
-local function write_F(reason)
+local function write_F(reason, cause)
   local parts = {}
   for _, ty in ipairs(TYPES) do parts[#parts + 1] = ty .. "=" .. (S.count[ty] or 0) end
-  out({ row({ "F", utc(), fmt("%.3f", mission_t()), reason, concat(parts, ",") }) })
+  out({ row({ "F", utc(), fmt("%.3f", mission_t()), reason, concat(parts, ","), cause or "" }) })
 end
 
 -- ---------------------------------------------------------------- pont vers la mission
@@ -156,6 +171,10 @@ local function releve_once()
       logw(l:sub(4))
     else
       lines[#lines + 1] = l
+      if S.capture then
+        local ty = l:sub(1, 2)
+        if ty == "C\t" or ty == "M\t" then S.cm_lines[#S.cm_lines + 1] = l end
+      end
     end
   end
   out(lines)
@@ -203,7 +222,9 @@ local function inject()
   S.injected = true
   local f = split(res, "\t")
   write_head({ sortie = f[2], theatre = f[3], date = f[4], start = f[5] })
+  S.capture = true
   releve_once()       -- recupere tout de suite les lignes C, juste apres H
+  S.capture = false
   flush_pending()
   return true
 end
@@ -238,6 +259,118 @@ local function write_S(rt)
   if S.s_due <= rt then S.s_due = rt + 60 end  -- apres un long arret, on ne rattrape pas
 end
 
+local function base_name_of(path)
+  return path:match("([^/\\]+)%.rrlog$") or path
+end
+
+local function open_file(name)
+  local slug = name:gsub("[^%w%-_]", "_"):gsub("_+", "_"):sub(1, 60)
+  if slug == "" then slug = "mission" end
+  local root = lfs.writedir()
+  local dir = root .. "Logs" .. SEP .. "ReadyRoom"
+  pcall(lfs.mkdir, root .. "Logs")
+  pcall(lfs.mkdir, dir)
+  local base = dir .. SEP .. "rr_" .. os.date("!%Y%m%d-%H%M%S") .. "_" .. slug
+  local path, n = base .. ".rrlog", 1
+  while true do
+    local t = io.open(path, "rb")
+    if not t then break end
+    t:close()
+    n = n + 1
+    path = base .. "_" .. n .. ".rrlog"
+  end
+  local f, err = io.open(path, "wb")
+  if not f then error("ouverture impossible de " .. path .. " : " .. tostring(err)) end
+  return f, path
+end
+
+local function server_id()
+  local ok, v = pcall(function() return net.get_server_id() end)
+  if ok and type(v) == "number" then return v end
+  return 1
+end
+
+-- ---------------------------------------------------------------- la coupe en parties
+local REPRISE_CHUNK = "if not RRAGENT then return \"#N\", 0 end\nreturn RRAGENT.reprise(), 0"
+local CUT_RETRY_S = 300
+
+-- ce qui justifie la coupe, a l'instant reel rt (secondes) : "vide", "duree" ou nil
+local function cut_cause(rt)
+  if not S.injected or S.asleep or not S.head_done then return nil end
+  if S.cut_retry and rt < S.cut_retry then return nil end
+  local v = RR_CONFIG.VIDE_MIN
+  if v > 0 and S.had_conn and S.empty_since and rt - S.empty_since >= v * 60 then return "vide" end
+  local d = RR_CONFIG.DECOUPE_H
+  if d > 0 and mission_t() - S.part_t0 >= d * 3600 then return "duree" end
+  return nil
+end
+
+local function drain(maxcalls)
+  for _ = 1, maxcalls do
+    local n, c, reste = releve_once()
+    if not n then return false, c end
+    if c and c ~= "" then return false, "collecteur arrete : " .. tostring(c) end
+    if (reste or 0) <= 0 then break end
+  end
+  return true
+end
+
+-- Ferme la partie courante (F, raison "partie") et en ouvre une neuve, au tour de la minute reelle, jamais au milieu d'un
+-- evenement : tout le tampon est d'abord ecrit dans l'ancienne partie. Si une etape echoue avant la fermeture, rien n'a change.
+local function cut_part(cause, rt)
+  local function fail(why)
+    S.cut_retry = rt + CUT_RETRY_S
+    logw("coupe de l'enregistrement impossible, reessai dans " .. CUT_RETRY_S .. " s : " .. tostring(why))
+    return false
+  end
+  local ok, why = drain(FIN_MAX_APPELS)
+  if not ok then return fail(why) end
+  local okf, f, path = pcall(open_file, S.name)
+  if not okf then return fail(f) end
+  local res, err = bridge(REPRISE_CHUNK)
+  if not res or res:sub(1, 2) ~= "#P" then
+    pcall(function() f:close() end)
+    pcall(os.remove, path)
+    return fail(err or ("reponse inattendue : " .. clean(tostring(res):sub(1, 60))))
+  end
+  local okF, errF = pcall(write_F, "partie", cause)
+  if not okF then
+    pcall(function() f:close() end)
+    pcall(os.remove, path)
+    return fail(errF)
+  end
+  pcall(function() S.f:close() end)
+  S.f, S.path = f, path
+  S.part = S.part + 1
+  S.lines, S.bytes, S.count = 0, 0, {}
+  S.start_utc = utc()
+  S.part_t0 = mission_t()
+  S.cut_retry = nil
+  S.empty_since = nil
+  S.had_conn = next(S.conn) ~= nil
+  local L = { head_row() }
+  for _, l in ipairs(S.cm_lines) do L[#L + 1] = l end
+  -- les joueurs presents : une J "reprise" chacun (ce n'est pas une connexion : la partie complete l'enregistrement, elle ne le remplace pas ;
+  -- l'envoi compte connexion OU reprise pour dire qu'un fichier a eu des joueurs)
+  local ids = {}
+  for id in pairs(S.players) do ids[#ids + 1] = id end
+  table.sort(ids)
+  S.last_j = {}
+  for _, id in ipairs(ids) do
+    local m = S.players[id]
+    if known(m.name) and id ~= server_id() then
+      local cols = { "reprise", fmt("%.3f", mission_t()), clean(m.name), clean(m.ucid), clean(m.side), clean(m.slot) }
+      S.last_j[id] = cols
+      L[#L + 1] = row({ "J", cols[2], utc(), cols[1], tostring(id), cols[3], cols[4], cols[5], cols[6] })
+    end
+  end
+  out(L)
+  logw("partie " .. S.part .. " (" .. cause .. ") : " .. path, lv("INFO"))
+  drain(FIN_MAX_APPELS)     -- la reprise du collecteur : O et P des objets vivants
+  return true
+end
+
+
 -- Le sommeil n'arrete que la relève : la mesure de charge ne depend pas du pont, elle continue jusqu'a la fin.
 local function frame()
   local rt = DCS.getRealTime()
@@ -251,7 +384,11 @@ local function frame()
     S.last_rel = rt
     do_releve()
   end
-  if rt >= S.s_due then write_S(rt) end
+  if rt >= S.s_due then
+    write_S(rt)
+    local cause = cut_cause(rt)
+    if cause then cut_part(cause, rt) end
+  end
 end
 
 -- ---------------------------------------------------------------- cycle de la mission
@@ -281,27 +418,6 @@ local function guarded(name, fn, ...)
   return ok
 end
 
-local function open_file(name)
-  local slug = name:gsub("[^%w%-_]", "_"):gsub("_+", "_"):sub(1, 60)
-  if slug == "" then slug = "mission" end
-  local root = lfs.writedir()
-  local dir = root .. "Logs" .. SEP .. "ReadyRoom"
-  pcall(lfs.mkdir, root .. "Logs")
-  pcall(lfs.mkdir, dir)
-  local base = dir .. SEP .. "rr_" .. os.date("!%Y%m%d-%H%M%S") .. "_" .. slug
-  local path, n = base .. ".rrlog", 1
-  while true do
-    local t = io.open(path, "rb")
-    if not t then break end
-    t:close()
-    n = n + 1
-    path = base .. "_" .. n .. ".rrlog"
-  end
-  local f, err = io.open(path, "wb")
-  if not f then error("ouverture impossible de " .. path .. " : " .. tostring(err)) end
-  return f, path
-end
-
 local function start_mission()
   if S and S.f then pcall(function() S.f:close() end) end
   S = nil
@@ -322,10 +438,13 @@ local function start_mission()
     lines = 0, bytes = 0, count = {}, pend = {}, players = {}, last_j = {}, hfail = {},
     cpu = 0, longest = 0, frames = 0, maxdt = 0, tracked = 0, last_t = 0,
     cfail = 0, injected = false, head_done = false, asleep = nil, off = false,
+    rec = base_name_of(path), part = 1, part_t0 = 0, conn = {}, had_conn = false, empty_since = nil, cm_lines = {},
   }
+  S.part_t0 = mission_t()
   local rt0 = 0
   pcall(function() rt0 = DCS.getRealTime() end)
   S.s_rt0, S.last_rel, S.last_s, S.s_due, S.last_rt = rt0, rt0, rt0, rt0 + 60, rt0
+  if #RR_INCONNUS > 0 then logw("reglage(s) inconnu(s) ignore(s) : " .. concat(RR_INCONNUS, ", ")) end
   logw("enregistrement dans " .. path .. " (mode " .. RR_CONFIG.MODE .. ")", lv("INFO"))
   local okI, e = inject()
   if not okI then logw("injection du collecteur differee : " .. tostring(e)) end
@@ -351,12 +470,27 @@ local function stop_mission()
 end
 
 local PFIELDS = { "name", "ucid", "side", "slot" }
-local function known(v) return v ~= nil and v ~= "" end
 
 -- Une fiche lisible fait foi pour ses quatre champs (un slot vide s'ecrit vide : spectateur). Un changement de slot
 -- dont la fiche est vide (le joueur s'en va : DCS l'envoie juste avant la deconnexion) n'ecrit rien ; la deconnexion
 -- reprend, champ par champ, ce que le serveur rend encore, sinon ce qui est garde.
+-- le compte des joueurs connectes : le serveur lui-meme (son id reseau) n'est pas un joueur
+local function track_conn(action, id)
+  if id == server_id() then return end
+  if action == "deconnexion" then S.conn[id] = nil else S.conn[id] = true end
+  if action == "connexion" then S.had_conn = true end
+  if next(S.conn) == nil then
+    if S.had_conn and not S.empty_since then
+      local ok, rt = pcall(function() return DCS.getRealTime() end)
+      S.empty_since = (ok and rt) or S.last_rt or 0
+    end
+  else
+    S.empty_since = nil
+  end
+end
+
 local function on_player(action, id)
+  track_conn(action, id)
   local info = {}
   local ok, r = pcall(net.get_player_info, id)
   if ok and type(r) == "table" then info = r end
@@ -415,5 +549,5 @@ function agent.onPlayerDisconnect(id)
   if S and not S.off then guarded("J", on_player, "deconnexion", id) end
 end
 
-local okCb, errCb = pcall(DCS.setUserCallbacks, agent)
-if not okCb then logw("DCS.setUserCallbacks en echec : " .. tostring(errCb), lv("ERROR")) end
+-- Le noyau n'enregistre rien lui-meme : il rend sa version et sa table de rappels au chargeur.
+return { version = RR_VERSION, callbacks = agent }

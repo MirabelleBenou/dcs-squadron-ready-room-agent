@@ -1,4 +1,4 @@
-﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.0.0 -- 2 décembre 2026
+﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.1.0 -- 5 décembre 2026
 # Toute la logique de l'assistant (detection, etats, installation, desinstallation, sonde, passe, diagnostic), SANS WinForms.
 # Charge par '.' (dot-source) par assistant.ps1 (la fenetre, une couche mince) et par le banc (banc/assistant/).
 # Windows PowerShell 5.1 et PowerShell 7, sans module. Fichier en UTF-8 avec BOM (les textes accentues sont dans textes.ps1).
@@ -242,7 +242,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.0.0'
+        Version  = '1.1.0'
     }
 }
 
@@ -313,13 +313,30 @@ function Get-ConfigurationEnvoi {
             $nombres[$cle] = [double]$v
         }
     }
+    # saved_games (facultatif, version 1.1.0) : la racine Saved Games, chemin absolu d'un dossier existant
+    $sg = ''
+    $p = $c.PSObject.Properties['saved_games']
+    if ($null -ne $p) {
+        if (($p.Value -isnot [string]) -or ($p.Value.Trim().Length -eq 0)) { throw 'configuration refusee : valeur hors type ou vide : saved_games' }
+        $s = $p.Value.Trim()
+        if ([System.IO.Path]::DirectorySeparatorChar -eq '\') {
+            $absoluS = ($s -match '^[A-Za-z]:[\\/]') -or ($s -match '^\\\\[^\\/]+[\\/][^\\/]+')
+        }
+        else {
+            $absoluS = $s.StartsWith('/')
+        }
+        if (-not $absoluS) { throw 'configuration refusee : saved_games : chemin absolu exige' }
+        if (-not [System.IO.Directory]::Exists($s)) { throw 'configuration refusee : saved_games : dossier absent' }
+        $sg = $s
+    }
     return [pscustomobject]@{
-        Adresse    = $a
-        Jeton      = $res['jeton']
-        Dossier    = $d
-        PurgeJours = $nombres['purge_jours']
-        StableMin  = $nombres['stable_min']
-        BorneS     = $nombres['borne_extinction_s']
+        Adresse     = $a
+        Jeton       = $res['jeton']
+        Dossier     = $d
+        SavedGames  = $sg
+        PurgeJours  = $nombres['purge_jours']
+        StableMin   = $nombres['stable_min']
+        BorneS      = $nombres['borne_extinction_s']
     }
 }
 
@@ -522,6 +539,8 @@ function ConvertTo-MotifLisible {
     if ($m -like 'jeton : *') { return (Get-Texte $Ctx 'motif_jeton_car') }
     if ($m -eq 'dossier : chemin absolu exige') { return (Get-Texte $Ctx 'motif_dossier_rel') }
     if ($m -eq 'dossier absent') { return (Get-Texte $Ctx 'motif_dossier_absent') }
+    if ($m -eq 'saved_games : chemin absolu exige') { return (Get-Texte $Ctx 'motif_sg_rel') }
+    if ($m -eq 'saved_games : dossier absent') { return (Get-Texte $Ctx 'motif_sg_absent') }
     return $m
 }
 
@@ -597,7 +616,7 @@ function Read-ConfigurationBrute {
         $c = ConvertFrom-Json -InputObject $texte
         if (($null -eq $c) -or ($c -isnot [System.Management.Automation.PSCustomObject])) { return $null }
         $res = @{}
-        foreach ($cle in 'adresse', 'jeton', 'dossier', 'purge_jours', 'stable_min', 'borne_extinction_s') {
+        foreach ($cle in 'adresse', 'jeton', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s') {
             $p = $c.PSObject.Properties[$cle]
             if ($null -ne $p) { $res[$cle] = $p.Value }
         }
@@ -693,6 +712,93 @@ function Get-DossierEnregistrements {
     return [System.IO.Path]::Combine($Instance.Chemin, 'Logs', 'ReadyRoom')
 }
 
+function Get-DossiersRelevesEnvoi {
+    param($Cfg)
+    # Les dossiers que l'envoi releve (meme regle que readyroom_envoi.ps1) : "dossier", puis le Logs\ReadyRoom de chaque sous-dossier
+    # direct de la racine Saved Games (la cle saved_games, sinon le parent de <instance>\Logs\ReadyRoom), sans lien ni jonction, 32 au plus.
+    # Rend des { Nom ; Dossier }.
+    $res = New-Object System.Collections.ArrayList
+    $d = $Cfg.Dossier.TrimEnd('\', '/')
+    $nom = $d
+    $m = [regex]::Match($d, '[\\/]([^\\/]+)[\\/]Logs[\\/]ReadyRoom$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($m.Success) { $nom = $m.Groups[1].Value }
+    else {
+        $i = $d.LastIndexOfAny([char[]]@('\', '/'))
+        if ($i -ge 0) { $nom = $d.Substring($i + 1) }
+    }
+    $null = $res.Add([pscustomobject]@{ Nom = $nom; Dossier = $Cfg.Dossier })
+    $racine = ''
+    if ($Cfg.SavedGames.Length -gt 0) { $racine = $Cfg.SavedGames }
+    else {
+        $m2 = [regex]::Match($d, '^(?<racine>.+)[\\/][^\\/]+[\\/]Logs[\\/]ReadyRoom$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if ($m2.Success) { $racine = $m2.Groups['racine'].Value }
+    }
+    if ($racine.Length -eq 0) { return @($res) }
+    $noms = New-Object System.Collections.ArrayList
+    try {
+        foreach ($sd in (New-Object System.IO.DirectoryInfo($racine)).GetDirectories()) {
+            if (($sd.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            $logs = New-Object System.IO.DirectoryInfo([System.IO.Path]::Combine($sd.FullName, 'Logs'))
+            if ((-not $logs.Exists) -or (($logs.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) { continue }
+            $rr = New-Object System.IO.DirectoryInfo([System.IO.Path]::Combine($logs.FullName, 'ReadyRoom'))
+            if ((-not $rr.Exists) -or (($rr.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) { continue }
+            $null = $noms.Add($sd.Name)
+        }
+    }
+    catch { return @($res) }
+    $tries = @($noms | Sort-Object { $_.ToLowerInvariant() }, { $_ })
+    if ($tries.Count -gt 32) { $tries = @($tries[0..31]) }
+    foreach ($n in $tries) {
+        $dossier = [System.IO.Path]::Combine($racine, $n, 'Logs', 'ReadyRoom')
+        $deja = $false
+        foreach ($x in $res) { if (Test-MemeChemin $x.Dossier $dossier) { $deja = $true } }
+        if (-not $deja) { $null = $res.Add([pscustomobject]@{ Nom = $n; Dossier = $dossier }) }
+    }
+    return @($res)
+}
+
+function Get-InstancesPourAgent {
+    param($Ctx, $Instance)
+    # Les instances ou « dans toutes les instances » pose l'agent : celles de la racine qui ont un dossier Scripts\Hooks ou un
+    # dossier Config (un dossier DCS* qui n'a que des Logs n'est pas une instance configuree), l'instance choisie en tete.
+    $res = New-Object System.Collections.ArrayList
+    $null = $res.Add($Instance)
+    foreach ($i in @(Get-InstancesDcs -Ctx $Ctx)) {
+        if (Test-MemeChemin $i.Chemin $Instance.Chemin) { continue }
+        $hooks = [System.IO.Directory]::Exists([System.IO.Path]::Combine($i.Chemin, 'Scripts', 'Hooks'))
+        $cfg = [System.IO.Directory]::Exists([System.IO.Path]::Combine($i.Chemin, 'Config'))
+        if ($hooks -or $cfg) { $null = $res.Add($i) }
+    }
+    return @($res)
+}
+
+function Get-VersionEnCours {
+    param($Instance, [DateTime]$DebutDcsUtc)
+    # La version de l'agent qui tourne, si on peut la savoir : la 4e colonne de la ligne H du dernier enregistrement de l'instance,
+    # a condition qu'il ait ete ouvert apres le demarrage de DCS. Sinon $null.
+    try {
+        $dossier = Get-DossierEnregistrements -Instance $Instance
+        if (-not [System.IO.Directory]::Exists($dossier)) { return $null }
+        $dernier = $null
+        foreach ($f in (New-Object System.IO.DirectoryInfo($dossier)).GetFiles('*.rrlog')) {
+            if (($null -eq $dernier) -or ($f.CreationTimeUtc -gt $dernier.CreationTimeUtc)) { $dernier = $f }
+        }
+        if (($null -eq $dernier) -or ($dernier.CreationTimeUtc -lt $DebutDcsUtc)) { return $null }
+        $fs = New-Object System.IO.FileStream($dernier.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        try {
+            $n = [int][Math]::Min($fs.Length, 2048)
+            $tampon = New-Object byte[] $n
+            $lu = $fs.Read($tampon, 0, $n)
+            $ligne = ([System.Text.Encoding]::GetEncoding(28591).GetString($tampon, 0, $lu) -split "`n")[0].TrimEnd("`r")
+        }
+        finally { $fs.Dispose() }
+        $c = $ligne -split "`t"
+        if (($c.Count -ge 4) -and ($c[0] -eq 'H') -and ($c[1] -eq 'rrlog')) { return $c[3] }
+    }
+    catch { }
+    return $null
+}
+
 function Get-CheminHook {
     param($Instance)
     return [System.IO.Path]::Combine($Instance.Chemin, 'Scripts', 'Hooks', 'readyroom_agent.lua')
@@ -716,6 +822,107 @@ function Get-ModeHook {
     return $null
 }
 
+function Get-CheminNoyau {
+    param($Instance)
+    return [System.IO.Path]::Combine($Instance.Chemin, 'Scripts', 'ReadyRoom', 'readyroom_agent_noyau.lua')
+}
+
+function Get-CheminReglages {
+    param($Instance)
+    return [System.IO.Path]::Combine($Instance.Chemin, 'Scripts', 'ReadyRoom', 'readyroom_agent_reglages.lua')
+}
+
+function Get-VersionChargeur {
+    param([string]$Chemin)
+    $t = Read-TexteLatin1 -Chemin $Chemin
+    if ($null -eq $t) { return $null }
+    $m = [regex]::Match($t, '(?m)^local RR_CHARGEUR = "([^"]+)"')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return $null
+}
+
+function Get-AgentInstance {
+    param($Instance)
+    # L'agent d'une instance : le fichier de Scripts\Hooks (le chargeur de la 1.1.0, ou l'agent monolithique 1.0.0), le noyau et les
+    # reglages de Scripts\ReadyRoom. Version = celle du noyau (chargeur) ou celle du fichier (monolithique) ; mode = celui des reglages
+    # (chargeur ; absent = complet) ou celui du fichier (monolithique).
+    $hook = Get-CheminHook -Instance $Instance
+    $noyau = Get-CheminNoyau -Instance $Instance
+    $reglages = Get-CheminReglages -Instance $Instance
+    $existe = [System.IO.File]::Exists($hook)
+    $noyauExiste = [System.IO.File]::Exists($noyau)
+    $reglagesExiste = [System.IO.File]::Exists($reglages)
+    $chargeur = $null
+    $version = $null
+    $mode = $null
+    if ($existe) {
+        $chargeur = Get-VersionChargeur -Chemin $hook
+        if ($null -eq $chargeur) {
+            $version = Get-VersionHook -Chemin $hook
+            $mode = Get-ModeHook -Chemin $hook
+        }
+        else {
+            if ($noyauExiste) { $version = Get-VersionHook -Chemin $noyau }
+            if ($reglagesExiste) { $mode = Get-ModeHook -Chemin $reglages }
+            if ($null -eq $mode) { $mode = 'complet' }
+        }
+    }
+    return [pscustomobject]@{
+        Hook = $hook; Existe = $existe; Chargeur = $chargeur; Noyau = $noyau; NoyauExiste = $noyauExiste
+        Reglages = $reglages; ReglagesExiste = $reglagesExiste; Version = $version; Mode = $mode
+    }
+}
+
+function Write-OctetsAtomique {
+    param([string]$Chemin, [byte[]]$Octets)
+    # ecrit a cote puis remplace : un lecteur (DCS qui relit le noyau) ne voit jamais un fichier a moitie ecrit
+    $tmp = $Chemin + '.tmp'
+    try {
+        [System.IO.File]::WriteAllBytes($tmp, $Octets)
+        if ([System.IO.File]::Exists($Chemin)) { [System.IO.File]::Replace($tmp, $Chemin, [NullString]::Value) }
+        else { [System.IO.File]::Move($tmp, $Chemin) }
+    }
+    catch {
+        try { if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) } } catch { }
+        throw
+    }
+}
+
+function Get-ReglagesDepuisHook {
+    param([string]$Chemin)
+    # le bloc RR_CONFIG = { ... } d'un agent monolithique 1.0.0 : { cle = texte de la valeur }
+    $res = [ordered]@{}
+    $t = Read-TexteLatin1 -Chemin $Chemin
+    if ($null -eq $t) { return $res }
+    $i = $t.IndexOf('RR_CONFIG = {')
+    if ($i -lt 0) { return $res }
+    $j = $t.IndexOf("`n}", $i)
+    if ($j -lt 0) { return $res }
+    foreach ($m in [regex]::Matches($t.Substring($i, $j - $i), '(?m)^[ \t]*([A-Z][A-Z_]*)[ \t]*=[ \t]*("[^"]*"|-?[0-9][0-9.eE+-]*)[ \t]*,')) {
+        $res[$m.Groups[1].Value] = $m.Groups[2].Value
+    }
+    return $res
+}
+
+function New-TexteReglages {
+    param([byte[]]$Modele, $Anciens)
+    # le fichier de reglages du paquet, dont les valeurs sont remplacees par celles de l'ancien agent (cle par cle, seulement
+    # si elles different) ; rend les octets et la liste des cles reprises
+    $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+    $texte = $latin1.GetString($Modele)
+    $reprises = New-Object System.Collections.ArrayList
+    if ($null -ne $Anciens) {
+        foreach ($cle in @($Anciens.Keys)) {
+            $re = New-Object System.Text.RegularExpressions.Regex('(?m)^([ \t]*' + [regex]::Escape([string]$cle) + '[ \t]*=[ \t]*)("[^"]*"|-?[0-9][0-9.eE+-]*)([ \t]*,)')
+            $m = $re.Match($texte)
+            if ((-not $m.Success) -or ($m.Groups[2].Value -eq [string]$Anciens[$cle])) { continue }
+            $texte = $texte.Substring(0, $m.Index) + $m.Groups[1].Value + [string]$Anciens[$cle] + $m.Groups[3].Value + $texte.Substring($m.Index + $m.Length)
+            $null = $reprises.Add([string]$cle)
+        }
+    }
+    return [pscustomobject]@{ Octets = $latin1.GetBytes($texte); Reprises = @($reprises) }
+}
+
 function Compare-Versions {
     param([string]$A, [string]$B)
     $va = $null
@@ -729,19 +936,22 @@ function Compare-Versions {
 function Get-EtatAgent {
     param($Ctx, $Instance)
     if ($null -eq $Instance) { return (New-Etat 'agent' 'gris' (Get-Texte $Ctx 'ag_sans_instance') (Get-Texte $Ctx 'sans_instance') @()) }
-    $hook = Get-CheminHook -Instance $Instance
-    if (-not [System.IO.File]::Exists($hook)) {
+    $ag = Get-AgentInstance -Instance $Instance
+    $hook = $ag.Hook
+    if (-not $ag.Existe) {
         return (New-Etat 'agent' 'rouge' (Get-Texte $Ctx 'ag_absent') (Get-Texte $Ctx 'ag_absent_detail' @([System.IO.Path]::GetDirectoryName($hook))) @())
     }
-    $hookPaquet = [System.IO.Path]::Combine($Ctx.Paquet, 'readyroom_agent.lua')
-    $v = Get-VersionHook -Chemin $hook
-    $mode = Get-ModeHook -Chemin $hook
+    $noyauPaquet = [System.IO.Path]::Combine($Ctx.Paquet, 'readyroom_agent_noyau.lua')
+    $v = $ag.Version
+    $mode = $ag.Mode
     $pv = $null
-    if ([System.IO.File]::Exists($hookPaquet)) { $pv = Get-VersionHook -Chemin $hookPaquet }
+    if ([System.IO.File]::Exists($noyauPaquet)) { $pv = Get-VersionHook -Chemin $noyauPaquet }
     $pose = Get-HeurePoseFichier -Chemin $hook
     $procs = @(Get-ProcessusDcs)
     $items = @()
-    if ($null -eq $v) { $items += (New-Item2 'orange' (Get-Texte $Ctx 'ag_illisible') (Get-Texte $Ctx 'ag_illisible_detail')) }
+    $autreAncienne = $false
+    if (($null -ne $ag.Chargeur) -and (-not $ag.NoyauExiste)) { $items += (New-Item2 'orange' (Get-Texte $Ctx 'ag_noyau_absent') (Get-Texte $Ctx 'ag_noyau_absent_detail' @([System.IO.Path]::GetDirectoryName($ag.Noyau)))) }
+    elseif ($null -eq $v) { $items += (New-Item2 'orange' (Get-Texte $Ctx 'ag_illisible') (Get-Texte $Ctx 'ag_illisible_detail')) }
     elseif ($null -ne $pv) {
         $c = Compare-Versions -A $v -B $pv
         if ($null -eq $c) { if ($v -ne $pv) { $c = -1 } else { $c = 0 } }
@@ -760,6 +970,37 @@ function Get-EtatAgent {
     if ($null -eq $mTxt) { $mTxt = '?' }
     $faits = @((Get-Texte $Ctx 'fait_fichier' @($hook)), (Get-Texte $Ctx 'fait_version_mode' @($vTxt, $mTxt)))
     if ($null -ne $pv) { $faits += (Get-Texte $Ctx 'fait_version_paquet' @($pv)) }
+    if ($null -ne $ag.Chargeur) {
+        $faits += (Get-Texte $Ctx 'fait_chargeur' @($ag.Chargeur, $vTxt))
+        if ($ag.ReglagesExiste) { $faits += (Get-Texte $Ctx 'fait_reglages' @($ag.Reglages)) }
+        else { $faits += (Get-Texte $Ctx 'fait_reglages_defaut' @($ag.Reglages)) }
+    }
+    # la version qui tourne, si le dernier enregistrement (ouvert apres le demarrage de DCS) la dit et qu'elle n'est pas la version posee
+    $debuts = @($procs | Where-Object { $null -ne $_.DebutUtc } | ForEach-Object { $_.DebutUtc } | Sort-Object)
+    if (($debuts.Count -gt 0) -and ($null -ne $v)) {
+        $vc = Get-VersionEnCours -Instance $Instance -DebutDcsUtc $debuts[0]
+        if (($null -ne $vc) -and ($vc -ne $v)) { $faits += (Get-Texte $Ctx 'fait_version_en_cours' @($v, $vc)) }
+    }
+    # plusieurs instances : combien ont l'agent, en quelle version, lesquelles ne sont pas a la version du paquet
+    $toutes = @(Get-InstancesDcs -Ctx $Ctx)
+    if ($toutes.Count -gt 1) {
+        $avec = @()
+        $anciennes = @()
+        foreach ($i in $toutes) {
+            $agi = Get-AgentInstance -Instance $i
+            if (-not $agi.Existe) { continue }
+            $vi = $agi.Version
+            $vTxtI = $vi
+            if ($null -eq $vTxtI) { $vTxtI = '?' }
+            $avec += ($i.Nom + ' ' + $vTxtI)
+            if (($null -ne $pv) -and ($vi -ne $pv)) {
+                $anciennes += ($i.Nom + ' ' + $vTxtI)
+                if (-not (Test-MemeChemin $i.Chemin $Instance.Chemin)) { $autreAncienne = $true }
+            }
+        }
+        $faits += (Get-Texte $Ctx 'fait_instances_agent' @([string]$avec.Count, [string]$toutes.Count, ($avec -join ', ')))
+        if ($anciennes.Count -gt 0) { $faits += (Get-Texte $Ctx 'fait_instances_pas_a_jour' @($pv, ($anciennes -join ', '))) }
+    }
     if ($procs.Count -eq 0) { $faits += (Get-Texte $Ctx 'fait_dcs_arret') }
     foreach ($p in $procs) {
         $cpt = $p.Compte
@@ -768,6 +1009,7 @@ function Get-EtatAgent {
         if ($null -ne $p.DebutUtc) { $depuis = Format-DateLocale $p.DebutUtc }
         $faits += (Get-Texte $Ctx 'fait_dcs' @($p.Nom, $cpt, $depuis))
     }
+    if ($autreAncienne) { $items += (New-Item2 'orange' (Get-Texte $Ctx 'ag_autres_anciennes') (Get-Texte $Ctx 'ag_autres_anciennes_detail' @($pv))) }
     if ($items.Count -eq 0) { return (New-Etat 'agent' 'vert' (Get-Texte $Ctx 'ag_ok') (Get-Texte $Ctx 'fait_version_mode' @($vTxt, $mTxt)) $faits) }
     $p = Get-Pire -Items $items
     return (New-Etat 'agent' $p.Couleur $p.Titre $p.Detail $faits)
@@ -858,26 +1100,57 @@ function Get-EtatReadyRoom {
     return (New-Etat 'rr' $p.Couleur $p.Titre $p.Detail $faits)
 }
 
+function Get-StatsDossier {
+    param([string]$Dossier)
+    # les marqueurs et les .rrlog d'un dossier : comptes, liste des .rrlog, ceux qui n'ont pas de marqueur
+    $fichiers = @()
+    if ([System.IO.Directory]::Exists($Dossier)) {
+        try { $fichiers = @((New-Object System.IO.DirectoryInfo($Dossier)).GetFiles()) }
+        catch { $fichiers = @() }
+    }
+    $noms = @{}
+    foreach ($f in $fichiers) { $noms[$f.Name.ToLowerInvariant()] = $true }
+    $st = @{ envoye = 0; sansjoueur = 0; refuse = 0; rrlogs = @(); attente = @() }
+    foreach ($f in $fichiers) {
+        $nm = $f.Name.ToLowerInvariant()
+        if ($nm.EndsWith('.rrlog.envoye')) { $st.envoye++ }
+        elseif ($nm.EndsWith('.rrlog.sansjoueur')) { $st.sansjoueur++ }
+        elseif ($nm.EndsWith('.rrlog.refuse')) { $st.refuse++ }
+        elseif ($nm.EndsWith('.rrlog')) {
+            $st.rrlogs += $f
+            if (-not ($noms.ContainsKey($nm + '.envoye') -or $noms.ContainsKey($nm + '.sansjoueur') -or $noms.ContainsKey($nm + '.refuse'))) { $st.attente += $f }
+        }
+    }
+    return $st
+}
+
 function Get-EtatEnvois {
     param($Ctx, $Instance, $Reperes)
     if ($null -eq $Instance) { return (New-Etat 'envois' 'gris' (Get-Texte $Ctx 'envois_sans_instance') (Get-Texte $Ctx 'sans_instance') @()) }
     $dossier = Get-DossierEnregistrements -Instance $Instance
-    $fichiers = @()
-    if ([System.IO.Directory]::Exists($dossier)) { $fichiers = @((New-Object System.IO.DirectoryInfo($dossier)).GetFiles()) }
-    $noms = @{}
-    foreach ($f in $fichiers) { $noms[$f.Name.ToLowerInvariant()] = $true }
+    # les dossiers que l'envoi releve : celui de l'instance choisie ; avec une configuration valide, ceux des autres instances aussi
+    $releves = @([pscustomobject]@{ Nom = $Instance.Nom; Dossier = $dossier })
+    try {
+        $cfgE = Get-ConfigurationEnvoi -Chemin $Reperes.Config
+        foreach ($x in @(Get-DossiersRelevesEnvoi -Cfg $cfgE)) {
+            $deja = $false
+            foreach ($y in $releves) { if (Test-MemeChemin $y.Dossier $x.Dossier) { $deja = $true } }
+            if (-not $deja) { $releves += $x }
+        }
+    }
+    catch { }
     $n = @{ envoye = 0; sansjoueur = 0; refuse = 0 }
     $rrlogs = @()
     $attente = @()
-    foreach ($f in $fichiers) {
-        $nm = $f.Name.ToLowerInvariant()
-        if ($nm.EndsWith('.rrlog.envoye')) { $n.envoye++ }
-        elseif ($nm.EndsWith('.rrlog.sansjoueur')) { $n.sansjoueur++ }
-        elseif ($nm.EndsWith('.rrlog.refuse')) { $n.refuse++ }
-        elseif ($nm.EndsWith('.rrlog')) {
-            $rrlogs += $f
-            if (-not ($noms.ContainsKey($nm + '.envoye') -or $noms.ContainsKey($nm + '.sansjoueur') -or $noms.ContainsKey($nm + '.refuse'))) { $attente += $f }
-        }
+    $parInstance = @()
+    foreach ($r in $releves) {
+        $st = Get-StatsDossier -Dossier $r.Dossier
+        $n.envoye += $st.envoye
+        $n.sansjoueur += $st.sansjoueur
+        $n.refuse += $st.refuse
+        $rrlogs += $st.rrlogs
+        $attente += $st.attente
+        $parInstance += (Get-Texte $Ctx 'fait_comptes_instance' @($r.Nom, [string]$st.envoye, [string]$st.sansjoueur, [string]$st.refuse, [string]@($st.attente).Count))
     }
     $maintenant = [DateTime]::UtcNow
     $vieux = @($attente | Where-Object { ($maintenant - $_.LastWriteTimeUtc).TotalHours -gt 1 } | Sort-Object -Property LastWriteTimeUtc)
@@ -913,6 +1186,7 @@ function Get-EtatEnvois {
         $faits += (Get-Texte $Ctx 'fait_dernier_rrlog' @($dernier.Name, (Format-Age $Ctx ($maintenant - $dernier.LastWriteTimeUtc))))
     }
     $faits += (Get-Texte $Ctx 'fait_comptes' @([string]$n.envoye, [string]$n.sansjoueur, [string]$n.refuse, [string]$attente.Count))
+    if ($releves.Count -gt 1) { foreach ($l in $parInstance) { $faits += $l } }
     if ($null -ne $ligneDcs) { $faits += (Get-Texte $Ctx 'fait_ligne_dcs' @($ligneDcs)) } else { $faits += (Get-Texte $Ctx 'fait_ligne_dcs_aucune') }
     if ($null -ne $derniereLigne) { $faits += (Get-Texte $Ctx 'fait_journal' @($derniereLigne)) } else { $faits += (Get-Texte $Ctx 'fait_journal_aucun') }
 
@@ -1274,7 +1548,7 @@ function Set-Refus {
 }
 
 function Invoke-Installation {
-    param($Ctx, $Instance, [string]$Adresse, [string]$Jeton, [bool]$AvecAgent, [bool]$AvecEnvoi)
+    param($Ctx, $Instance, [string]$Adresse, [string]$Jeton, [bool]$AvecAgent, [bool]$AvecEnvoi, [bool]$ToutesInstances = $false)
     $res = New-Resultat
     $L = $res.Lignes
     $rien = Get-Texte $Ctx 'refus_rien_ecrit'
@@ -1285,10 +1559,14 @@ function Invoke-Installation {
     if (-not ($AvecAgent -or $AvecEnvoi)) { return (Set-Refus $res ((Get-Texte $Ctx 'refus_rien_coche') + ' ' + $rien)) }
     if ($null -eq $Instance) { return (Set-Refus $res ((Get-Texte $Ctx 'refus_instance') + ' ' + $rien)) }
     $srcHook = [System.IO.Path]::Combine($Ctx.Paquet, 'readyroom_agent.lua')
+    $srcNoyau = [System.IO.Path]::Combine($Ctx.Paquet, 'readyroom_agent_noyau.lua')
+    $srcReglages = [System.IO.Path]::Combine($Ctx.Paquet, 'readyroom_agent_reglages.lua')
     $dirEnvoi = [System.IO.Path]::Combine($Ctx.Paquet, 'envoi')
     $installeur = [System.IO.Path]::Combine($dirEnvoi, 'installer_envoi.ps1')
     $manque = @()
     if ($AvecAgent -and (-not [System.IO.File]::Exists($srcHook))) { $manque += 'readyroom_agent.lua' }
+    if ($AvecAgent -and (-not [System.IO.File]::Exists($srcNoyau))) { $manque += 'readyroom_agent_noyau.lua' }
+    if ($AvecAgent -and (-not [System.IO.File]::Exists($srcReglages))) { $manque += 'readyroom_agent_reglages.lua' }
     if ($AvecEnvoi -and (-not [System.IO.File]::Exists($installeur))) { $manque += 'envoi\installer_envoi.ps1' }
     if ($AvecEnvoi -and (-not [System.IO.File]::Exists([System.IO.Path]::Combine($dirEnvoi, 'readyroom_envoi.ps1')))) { $manque += 'envoi\readyroom_envoi.ps1' }
     if ($manque.Count -gt 0) { return (Set-Refus $res ((Get-Texte $Ctx 'refus_paquet_incomplet' @(($manque -join ', '))) + ' ' + $rien)) }
@@ -1316,32 +1594,67 @@ function Invoke-Installation {
         if ($jetonUtile.Length -eq 0) { return (Set-Refus $res ((Get-Texte $Ctx 'refus_jeton') + ' ' + $rien)) }
     }
 
-    # ---- 2. l'agent
+    # ---- 2. l'agent : le noyau et les reglages (relus a chaque debut de mission), puis le chargeur (lu au demarrage de DCS, seulement s'il manque ou change)
     $enMarche = @(Get-ProcessusDcs).Count -gt 0
     if ($AvecAgent) {
-        try {
-            $dest = Get-CheminHook -Instance $Instance
-            $octets = [System.IO.File]::ReadAllBytes($srcHook)
-            $modeEnPlace = $null
-            if ([System.IO.File]::Exists($dest)) { $modeEnPlace = Get-ModeHook -Chemin $dest }
-            $garde = $null
-            if (($modeEnPlace -eq 'evenements') -or ($modeEnPlace -eq 'eteint')) {
-                $latin1 = [System.Text.Encoding]::GetEncoding(28591)
-                $re = New-Object System.Text.RegularExpressions.Regex('(?m)^(\s*MODE\s*=\s*)"[A-Za-z]+"')
-                $texte = $re.Replace($latin1.GetString($octets), ('${1}"' + $modeEnPlace + '"'), 1)
-                $octets = $latin1.GetBytes($texte)
-                $garde = $modeEnPlace
+        $cibles = @($Instance)
+        if ($ToutesInstances) { $cibles = @(Get-InstancesPourAgent -Ctx $Ctx -Instance $Instance) }
+        $echecAgent = $false
+        $vChargeurPaquet = Get-VersionChargeur -Chemin $srcHook
+        $vNouvelle = Get-VersionHook -Chemin $srcNoyau
+        if ($null -eq $vNouvelle) { $vNouvelle = '?' }
+        foreach ($cible in $cibles) {
+            try {
+                $ag = Get-AgentInstance -Instance $cible
+                $versionAvant = $ag.Version
+                if ($null -eq $versionAvant) { $versionAvant = '?' }
+                $dest = $ag.Hook
+                $dossierAgent = [System.IO.Path]::GetDirectoryName($ag.Noyau)
+                $null = [System.IO.Directory]::CreateDirectory($dossierAgent)
+                $null = [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($dest))
+                # 1. le noyau
+                Write-OctetsAtomique -Chemin $ag.Noyau -Octets ([System.IO.File]::ReadAllBytes($srcNoyau))
+                $null = $L.Add((Get-Texte $Ctx 'inst_noyau_ok' @($ag.Noyau)))
+                # 2. les reglages : ceux en place ne sont jamais touches ; sinon ceux du paquet, repris de l'agent 1.0.0 s'il y en avait un
+                if ($ag.ReglagesExiste) { $null = $L.Add((Get-Texte $Ctx 'inst_reglages_gardes' @($ag.Reglages))) }
+                else {
+                    $anciens = $null
+                    if (($ag.Existe) -and ($null -eq $ag.Chargeur)) { $anciens = Get-ReglagesDepuisHook -Chemin $dest }
+                    $nr = New-TexteReglages -Modele ([System.IO.File]::ReadAllBytes($srcReglages)) -Anciens $anciens
+                    Write-OctetsAtomique -Chemin $ag.Reglages -Octets ([byte[]]$nr.Octets)
+                    $null = $L.Add((Get-Texte $Ctx 'inst_reglages_ok' @($ag.Reglages)))
+                    if ($nr.Reprises.Count -gt 0) { $null = $L.Add((Get-Texte $Ctx 'inst_reglages_repris' @(($nr.Reprises -join ', ')))) }
+                }
+                $modeApres = Get-ModeHook -Chemin $ag.Reglages
+                if (($modeApres -eq 'evenements') -or ($modeApres -eq 'eteint')) { $null = $L.Add((Get-Texte $Ctx 'inst_agent_mode' @($modeApres))) }
+                # 3. le chargeur
+                $ecrire = (-not $ag.Existe) -or ($null -eq $ag.Chargeur) -or ($ag.Chargeur -ne $vChargeurPaquet)
+                $enMemoire = $false
+                if (($ag.Existe) -and ($null -ne $ag.Chargeur)) {
+                    $enMemoire = $true
+                    $pose = Get-HeurePoseFichier -Chemin $dest
+                    foreach ($p in @(Get-ProcessusDcs)) { if (($null -ne $p.DebutUtc) -and ($p.DebutUtc -lt $pose)) { $enMemoire = $false } }
+                }
+                if ($ecrire) {
+                    Write-OctetsAtomique -Chemin $dest -Octets ([System.IO.File]::ReadAllBytes($srcHook))
+                    $null = $L.Add((Get-Texte $Ctx 'inst_agent_ok' @($dest)))
+                }
+                else { $null = $L.Add((Get-Texte $Ctx 'inst_chargeur_inchange' @($ag.Chargeur))) }
+                if ($enMarche) {
+                    if ($ecrire -or (-not $enMemoire)) {
+                        if ($ag.Existe) { $null = $L.Add((Get-Texte $Ctx 'inst_agent_prochain' @($vNouvelle, $versionAvant))) }
+                        else { $null = $L.Add((Get-Texte $Ctx 'redemarrer_dcs')) }
+                        $null = $L.Add((Get-Texte $Ctx 'inst_chargeur_dernier'))
+                    }
+                    else { $null = $L.Add((Get-Texte $Ctx 'inst_noyau_prochain' @($vNouvelle, $versionAvant))) }
+                }
             }
-            $null = [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($dest))
-            [System.IO.File]::WriteAllBytes($dest, $octets)
-            $null = $L.Add((Get-Texte $Ctx 'inst_agent_ok' @($dest)))
-            if ($null -ne $garde) { $null = $L.Add((Get-Texte $Ctx 'inst_agent_mode' @($garde))) }
-            if ($enMarche) { $null = $L.Add((Get-Texte $Ctx 'redemarrer_dcs')) }
+            catch {
+                $null = $L.Add((Get-Texte $Ctx 'inst_agent_echec' @((Get-ErreurInterne -Ex $_.Exception).GetType().Name)))
+                $echecAgent = $true
+            }
         }
-        catch {
-            $null = $L.Add((Get-Texte $Ctx 'inst_agent_echec' @((Get-ErreurInterne -Ex $_.Exception).GetType().Name)))
-            return $res
-        }
+        if ($echecAgent) { return $res }
     }
 
     # ---- 3. l'envoi
@@ -1362,6 +1675,7 @@ function Invoke-Installation {
             '  "adresse": ' + (ConvertTo-ChaineJson $adr.Adresse) + ",`r`n" +
             '  "jeton": ' + (ConvertTo-ChaineJson $jetonUtile) + ",`r`n" +
             '  "dossier": ' + (ConvertTo-ChaineJson $dossierRr) + ",`r`n" +
+            '  "saved_games": ' + (ConvertTo-ChaineJson ([System.IO.Path]::GetDirectoryName($Instance.Chemin))) + ",`r`n" +
             '  "purge_jours": ' + (ConvertTo-NombreJson $nombres['purge_jours']) + ",`r`n" +
             '  "stable_min": ' + (ConvertTo-NombreJson $nombres['stable_min']) + ",`r`n" +
             '  "borne_extinction_s": ' + (ConvertTo-NombreJson $nombres['borne_extinction_s']) + "`r`n}`r`n"
@@ -1447,6 +1761,8 @@ function Invoke-Desinstallation {
     }
     if ($Agent -and ($null -ne $Instance)) {
         $hook = Get-CheminHook -Instance $Instance
+        $noyauI = Get-CheminNoyau -Instance $Instance
+        $reglagesI = Get-CheminReglages -Instance $Instance
         try {
             if ([System.IO.File]::Exists($hook)) {
                 [System.IO.File]::Delete($hook)
@@ -1454,6 +1770,23 @@ function Invoke-Desinstallation {
                 $null = $L.Add((Get-Texte $Ctx 'desinst_agent_ok' @($hook)))
             }
             else { $null = $L.Add((Get-Texte $Ctx 'desinst_agent_absent')) }
+            if ([System.IO.File]::Exists($noyauI)) {
+                [System.IO.File]::Delete($noyauI)
+                $null = $L.Add((Get-Texte $Ctx 'desinst_noyau_ok' @($noyauI)))
+            }
+            if ([System.IO.File]::Exists($reglagesI)) {
+                # les reglages ne sont pas perdus : ils vont dans le dossier « corbeille » du paquet
+                $corbeille = [System.IO.Path]::Combine($Ctx.Paquet, 'corbeille')
+                $null = [System.IO.Directory]::CreateDirectory($corbeille)
+                $sauve = [System.IO.Path]::Combine($corbeille, 'readyroom_agent_reglages.' + $Instance.Nom + '.lua')
+                if ([System.IO.File]::Exists($sauve)) { [System.IO.File]::Delete($sauve) }
+                [System.IO.File]::Move($reglagesI, $sauve)
+                $null = $L.Add((Get-Texte $Ctx 'desinst_reglages_ok' @($sauve)))
+            }
+            $dossierAgentI = [System.IO.Path]::GetDirectoryName($noyauI)
+            if ([System.IO.Directory]::Exists($dossierAgentI)) {
+                if (@([System.IO.Directory]::GetFileSystemEntries($dossierAgentI)).Count -eq 0) { [System.IO.Directory]::Delete($dossierAgentI) }
+            }
         }
         catch { $null = $L.Add((Get-Texte $Ctx 'desinst_agent_echec' @((Get-ErreurInterne -Ex $_.Exception).GetType().Name))); $ok = $false }
     }

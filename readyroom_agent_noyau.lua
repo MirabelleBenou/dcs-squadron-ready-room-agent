@@ -1,0 +1,1304 @@
+-- ============================================================================
+-- readyroom_agent_noyau.lua  --  agent 1.1.0  --  5 decembre 2026
+-- Noyau de l'agent serveur Ready Room : enregistreur local (.rrlog v5), aucun envoi reseau.
+-- NE PAS le mettre dans Scripts\Hooks\ : il se pose dans  <Saved Games>\DCS.xxx\Scripts\ReadyRoom\
+-- et c'est le chargeur (Scripts\Hooks\readyroom_agent.lua) qui le relit au debut de chaque mission.
+-- Les reglages ne sont plus ici : ils sont dans readyroom_agent_reglages.lua, a cote ; ce qui y manque prend
+-- sa valeur par defaut, donnee ci-dessous.
+-- Sorties : <Saved Games>\DCS.xxx\Logs\ReadyRoom\rr_<date UTC>_<mission>.rrlog
+-- ============================================================================
+
+-- Le chargeur appelle ce morceau avec la table des reglages (ou rien) et en attend { version, callbacks }.
+local RR_REGLAGES = ...
+
+local RR_DEFAUTS = {
+  MODE         = "complet",  -- "complet" | "evenements" (aucune position) | "eteint"
+  CADENCE_AIR  = 2,          -- s de mission entre deux relevés d'un aéronef
+  CADENCE_ARME = 1,          -- s, missiles, roquettes et bombes en vol
+  CADENCE_SOL  = 30,         -- s, véhicules au sol
+  CADENCE_MER  = 30,         -- s, navires
+  SEUIL_M      = 50,         -- sol et mer : on n'écrit un relevé que si l'objet a bougé de plus de SEUIL_M
+  SEUIL_CAP    = 20,         --   ou tourné de plus de SEUIL_CAP degrés depuis le dernier relevé écrit
+  SEUIL_AIR_M  = 2,          -- aéronefs : pas de relevé tant que l'aéronef n'a pas bougé de plus de SEUIL_AIR_M m (horizontale et altitude)
+  SEUIL_AIR_CAP = 2,         --   ni tourné de plus de SEUIL_AIR_CAP degrés depuis le dernier relevé écrit ;
+  GARDE_AIR_S  = 60,         --   un relevé de garde s'écrit tout de même toutes les GARDE_AIR_S s de mission
+  ARMES_MAX    = 200,        -- armes suivies en même temps, au-delà on ignore les nouvelles
+  RELEVE_S     = 10,         -- s réelles entre deux relèves du tampon par le hook
+  TAMPON_MAX   = 50000,      -- lignes ; au-delà, on jette les plus vieux relevés P, jamais les E, O, D
+  VIDE_MIN     = 15,         -- minutes REELLES : l'enregistrement est coupe quand plus aucun joueur n'est connecte depuis VIDE_MIN minutes (apres au moins une connexion) ; 0 = jamais ; sinon >= 1
+  DECOUPE_H    = 4,          -- heures de mission : au-delà, l'enregistrement est coupé en parties (fichiers successifs) ; 0 = jamais ; sinon >= 0,5
+}
+
+local RR_CONFIG = {}
+local RR_INCONNUS = {}      -- reglages du fichier qui n'existent pas : ignores, signales dans dcs.log
+for k, v in pairs(RR_DEFAUTS) do RR_CONFIG[k] = v end
+if type(RR_REGLAGES) == "table" then
+  for k, v in pairs(RR_REGLAGES) do
+    if RR_DEFAUTS[k] == nil then RR_INCONNUS[#RR_INCONNUS + 1] = tostring(k) else RR_CONFIG[k] = v end
+  end
+  table.sort(RR_INCONNUS)
+end
+
+local RR_COLLECTOR = [=====[
+-- Collecteur Ready Room v1.1.0 : environnement de script de la mission.
+-- Injecte par le hook via net.dostring_in("mission", "return (...)(a_do_script(...))").
+-- Seules des chaines (et un 0 de bourrage en fin de chunk) traversent a_do_script : jamais une table.
+-- Ce code ne doit contenir aucun crochet fermant suivi de 4 ou 5 signes egal (verifie a la construction).
+if RRAGENT then return RRAGENT.meta(), 0 end
+
+local CFG = RRAGENT_CFG
+local VERSION = "1.1.0"
+local floor, ceil, sqrt, atan2, abs, max, min = math.floor, math.ceil, math.sqrt, math.atan2, math.abs, math.max, math.min
+local fmt, concat = string.format, table.concat
+local pcall, tostring, type, pairs, ipairs = pcall, tostring, type, pairs, ipairs
+
+local GROUPS_PER_TICK = 16      -- groupes developpes par tour (reconstitution des listes)
+local REFRESH_S = 30            -- s entre deux reconstitutions des listes
+local STATIC_MAX_PER_TICK = 8   -- statiques lus par tour au plus
+local GARDE_FOU_S = 600         -- s de mission sans relève : le collecteur s'arrete de lui-meme
+local SIDES = { 1, 2, 0 }       -- rouge, bleu, neutre (valeurs DCS de coalition.side)
+
+RRAGENT = { version = VERSION }
+
+-- ---------------------------------------------------------------- etat
+local buf, bh, bt = {}, 1, 0    -- tampon de lignes, tete et queue
+local limit = CFG.TAMPON_MAX
+local dropped = 0               -- relevés P jetes faute de place
+local seen = {}                 -- id_ -> enregistrement
+local ntracked = 0
+local warns, warned = {}, {}
+local asleep = nil              -- cause d'arret du collecteur (rendue dans l'en-tete de chaque relève)
+local stopped = false           -- gestionnaire d'evenements retire, minuteur arrete
+local last_poll = timer.getTime()   -- derniere fois que le hook a parle (injection ou relève)
+local fails = 0                 -- echecs consecutifs du tour de minuteur
+local wlist = {}                -- armes suivies
+local adeb, afin = {}, {}       -- id_ -> true : un aeronef dont la ligne A `debut` (resp. `fin`) est deja ecrite
+local P = {   -- acc demarre a ~1 : la premiere visite d'une liste a lieu des son premier tour
+  air = { list = {}, cur = 1, acc = 0.999999, cadence = CFG.CADENCE_AIR },
+  sol = { list = {}, cur = 1, acc = 0.999999, cadence = CFG.CADENCE_SOL },
+  mer = { list = {}, cur = 1, acc = 0.999999, cadence = CFG.CADENCE_MER },
+}
+local ST = {}                   -- lecture unique des objets statiques
+local rb = { on = false, gen = 0, next_t = 0 }
+local handler = {}              -- gestionnaire d'evenements (defini plus bas)
+
+-- ---------------------------------------------------------------- utilitaires
+local function clean(s)
+  if s == nil then return "" end
+  s = tostring(s)
+  s = s:gsub("[\t\r\n]", " ")
+  return s
+end
+
+local function f3(v) return fmt("%.3f", v) end
+local function int(v) return fmt("%d", floor(v + 0.5)) end
+local function dnum(v) if type(v) == "number" then return int(v) end return "" end
+
+local function warn(key, msg)
+  if warned[key] or #warns >= 50 then return end
+  warned[key] = true
+  warns[#warns + 1] = clean(msg)
+end
+
+-- appel de methode protege, sans argument : rend la valeur ou nil
+local function m(obj, name)
+  local ok, v = pcall(function() return obj[name](obj) end)
+  if ok then return v end
+  return nil
+end
+
+-- identifiant interne id_ ; repli getID prefixe "u" (a verifier sur le serveur)
+local function oid(obj)
+  local ok, v = pcall(function() return obj.id_ end)
+  if ok and v ~= nil then
+    if type(v) == "number" then return fmt("%.0f", v) end
+    return tostring(v)
+  end
+  local mid = m(obj, "getID")
+  if mid ~= nil then return "u" .. tostring(mid) end
+  return nil
+end
+
+local function row(t) return concat(t, "\t") end
+
+-- tampon : on jette les plus vieux P au-dela de la limite, jamais les E, O, D, M, A
+local function compact()
+  local n = bt - bh + 1
+  local drop = n - floor(CFG.TAMPON_MAX * 0.9)
+  local out, k = {}, 0
+  for i = bh, bt do
+    local l = buf[i]
+    if drop > 0 and l:byte(1) == 80 then   -- 'P'
+      drop = drop - 1
+      dropped = dropped + 1
+    else
+      k = k + 1
+      out[k] = l
+    end
+  end
+  buf, bh, bt = out, 1, k
+  -- Si seules des lignes protegees (E, O, D, M, A) restent au-dela de la cible, on releve la limite de 64 lignes
+  -- pour ne pas recompacter a chaque ligne ; sinon la limite reste TAMPON_MAX.
+  if k > floor(CFG.TAMPON_MAX * 0.9) then limit = max(CFG.TAMPON_MAX, k + 64) else limit = CFG.TAMPON_MAX end
+end
+
+local function push(l)
+  bt = bt + 1
+  buf[bt] = l
+  if bt - bh + 1 > limit then compact() end
+end
+
+-- ---------------------------------------------------------------- etat des appareils (lignes A, M, champs de degats)
+local function finite(v) return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge end
+
+-- nombre rendu par une methode sans argument, sous pcall, au format %g ; vide si l'appel echoue ou ne rend pas un nombre
+local function gnum(obj, name)
+  local v = m(obj, name)
+  if finite(v) then return fmt("%g", v) end
+  return ""
+end
+
+-- emport : les entrees de getAmmo() dans leur ordre, "<desc.typeName>=<count>" separees par ";" ;
+-- vide si getAmmo ne rend pas une table ; une entree sans nom ou sans nombre entier est sautee
+local function emport(u)
+  local ok, ammo = pcall(function() return u:getAmmo() end)
+  if not ok or type(ammo) ~= "table" then return "" end
+  local out, n = {}, 0
+  for _, a in ipairs(ammo) do
+    local d = type(a) == "table" and a.desc or nil
+    local name = type(d) == "table" and d.typeName or nil
+    local cnt = type(a) == "table" and a.count or nil
+    if type(name) == "string" and name ~= "" and finite(cnt) and cnt == floor(cnt) then
+      n = n + 1
+      out[n] = name:gsub("[;=\t\r\n]", "_") .. "=" .. fmt("%d", cnt)
+    end
+  end
+  return concat(out, ";")
+end
+
+-- "avion", "helico" ou nil. Categorie d'unite desc.category (0, 1) ; a defaut (objet qui ne repond plus), un objet deja
+-- annonce comme avion ou helico.
+local function aircraft_of(u, id)
+  local d = m(u, "getDesc")
+  local c = type(d) == "table" and d.category or nil
+  if c == 0 then return "avion" end
+  if c == 1 then return "helico" end
+  if c == nil then
+    local rec = id and seen[id]
+    if rec and rec.announced and (rec.cat == "avion" or rec.cat == "helico") then return rec.cat end
+  end
+  return nil
+end
+
+-- ligne A : carburant (getFuel, 3 decimales) et emport. Rien si getFuel ne rend pas un nombre.
+local function write_A(id, moment, obj, t)
+  local fuel = m(obj, "getFuel")
+  if not finite(fuel) then return end
+  if fuel < 0 then fuel = 0 end
+  push(row({ "A", f3(t), id, moment, f3(fuel), emport(obj) }))
+end
+
+-- ---------------------------------------------------------------- arret
+-- Retire le gestionnaire d'evenements ; le minuteur ne se reprogramme plus (voir tick). `free` libere aussi le
+-- tampon et les listes : c'est le cas de l'ordre du hook et du garde-fou, quand plus personne ne viendra relever.
+local function shutdown(cause, free)
+  if stopped then return end
+  stopped = true
+  asleep = asleep or cause
+  pcall(world.removeEventHandler, handler)
+  if free then
+    buf, bh, bt = {}, 1, 0
+    seen, wlist, warns = {}, {}, {}
+    adeb, afin = {}, {}
+    for _, p in pairs(P) do p.list = {} end
+    rb.on, rb.fresh = false, nil
+    ST.q = nil
+  end
+end
+
+-- ---------------------------------------------------------------- lecture d'un objet
+local function pos3(obj)
+  local ok, p = pcall(function() return obj:getPoint() end)
+  if ok and type(p) == "table" and p.x and p.z then return p.x, p.z, p.y or 0 end
+  return nil, nil, nil, p
+end
+
+local seqn = 0   -- ordre d'annonce des objets : une partie neuve les redit dans le meme ordre
+
+-- la ligne O d'un objet (annonce ; rec.announced est pose par l'appelant)
+local function push_o(rec, t)
+  local o = rec.obj
+  local ply = ""
+  if rec.cat == "avion" or rec.cat == "helico" or rec.cat == "sol" then ply = clean(m(o, "getPlayerName")) end
+  local wc, wm, wg = "", "", ""     -- armes : categorie, categorie de missile, guidage (desc.*) ; vides sinon
+  if rec.wd then wc, wm, wg = rec.wd[1], rec.wd[2], rec.wd[3] end
+  if not rec.seq then
+    seqn = seqn + 1
+    rec.seq = seqn
+  end
+  push(row({ "O", f3(t), rec.id, clean(m(o, "getID")), rec.cat, clean(m(o, "getTypeName")), clean(m(o, "getName")),
+    clean(m(o, "getCoalition")), clean(m(o, "getCountry")), clean(rec.grp), ply, wc, wm, wg }))
+end
+
+local function describe(rec, t)
+  local o = rec.obj
+  push_o(rec, t)
+  rec.announced = true
+  ntracked = ntracked + 1
+  if (rec.cat == "avion" or rec.cat == "helico") and not adeb[rec.id] then   -- A debut, juste apres l'O, au meme t
+    adeb[rec.id] = true
+    local okA, errA = pcall(write_A, rec.id, "debut", o, t)
+    if not okA then warn("A" .. clean(tostring(errA)):sub(1, 60), "[READYROOM] ligne A en erreur : " .. tostring(errA)) end
+  end
+end
+
+-- rend "gone", "err", "still" ou "ok"
+local function read(rec, t, always)
+  local obj = rec.obj
+  local okx, ex = pcall(function() return obj:isExist() end)
+  if okx and ex == false then return "gone" end
+  local x, z, alt, err = pos3(obj)
+  if not x then
+    warn("u" .. rec.id, "[READYROOM] lecture en erreur, objet saute : id_=" .. rec.id .. " " .. tostring(err))
+    return "err"
+  end
+  local cap, spd = nil, ""
+  local okp, pm = pcall(function() return obj:getPosition() end)
+  if okp and type(pm) == "table" and type(pm.x) == "table" and pm.x.x and pm.x.z then
+    cap = floor(atan2(pm.x.z, pm.x.x) * 180 / math.pi + 0.5) % 360
+  end
+  local okv, v = pcall(function() return obj:getVelocity() end)
+  if okv and type(v) == "table" and v.x then
+    spd = fmt("%.1f", sqrt(v.x * v.x + (v.y or 0) ^ 2 + (v.z or 0) ^ 2))
+  end
+  local air = (rec.cat == "avion" or rec.cat == "helico")
+  local line = row({ "P", f3(t), rec.id, int(x), int(z), int(alt), cap and fmt("%d", cap) or "", spd })
+  if not always and rec.lx then
+    local dx, dz = x - rec.lx, z - rec.lz
+    local dc = 0
+    if cap and rec.lc then
+      dc = abs(cap - rec.lc)
+      if dc > 180 then dc = 360 - dc end
+    end
+    local dist = sqrt(dx * dx + dz * dz)
+    if air then
+      -- aeronef : immobile quand position, altitude et cap tiennent dans les seuils du dernier P ecrit
+      local da = rec.la and abs(alt - rec.la) or 0
+      if dist <= CFG.SEUIL_AIR_M and da <= CFG.SEUIL_AIR_M and dc <= CFG.SEUIL_AIR_CAP then
+        if rec.wt and t - rec.wt < CFG.GARDE_AIR_S then
+          rec.pend = line      -- dernier releve immobile non ecrit
+          return "still"
+        end
+        -- releve de garde : il s'ecrit et devient le dernier P ecrit
+      elseif rec.pend then
+        push(rec.pend)         -- l'aeronef repart : son dernier releve a l'arret d'abord
+      end
+    elseif dist <= CFG.SEUIL_M and dc <= CFG.SEUIL_CAP then
+      return "still"
+    end
+  end
+  rec.pend = nil
+  if not rec.announced then describe(rec, t) end
+  rec.lx, rec.lz, rec.la = x, z, alt
+  if cap then rec.lc = cap end
+  rec.wt = t
+  push(line)
+  return "ok"
+end
+
+local function visit(rec, t, always)
+  if rec.wt == t then return end   -- deja releve a cet instant (naissance, puis tour du minuteur) : pas de P double
+  local r = read(rec, t, always)
+  if r == "gone" then
+    rec.dead = true
+    if rec.announced then
+      push(row({ "D", f3(t), rec.id }))
+      ntracked = ntracked - 1
+    end
+    if rec.cat == "arme" then seen[rec.id] = nil end
+  end
+end
+
+-- ---------------------------------------------------------------- listes, par tranches
+local COMBOS = {}   -- (categorie de groupe, camp) ; l'air d'abord
+for _, spec in ipairs({ { 0, "air", "avion" }, { 1, "air", "helico" }, { 2, "sol", "sol" }, { 3, "mer", "mer" } }) do
+  for _, side in ipairs(SIDES) do
+    COMBOS[#COMBOS + 1] = { side = side, gcat = spec[1], pool = spec[2], label = spec[3] }
+  end
+end
+
+do  -- le dernier combo de chaque liste declenche l'echange de cette liste, sans attendre les autres
+  local lastof = {}
+  for i, c in ipairs(COMBOS) do lastof[c.pool] = i end
+  for _, i in pairs(lastof) do COMBOS[i].last = true end
+end
+
+local function swap_pool(name)
+  local p, l = P[name], rb.fresh[name]
+  for _, old in ipairs(p.list) do      -- objets plus listes : une derniere visite dira s'ils existent encore
+    if not old.dead and old.gen ~= rb.gen then l[#l + 1] = old end
+  end
+  p.list = l
+  if p.cur > #l then p.cur = 1 end
+end
+
+local function expand(group, c, fresh)
+  local units = group and m(group, "getUnits")
+  if type(units) ~= "table" then return end
+  local gname
+  for _, u in ipairs(units) do
+    local id = oid(u)
+    if id then
+      local rec = seen[id]
+      if not rec then
+        gname = gname or m(group, "getName")
+        rec = { obj = u, id = id, cat = c.label, grp = gname }
+        seen[id] = rec
+      end
+      if not rec.dead then
+        rec.gen = rb.gen
+        fresh[#fresh + 1] = rec
+      end
+    end
+  end
+end
+
+local function rebuild_step(t)
+  if not rb.on then
+    if t < rb.next_t then return end
+    rb.on, rb.ci, rb.groups, rb.gi = true, 1, nil, 1
+    rb.gen = rb.gen + 1
+    rb.fresh = { air = {}, sol = {}, mer = {} }
+  end
+  local budget = GROUPS_PER_TICK
+  while budget > 0 and rb.ci <= #COMBOS do
+    local c = COMBOS[rb.ci]
+    if not rb.groups then
+      local ok, gl = pcall(coalition.getGroups, c.side, c.gcat)
+      if not ok or type(gl) ~= "table" then
+        warn("gg" .. c.side .. "_" .. c.gcat, "[READYROOM] coalition.getGroups(" .. c.side .. "," .. c.gcat .. ") en erreur : " .. tostring(gl))
+        gl = {}
+      end
+      rb.groups, rb.gi = gl, 1
+      budget = budget - 1
+    elseif rb.gi > #rb.groups then
+      rb.groups = nil
+      rb.ci = rb.ci + 1
+      if c.last then swap_pool(c.pool) end
+    else
+      expand(rb.groups[rb.gi], c, rb.fresh[c.pool])
+      rb.gi = rb.gi + 1
+      budget = budget - 1
+    end
+  end
+  if rb.ci > #COMBOS then
+    rb.on, rb.next_t, rb.fresh = false, t + REFRESH_S, nil
+  end
+end
+
+-- une tranche : chaque objet est visite une fois toutes les `cadence` secondes
+local function pool_step(p, t, always)
+  local list = p.list
+  local n = #list
+  if n == 0 then return end
+  p.acc = p.acc + n / p.cadence
+  local k = floor(p.acc + 1e-9)
+  p.acc = p.acc - k
+  if k > n then k = n end
+  local guard = 0
+  while k > 0 and guard < 2 * n do
+    guard = guard + 1
+    if p.cur > #list then p.cur = 1 end
+    local rec = list[p.cur]
+    p.cur = p.cur + 1
+    if not rec.dead then
+      k = k - 1
+      visit(rec, t, always)
+    end
+  end
+end
+
+local function statics_step(t)
+  if ST.done then return end
+  if not ST.q then
+    ST.q = {}
+    for _, side in ipairs(SIDES) do
+      local ok, l = pcall(coalition.getStaticObjects, side)
+      if ok and type(l) == "table" then
+        for _, o in ipairs(l) do ST.q[#ST.q + 1] = o end
+      end
+    end
+    ST.qi = 1
+    ST.per = min(STATIC_MAX_PER_TICK, max(1, ceil(#ST.q / 30)))
+  end
+  local k = ST.per
+  while k > 0 and ST.qi <= #ST.q do
+    local o = ST.q[ST.qi]
+    ST.qi = ST.qi + 1
+    k = k - 1
+    local id = oid(o)
+    if id and not seen[id] then
+      local rec = { obj = o, id = id, cat = "statique", grp = "" }
+      seen[id] = rec
+      visit(rec, t, true)
+      rec.dead = true    -- lu une seule fois, plus suivi ensuite
+    end
+  end
+  if ST.qi > #ST.q then ST.done, ST.q = true, nil end
+end
+
+local function weapons_step(t)
+  local keep = {}
+  for _, rec in ipairs(wlist) do
+    if not rec.lt or t - rec.lt >= CFG.CADENCE_ARME - 0.001 then
+      rec.lt = t
+      visit(rec, t, true)
+    end
+    if not rec.dead then keep[#keep + 1] = rec end
+  end
+  wlist = keep
+end
+
+-- ---------------------------------------------------------------- minuteur
+local function tick_body(t)
+  rebuild_step(t)
+  pool_step(P.air, t, false)
+  pool_step(P.sol, t, false)
+  pool_step(P.mer, t, false)
+  statics_step(t)
+  weapons_step(t)
+end
+
+-- Un tour par seconde de mission, dans les deux modes : en mode `evenements` il ne fait que le garde-fou.
+-- Garde-fou : le hook peut etre en panne au point de ne plus rien envoyer, pas meme l'ordre d'arret. Sans relève ni
+-- injection depuis GARDE_FOU_S s de mission, le collecteur s'arrete de lui-meme.
+local function tick(_, time)
+  if stopped then return nil end
+  if time - last_poll >= GARDE_FOU_S then
+    shutdown("collecteur:garde-fou:aucune releve depuis " .. GARDE_FOU_S .. " s de mission", true)
+    return nil
+  end
+  if CFG.MODE == "complet" then
+    local ok, err = pcall(tick_body, time)
+    if ok then
+      fails = 0
+    else
+      fails = fails + 1
+      warn("tick" .. fails, "[READYROOM] tour du collecteur en erreur (" .. fails .. "/5) : " .. tostring(err))
+      if fails >= 5 then
+        shutdown("collecteur:tour:" .. clean(tostring(err)):sub(1, 100), false)   -- le tampon reste relevable
+        return nil
+      end
+    end
+  end
+  return time + 1
+end
+
+-- ---------------------------------------------------------------- evenements
+local names = {}
+for k, v in pairs(world.event) do names[v] = k end
+local SHOT = world.event.S_EVENT_SHOT
+local BIRTH = world.event.S_EVENT_BIRTH
+local SHOOTING_START = world.event.S_EVENT_SHOOTING_START
+local SHOOTING_END = world.event.S_EVENT_SHOOTING_END
+local HIT = world.event.S_EVENT_HIT
+local TAKEOFF = world.event.S_EVENT_TAKEOFF     -- jamais S_EVENT_RUNWAY_TAKEOFF, qui le double
+local LAND = world.event.S_EVENT_LAND
+local FIN = {}      -- evenements qui ferment la vie d'un aeronef (ligne A fin, la premiere seulement)
+for _, nm in ipairs({ "S_EVENT_PLAYER_LEAVE_UNIT", "S_EVENT_EJECTION", "S_EVENT_PILOT_DEAD", "S_EVENT_CRASH", "S_EVENT_DEAD",
+  "S_EVENT_UNIT_LOST" }) do
+  local v = world.event[nm]
+  if v ~= nil then FIN[v] = true end
+end
+
+local function track_weapon(w, t)
+  local d = m(w, "getDesc")
+  local c = type(d) == "table" and d.category or nil
+  if c ~= 1 and c ~= 2 and c ~= 3 then return end   -- missile, roquette, bombe ; jamais les obus
+  if #wlist >= CFG.ARMES_MAX then return end
+  local id = oid(w)
+  if not id or seen[id] then return end
+  local rec = { obj = w, id = id, cat = "arme", grp = "" }
+  rec.wd = { dnum(d.category), dnum(d.missileCategory), dnum(d.guidance) }
+  seen[id] = rec
+  wlist[#wlist + 1] = rec
+  rec.lt = t
+  visit(rec, t, true)
+end
+
+-- Naissance d'un avion ou d'un helicoptere : on le suit tout de suite (son O, son premier P a l'evenement meme),
+-- sans attendre la reconstitution des listes. Elle ne le doublera pas : il est deja dans `seen`.
+local function track_aircraft(u, t)
+  local d = m(u, "getDesc")
+  local c = type(d) == "table" and d.category or nil
+  local label = (c == 0 and "avion") or (c == 1 and "helico") or nil
+  if not label then return end
+  local id = oid(u)
+  if not id or seen[id] then return end
+  local g = m(u, "getGroup")
+  local rec = { obj = u, id = id, cat = label, grp = g and m(g, "getName") or "" }
+  seen[id] = rec
+  P.air.list[#P.air.list + 1] = rec
+  visit(rec, t, true)
+end
+
+-- nombre d'obus restant a l'unite : somme des count des entrees de getAmmo dont desc.category vaut 0 (obus) ;
+-- vide si l'appel echoue ou si l'unite n'a pas d'obus
+local function shells_left(u)
+  local ok, ammo = pcall(function() return u:getAmmo() end)
+  if not ok or type(ammo) ~= "table" then return "" end
+  local n, found = 0, false
+  for _, a in ipairs(ammo) do
+    local d = type(a) == "table" and a.desc or nil
+    if type(d) == "table" and d.category == 0 and type(a.count) == "number" then
+      n = n + a.count
+      found = true
+    end
+  end
+  if not found then return "" end
+  return int(n)
+end
+
+local function on_event(e)
+  -- t : temps de mission ; event.time est parfois absolu (marques de carte)
+  local now = timer.getTime()
+  local t = now
+  if type(e.time) == "number" and abs(e.time - now) <= 1 then t = e.time end
+  local ini, tgt, wpn = e.initiator, e.target, e.weapon
+  local full = CFG.MODE == "complet"
+  local pi, pt = { "", "", "" }, { "", "", "" }
+  if full and ini then
+    local x, z, y = pos3(ini)
+    if x then pi = { int(x), int(z), int(y) } end
+  end
+  if full and tgt then
+    local x, z, y = pos3(tgt)
+    if x then pt = { int(x), int(z), int(y) } end
+  end
+  local wtype = e.weapon_name
+  if wtype == nil and wpn then wtype = m(wpn, "getTypeName") end
+  local place = e.place and m(e.place, "getName") or nil
+  -- joueurs aux commandes (initiateur, cible) et obus restants : lus dans les deux modes
+  local pli = ini and clean(m(ini, "getPlayerName")) or ""
+  local plt = tgt and clean(m(tgt, "getPlayerName")) or ""
+  local ammo = ""
+  if ini and e.id ~= nil and (e.id == SHOOTING_START or e.id == SHOOTING_END) then ammo = shells_left(ini) end
+  -- degats : vie et vie initiale de la cible, sur S_EVENT_HIT seulement ; vides si la lecture echoue
+  local life, life0 = "", ""
+  if tgt and e.id ~= nil and e.id == HIT then
+    life, life0 = gnum(tgt, "getLife"), gnum(tgt, "getLife0")
+    if life0 == "" then
+      -- getLife0 ne repond pas pour les vehicules au sol ni pour le decor : a defaut, la vie du descripteur du type
+      local d = m(tgt, "getDesc")
+      if type(d) == "table" then
+        local okl, lf = pcall(function() return d.life end)
+        if okl and finite(lf) then life0 = fmt("%g", lf) end
+      end
+    end
+  end
+  local iid = ini and oid(ini) or ""
+  push(row({ "E", f3(t), tostring(e.id), clean(names[e.id] or ("EVENT_" .. tostring(e.id))),
+    iid, tgt and oid(tgt) or "", wpn and oid(wpn) or "", clean(wtype), clean(place),
+    pi[1], pi[2], pi[3], pt[1], pt[2], pt[3], pli, plt, ammo, life, life0 }))
+  -- carburant et emport de l'aeronef initiateur : la ligne A suit la ligne E, au meme t
+  if ini and iid ~= "" and e.id ~= nil then
+    local okA, errA = pcall(function()
+      local moment
+      if e.id == TAKEOFF then moment = "decollage"
+      elseif e.id == LAND then moment = "atterrissage"
+      elseif FIN[e.id] then moment = "fin"
+      elseif e.id == BIRTH and not full then moment = "debut" end   -- mode complet : le debut suit l'O (describe)
+      if not moment or not aircraft_of(ini, iid) then return end
+      if moment == "fin" then
+        if afin[iid] then return end
+        afin[iid] = true
+      elseif moment == "debut" then
+        if adeb[iid] then return end
+        adeb[iid] = true
+      end
+      write_A(iid, moment, ini, t)
+    end)
+    if not okA then warn("A" .. clean(tostring(errA)):sub(1, 60), "[READYROOM] ligne A en erreur : " .. tostring(errA)) end
+  end
+  if full then
+    if e.id == SHOT and wpn then
+      track_weapon(wpn, t)
+    elseif e.id ~= nil and e.id == BIRTH and ini then
+      track_aircraft(ini, t)
+    end
+  end
+end
+
+function handler:onEvent(e)
+  if stopped then return end
+  local ok, err = pcall(on_event, e)
+  if not ok then warn("ev" .. clean(tostring(err)):sub(1, 60), "[READYROOM] evenement en erreur : " .. tostring(err)) end
+end
+
+-- ---------------------------------------------------------------- pont vers le hook
+-- Toute reponse commence par un marqueur : "#M" (injection), "#R" (relève), "#N" (collecteur absent, rendu par le hook
+-- lui-meme). Le hook traite une reponse vide ou sans marqueur comme un echec.
+function RRAGENT.meta()
+  last_poll = timer.getTime()
+  local mm = (env and env.mission) or {}
+  local d = mm.date
+  local ds = ""
+  if type(d) == "table" then
+    ds = fmt("%04d-%02d-%02d", d.Year or 0, d.Month or 0, d.Day or 0)
+  elseif d ~= nil then
+    ds = tostring(d)
+  end
+  return concat({ "#M", clean(mm.sortie), clean(mm.theatre), ds, clean(mm.start_time) }, "\t")
+end
+
+function RRAGENT.bufsize() return bt - bh + 1 end
+
+-- ordre d'arret du hook (il se met en sommeil) : plus de gestionnaire, plus de minuteur, tampon libere
+function RRAGENT.stop(why)
+  shutdown("ordre du hook : " .. clean(why), true)
+end
+
+-- rend l'en-tete "#R" (t, objets suivis, P jetes, cause d'arret, lignes restant au tampon), les avertissements "#W",
+-- puis au plus maxn lignes du tampon
+function RRAGENT.releve(maxn)
+  last_poll = timer.getTime()
+  maxn = maxn or 1000
+  local body, n = {}, 0
+  while bh <= bt and n < maxn do
+    n = n + 1
+    body[n] = buf[bh]
+    buf[bh] = nil
+    bh = bh + 1
+  end
+  if bh > bt then bh, bt = 1, 0 end
+  local out = { concat({ "#R", f3(timer.getTime()), tostring(ntracked), tostring(dropped), asleep or "", tostring(bt - bh + 1) }, "\t") }
+  for i = 1, #warns do out[#out + 1] = "#W\t" .. warns[i] end
+  warns = {}
+  for i = 1, n do out[#out + 1] = body[i] end
+  return concat(out, "\n")
+end
+
+-- Reprise : le hook ouvre une partie neuve ; chaque objet suivi encore en vie y est redit (O, puis un P force), au meme t,
+-- dans l'ordre ou il a ete annonce, pour que la partie se lise seule. Un objet annonce qui n'existe plus : son O puis son D.
+-- Un statique qui n'existe plus n'est pas redit. Les lignes A ne sont pas redites. Rend "#P" et le nombre d'objets.
+function RRAGENT.reprise()
+  last_poll = timer.getTime()
+  if stopped or CFG.MODE ~= "complet" then return "#P\t0" end
+  local t = timer.getTime()
+  local recs = {}
+  for _, rec in pairs(seen) do
+    if rec.announced and (not rec.dead or rec.cat == "statique") then recs[#recs + 1] = rec end
+  end
+  table.sort(recs, function(a, b) return a.seq < b.seq end)
+  local n = 0
+  for _, rec in ipairs(recs) do
+    local okx, ex = pcall(function() return rec.obj:isExist() end)
+    if not (rec.cat == "statique" and okx and ex == false) then
+      local ok, err = pcall(function()
+        push_o(rec, t)
+        rec.wt, rec.pend = nil, nil
+        visit(rec, t, true)
+      end)
+      if ok then n = n + 1 else warn("reprise" .. clean(tostring(err)):sub(1, 60), "[READYROOM] reprise en erreur : " .. tostring(err)) end
+    end
+  end
+  return "#P\t" .. n
+end
+
+-- ---------------------------------------------------------------- demarrage
+do
+  for _, x in ipairs({ -100000, 0, 100000 }) do
+    for _, z in ipairs({ -100000, 0, 100000 }) do
+      local ok, lat, lon = pcall(coord.LOtoLL, { x = x, y = 0, z = z })
+      if ok and lat then
+        push(row({ "C", int(x), int(z), fmt("%.6f", lat), fmt("%.6f", lon) }))
+      else
+        warn("coord", "[READYROOM] coord.LOtoLL en erreur : " .. tostring(lat))
+      end
+    end
+  end
+  -- M : la meteo de la mission, une fois, juste apres les C ; valeurs brutes de env.mission.weather, vides si absentes
+  local function sub(t, k) local v = type(t) == "table" and t[k] or nil; return type(v) == "table" and v or nil end
+  local function wn(t, k) local v = type(t) == "table" and t[k] or nil; if finite(v) then return fmt("%g", v) end return "" end
+  local function wb(t, k)
+    if type(t) ~= "table" then return "" end
+    local v = t[k]
+    if v == true then return "1" elseif v == false then return "0" end
+    return ""
+  end
+  local function wt(t, k) local v = type(t) == "table" and t[k] or nil; if type(v) == "string" then return clean(v) end return "" end
+  local okM, lm = pcall(function()
+    local w = sub(env and env.mission, "weather")
+    local wind = sub(w, "wind")
+    local g, a2, a8 = sub(wind, "atGround"), sub(wind, "at2000"), sub(wind, "at8000")
+    local cl, fog = sub(w, "clouds"), sub(w, "fog")
+    return row({ "M", wn(g, "dir"), wn(g, "speed"), wn(a2, "dir"), wn(a2, "speed"), wn(a8, "dir"), wn(a8, "speed"),
+      wn(sub(w, "season"), "temperature"), wn(w, "qnh"), wn(cl, "base"), wn(cl, "thickness"), wn(cl, "density"), wt(cl, "preset"),
+      wn(sub(w, "visibility"), "distance"), wb(w, "enable_fog"), wn(fog, "visibility"), wn(fog, "thickness"),
+      wb(w, "enable_dust"), wn(w, "dust_density"), wn(w, "groundTurbulence") })
+  end)
+  if okM then
+    push(lm)
+  else
+    warn("meteo", "[READYROOM] meteo en erreur : " .. tostring(lm))
+    push("M" .. string.rep("\t", 19))
+  end
+  world.addEventHandler(handler)
+  timer.scheduleFunction(tick, nil, timer.getTime() + 1)
+end
+
+return RRAGENT.meta(), 0
+]=====]
+
+-- ============================================================================
+-- Noyau (environnement GUI du serveur) : ecrit sur disque, mesure, note les joueurs.
+-- ============================================================================
+local RR_VERSION = "1.1.0"
+local RR_FORMAT = "5"                -- version du format .rrlog
+local RELEVE_MAX_LIGNES = 1000       -- lignes rendues par appel de relève au plus
+local RELEVE_MAX_APPELS = 4          -- appels par relève, tant que le tampon de la mission n'est pas vide
+local FIN_MAX_APPELS = 60            -- appels de la relève finale (fin de mission)
+local SEP = (package and package.config and package.config:sub(1, 1)) or "\\"
+local TYPES = { "H", "C", "J", "O", "P", "E", "D", "S", "Z", "M", "A" }
+
+local S = nil   -- etat de la mission en cours ; nil = agent inactif
+
+local concat, fmt = table.concat, string.format
+
+local function utc() return os.date("!%Y-%m-%dT%H:%M:%SZ") end
+local function row(t) return concat(t, "\t") end
+local function clean(s)
+  if s == nil then return "" end
+  s = tostring(s)
+  s = s:gsub("[\t\r\n]", " ")
+  return s
+end
+
+local function known(v) return v ~= nil and v ~= "" end
+
+local function lv(name) return log and log[name] end
+local function logw(msg, level)
+  if msg:sub(1, 10) ~= "[READYROOM" then msg = "[READYROOM] " .. msg end
+  pcall(function() log.write("READYROOM", level or lv("WARNING"), msg) end)
+end
+
+local function split(s, sep)
+  local t, i = {}, 1
+  while true do
+    local j = s:find(sep, i, true)
+    if not j then t[#t + 1] = s:sub(i); break end
+    t[#t + 1] = s:sub(i, j - 1)
+    i = j + 1
+  end
+  return t
+end
+
+local function mission_t()
+  local ok, v = pcall(function() return DCS.getModelTime() end)
+  if ok and type(v) == "number" then return v end
+  return S and S.last_t or 0
+end
+
+-- ---------------------------------------------------------------- configuration
+local function config_ok()
+  local c = RR_CONFIG
+  if c.MODE ~= "complet" and c.MODE ~= "evenements" and c.MODE ~= "eteint" then
+    return false, "MODE inconnu : " .. tostring(c.MODE)
+  end
+  for _, k in ipairs({ "CADENCE_AIR", "CADENCE_ARME", "CADENCE_SOL", "CADENCE_MER", "RELEVE_S", "ARMES_MAX", "TAMPON_MAX", "GARDE_AIR_S" }) do
+    if type(c[k]) ~= "number" or c[k] <= 0 then return false, k .. " doit etre un nombre > 0" end
+  end
+  for _, k in ipairs({ "SEUIL_M", "SEUIL_CAP", "SEUIL_AIR_M", "SEUIL_AIR_CAP" }) do
+    if type(c[k]) ~= "number" or c[k] < 0 then return false, k .. " doit etre un nombre >= 0" end
+  end
+  local d = c.DECOUPE_H
+  if type(d) ~= "number" or d ~= d or (d ~= 0 and d < 0.5) then
+    return false, "DECOUPE_H doit valoir 0 (jamais) ou un nombre >= 0.5 (heures de mission)"
+  end
+  local v = c.VIDE_MIN
+  if type(v) ~= "number" or v ~= v or (v ~= 0 and v < 1) then
+    return false, "VIDE_MIN doit valoir 0 (jamais) ou un nombre >= 1 (minutes reelles)"
+  end
+  return true
+end
+
+local function cfg_chunk()
+  local parts = {}
+  for k, v in pairs(RR_CONFIG) do
+    if type(v) == "number" then
+      parts[#parts + 1] = k .. "=" .. fmt("%.17g", v)
+    elseif type(v) == "string" then
+      parts[#parts + 1] = k .. "=" .. fmt("%q", v)
+    end
+  end
+  return "RRAGENT_CFG={" .. concat(parts, ",") .. "}\n"
+end
+
+-- ---------------------------------------------------------------- ecriture
+local function out(lines)
+  if #lines == 0 then return end
+  local data = concat(lines, "\n") .. "\n"
+  S.f:write(data)
+  S.f:flush()
+  S.bytes = S.bytes + #data
+  S.lines = S.lines + #lines
+  for _, l in ipairs(lines) do
+    local ty = l:sub(1, 1)
+    S.count[ty] = (S.count[ty] or 0) + 1
+  end
+end
+
+local function head_row()
+  local m = S.meta
+  return row({ "H", "rrlog", RR_FORMAT, RR_VERSION, m.name, m.theatre, m.date, m.start, S.start_utc, S.rec, tostring(S.part) })
+end
+
+local function write_head(meta)
+  if S.head_done then return end
+  S.head_done = true
+  meta = meta or {}
+  local name = S.name
+  if name == "" then name = clean(meta.sortie) end
+  S.meta = { name = name, theatre = clean(meta.theatre), date = clean(meta.date), start = clean(meta.start) }
+  out({ head_row() })
+end
+
+local function flush_pending()
+  if S.pend and #S.pend > 0 then
+    local p = S.pend
+    S.pend = {}
+    out(p)
+  end
+end
+
+local function write_F(reason, cause)
+  local parts = {}
+  for _, ty in ipairs(TYPES) do parts[#parts + 1] = ty .. "=" .. (S.count[ty] or 0) end
+  out({ row({ "F", utc(), fmt("%.3f", mission_t()), reason, concat(parts, ","), cause or "" }) })
+end
+
+-- ---------------------------------------------------------------- pont vers la mission
+-- net.dostring_in("mission", ...) n'atteint pas directement l'environnement de script de la mission : il passe par
+-- a_do_script, qui execute le code dans l'autre environnement et rend ses valeurs. Selon la version de DCS, ces valeurs
+-- sont rendues telles quelles (2.9.13), ne le sont pas du tout (2.9.15), ou decalees d'un cran : nil en tete, derniere
+-- valeur perdue (2.9.18 et apres, dont 2.9.30). Tout code injecte rend donc une chaine utile PUIS un 0 de bourrage, et la
+-- passerelle ci-dessous garde la premiere chaine parmi les deux premieres valeurs rendues. Seules des chaines et ce 0
+-- traversent a_do_script, jamais une table. La passerelle est une seule expression : elle ne depend pas de la facon dont
+-- dostring_in compile son texte.
+local GW_AVANT = "return (function(a, b)\n  if type(a) == \"string\" then return a end\n  if type(b) == \"string\" then return b end\n  return \"\"\nend)(a_do_script([====["
+local GW_APRES = "]====]))"
+
+-- rend la reponse (chaine non vide) ou (nil, cause)
+local function bridge(code)
+  local ok, res, ok2 = pcall(net.dostring_in, "mission", GW_AVANT .. code .. GW_APRES)
+  if not ok then return nil, "pont:" .. clean(res) end
+  if ok2 == false then return nil, "pont:dostring_in a echoue : " .. clean(res) end
+  if type(res) ~= "string" then return nil, "pont:reponse de type " .. type(res) end
+  if res == "" then return nil, "pont muet" end
+  return res
+end
+
+local RELEVE_CHUNK = "if not RRAGENT then return \"#N\", 0 end\nreturn RRAGENT.releve(" .. RELEVE_MAX_LIGNES .. "), 0"
+
+-- une relève (un appel) : rend (nombre de lignes ecrites, cause de sommeil du collecteur, lignes restant dans son tampon)
+-- ou (nil, cause d'echec). Toute reponse se reconnait a son marqueur "#R" ; une reponse vide ou sans marqueur est un echec.
+local function releve_once()
+  local c0 = os.clock()
+  local res, err = bridge(RELEVE_CHUNK)
+  if not res then return nil, err end
+  local marque = res:sub(1, 2)
+  if marque == "#N" then return nil, "pont:collecteur absent" end
+  if marque ~= "#R" then return nil, "pont:reponse inattendue : " .. clean(res:sub(1, 60)) end
+  local lines, cause, reste = {}, nil, 0
+  for l in res:gmatch("[^\n]+") do
+    local tag = l:sub(1, 2)
+    if tag == "#R" then
+      local h = split(l, "\t")
+      S.last_t = tonumber(h[2]) or S.last_t
+      S.tracked = tonumber(h[3]) or S.tracked
+      cause = h[5]
+      reste = tonumber(h[6]) or 0
+    elseif tag == "#W" then
+      logw(l:sub(4))
+    else
+      lines[#lines + 1] = l
+      if S.capture then
+        local ty = l:sub(1, 2)
+        if ty == "C\t" or ty == "M\t" then S.cm_lines[#S.cm_lines + 1] = l end
+      end
+    end
+  end
+  out(lines)
+  local ms = (os.clock() - c0) * 1000
+  if ms > S.longest then S.longest = ms end
+  return #lines, cause, reste
+end
+
+-- une relève complete : jusqu'a RELEVE_MAX_APPELS appels, tant que le tampon de la mission n'est pas vide
+local function releve_paquets()
+  local total, cause = 0, nil
+  for _ = 1, RELEVE_MAX_APPELS do
+    local n, c, reste = releve_once()
+    if not n then return nil, c end
+    total = total + n
+    if c and c ~= "" then cause = c end
+    if (reste or 0) <= 0 then break end
+  end
+  return total, cause
+end
+
+-- ordre d'arret au collecteur : l'aller marche meme quand le retour est muet
+local function stop_collector(cause)
+  local c = tostring(cause):gsub("[^%w _:%.%-]", "_")
+  bridge("if RRAGENT then RRAGENT.stop(\"" .. c .. "\") end\nreturn \"#X\", 0")
+end
+
+local function go_sleep(cause)
+  if not S or S.asleep then return end
+  cause = clean(cause):sub(1, 120)
+  S.asleep = cause
+  pcall(function()
+    write_head(nil)
+    flush_pending()
+    out({ row({ "Z", utc(), fmt("%.3f", mission_t()), cause }) })
+  end)
+  pcall(stop_collector, cause)
+  logw("sommeil pour le reste de la mission : " .. cause .. " (la charge du serveur reste mesuree)", lv("ERROR"))
+end
+
+local function inject()
+  local res, err = bridge(cfg_chunk() .. RR_COLLECTOR)
+  if not res then return false, err end
+  if res:sub(1, 2) ~= "#M" then return false, "pont:reponse inattendue : " .. clean(res:sub(1, 60)) end
+  S.injected = true
+  local f = split(res, "\t")
+  write_head({ sortie = f[2], theatre = f[3], date = f[4], start = f[5] })
+  S.capture = true
+  releve_once()       -- recupere tout de suite les lignes C, juste apres H
+  S.capture = false
+  flush_pending()
+  return true
+end
+
+local function do_releve()
+  local n, err
+  if not S.injected then
+    local ok, e = inject()
+    n, err = ok and 0 or nil, e
+  else
+    n, err = releve_paquets()
+  end
+  if n then
+    S.cfail = 0
+    if err and err ~= "" then go_sleep(err) end
+  else
+    S.cfail = S.cfail + 1
+    logw("relève en echec (" .. S.cfail .. "/5) : " .. tostring(err))
+    if S.cfail >= 5 then go_sleep("collecteur:" .. tostring(err)) end
+  end
+end
+
+-- ---------------------------------------------------------------- mesures
+local function write_S(rt)
+  local dt = rt - S.s_rt0
+  local fps = dt > 0 and S.frames / dt or 0
+  out({ row({ "S", utc(), fmt("%.3f", mission_t()), fmt("%.1f", fps), fmt("%.0f", S.maxdt * 1000),
+    fmt("%.1f", S.cpu * 1000), fmt("%.1f", S.longest), tostring(S.tracked), tostring(S.lines), tostring(S.bytes) }) })
+  S.frames, S.maxdt, S.cpu, S.longest = 0, 0, 0, 0
+  S.s_rt0 = rt
+  S.s_due = S.s_due + 60                       -- echeance ancree sur le depart : pas de derive
+  if S.s_due <= rt then S.s_due = rt + 60 end  -- apres un long arret, on ne rattrape pas
+end
+
+local function base_name_of(path)
+  return path:match("([^/\\]+)%.rrlog$") or path
+end
+
+local function open_file(name)
+  local slug = name:gsub("[^%w%-_]", "_"):gsub("_+", "_"):sub(1, 60)
+  if slug == "" then slug = "mission" end
+  local root = lfs.writedir()
+  local dir = root .. "Logs" .. SEP .. "ReadyRoom"
+  pcall(lfs.mkdir, root .. "Logs")
+  pcall(lfs.mkdir, dir)
+  local base = dir .. SEP .. "rr_" .. os.date("!%Y%m%d-%H%M%S") .. "_" .. slug
+  local path, n = base .. ".rrlog", 1
+  while true do
+    local t = io.open(path, "rb")
+    if not t then break end
+    t:close()
+    n = n + 1
+    path = base .. "_" .. n .. ".rrlog"
+  end
+  local f, err = io.open(path, "wb")
+  if not f then error("ouverture impossible de " .. path .. " : " .. tostring(err)) end
+  return f, path
+end
+
+local function server_id()
+  local ok, v = pcall(function() return net.get_server_id() end)
+  if ok and type(v) == "number" then return v end
+  return 1
+end
+
+-- ---------------------------------------------------------------- la coupe en parties
+local REPRISE_CHUNK = "if not RRAGENT then return \"#N\", 0 end\nreturn RRAGENT.reprise(), 0"
+local CUT_RETRY_S = 300
+
+-- ce qui justifie la coupe, a l'instant reel rt (secondes) : "vide", "duree" ou nil
+local function cut_cause(rt)
+  if not S.injected or S.asleep or not S.head_done then return nil end
+  if S.cut_retry and rt < S.cut_retry then return nil end
+  local v = RR_CONFIG.VIDE_MIN
+  if v > 0 and S.had_conn and S.empty_since and rt - S.empty_since >= v * 60 then return "vide" end
+  local d = RR_CONFIG.DECOUPE_H
+  if d > 0 and mission_t() - S.part_t0 >= d * 3600 then return "duree" end
+  return nil
+end
+
+local function drain(maxcalls)
+  for _ = 1, maxcalls do
+    local n, c, reste = releve_once()
+    if not n then return false, c end
+    if c and c ~= "" then return false, "collecteur arrete : " .. tostring(c) end
+    if (reste or 0) <= 0 then break end
+  end
+  return true
+end
+
+-- Ferme la partie courante (F, raison "partie") et en ouvre une neuve, au tour de la minute reelle, jamais au milieu d'un
+-- evenement : tout le tampon est d'abord ecrit dans l'ancienne partie. Si une etape echoue avant la fermeture, rien n'a change.
+local function cut_part(cause, rt)
+  local function fail(why)
+    S.cut_retry = rt + CUT_RETRY_S
+    logw("coupe de l'enregistrement impossible, reessai dans " .. CUT_RETRY_S .. " s : " .. tostring(why))
+    return false
+  end
+  local ok, why = drain(FIN_MAX_APPELS)
+  if not ok then return fail(why) end
+  local okf, f, path = pcall(open_file, S.name)
+  if not okf then return fail(f) end
+  local res, err = bridge(REPRISE_CHUNK)
+  if not res or res:sub(1, 2) ~= "#P" then
+    pcall(function() f:close() end)
+    pcall(os.remove, path)
+    return fail(err or ("reponse inattendue : " .. clean(tostring(res):sub(1, 60))))
+  end
+  local okF, errF = pcall(write_F, "partie", cause)
+  if not okF then
+    pcall(function() f:close() end)
+    pcall(os.remove, path)
+    return fail(errF)
+  end
+  pcall(function() S.f:close() end)
+  S.f, S.path = f, path
+  S.part = S.part + 1
+  S.lines, S.bytes, S.count = 0, 0, {}
+  S.start_utc = utc()
+  S.part_t0 = mission_t()
+  S.cut_retry = nil
+  S.empty_since = nil
+  S.had_conn = next(S.conn) ~= nil
+  local L = { head_row() }
+  for _, l in ipairs(S.cm_lines) do L[#L + 1] = l end
+  -- les joueurs presents : une J "reprise" chacun (ce n'est pas une connexion : la partie complete l'enregistrement, elle ne le remplace pas ;
+  -- l'envoi compte connexion OU reprise pour dire qu'un fichier a eu des joueurs)
+  local ids = {}
+  for id in pairs(S.players) do ids[#ids + 1] = id end
+  table.sort(ids)
+  S.last_j = {}
+  for _, id in ipairs(ids) do
+    local m = S.players[id]
+    if known(m.name) and id ~= server_id() then
+      local cols = { "reprise", fmt("%.3f", mission_t()), clean(m.name), clean(m.ucid), clean(m.side), clean(m.slot) }
+      S.last_j[id] = cols
+      L[#L + 1] = row({ "J", cols[2], utc(), cols[1], tostring(id), cols[3], cols[4], cols[5], cols[6] })
+    end
+  end
+  out(L)
+  logw("partie " .. S.part .. " (" .. cause .. ") : " .. path, lv("INFO"))
+  drain(FIN_MAX_APPELS)     -- la reprise du collecteur : O et P des objets vivants
+  return true
+end
+
+
+-- Le sommeil n'arrete que la relève : la mesure de charge ne depend pas du pont, elle continue jusqu'a la fin.
+local function frame()
+  local rt = DCS.getRealTime()
+  if S.last_rt then
+    local d = rt - S.last_rt
+    S.frames = S.frames + 1
+    if d > S.maxdt then S.maxdt = d end
+  end
+  S.last_rt = rt
+  if not S.asleep and rt - S.last_rel >= RR_CONFIG.RELEVE_S then
+    S.last_rel = rt
+    do_releve()
+  end
+  if rt >= S.s_due then
+    write_S(rt)
+    local cause = cut_cause(rt)
+    if cause then cut_part(cause, rt) end
+  end
+end
+
+-- ---------------------------------------------------------------- cycle de la mission
+local function guarded(name, fn, ...)
+  local c0 = os.clock()
+  local ok, err = pcall(fn, ...)
+  if S then
+    S.cpu = S.cpu + (os.clock() - c0)
+    if ok then
+      S.hfail[name] = 0
+    else
+      S.hfail[name] = (S.hfail[name] or 0) + 1
+      logw("erreur du hook (" .. name .. ", " .. S.hfail[name] .. "/5) : " .. tostring(err))
+      if S.hfail[name] >= 5 then
+        S.hfail[name] = 0
+        if S.asleep then
+          S.off = true    -- le hook lui-meme est en panne : on ne l'appelle plus, jusqu'a la fin de la mission
+          logw("le hook ne peut plus ecrire, mesure de charge arretee jusqu'a la fin de la mission", lv("ERROR"))
+        else
+          go_sleep("hook:" .. name .. ":" .. tostring(err))
+        end
+      end
+    end
+  elseif not ok then
+    logw("erreur du hook (" .. name .. ") : " .. tostring(err))
+  end
+  return ok
+end
+
+local function start_mission()
+  if S and S.f then pcall(function() S.f:close() end) end
+  S = nil
+  if RR_CONFIG and RR_CONFIG.MODE == "eteint" then
+    logw("mode eteint : rien n'est enregistre", lv("INFO"))
+    return
+  end
+  local ok, why = config_ok()
+  if not ok then
+    logw("configuration invalide (" .. why .. ") : agent inactif", lv("ERROR"))
+    return
+  end
+  local name = ""
+  pcall(function() name = clean(DCS.getMissionName()) end)
+  local f, path = open_file(name)
+  S = {
+    f = f, path = path, name = name, start_utc = utc(),
+    lines = 0, bytes = 0, count = {}, pend = {}, players = {}, last_j = {}, hfail = {},
+    cpu = 0, longest = 0, frames = 0, maxdt = 0, tracked = 0, last_t = 0,
+    cfail = 0, injected = false, head_done = false, asleep = nil, off = false,
+    rec = base_name_of(path), part = 1, part_t0 = 0, conn = {}, had_conn = false, empty_since = nil, cm_lines = {},
+  }
+  S.part_t0 = mission_t()
+  local rt0 = 0
+  pcall(function() rt0 = DCS.getRealTime() end)
+  S.s_rt0, S.last_rel, S.last_s, S.s_due, S.last_rt = rt0, rt0, rt0, rt0 + 60, rt0
+  if #RR_INCONNUS > 0 then logw("reglage(s) inconnu(s) ignore(s) : " .. concat(RR_INCONNUS, ", ")) end
+  logw("enregistrement dans " .. path .. " (mode " .. RR_CONFIG.MODE .. ")", lv("INFO"))
+  local okI, e = inject()
+  if not okI then logw("injection du collecteur differee : " .. tostring(e)) end
+end
+
+-- La ligne F n'est ecrite qu'ici, a la fin de la mission, raison "fin" : un agent en sommeil l'ecrit aussi.
+local function stop_mission()
+  if not S then return end
+  if not S.asleep and S.injected then
+    for _ = 1, FIN_MAX_APPELS do
+      local ok, n, _, reste = pcall(releve_once)
+      if not ok or not n or (reste or 0) <= 0 then break end
+    end
+  end
+  local okF, errF = pcall(function()
+    write_head(nil)
+    flush_pending()
+    write_F("fin")
+  end)
+  if not okF then logw("ligne F non ecrite : " .. tostring(errF), lv("ERROR")) end
+  pcall(function() S.f:close() end)
+  S = nil
+end
+
+local PFIELDS = { "name", "ucid", "side", "slot" }
+
+-- Une fiche lisible fait foi pour ses quatre champs (un slot vide s'ecrit vide : spectateur). Un changement de slot
+-- dont la fiche est vide (le joueur s'en va : DCS l'envoie juste avant la deconnexion) n'ecrit rien ; la deconnexion
+-- reprend, champ par champ, ce que le serveur rend encore, sinon ce qui est garde.
+-- le compte des joueurs connectes : le serveur lui-meme (son id reseau) n'est pas un joueur
+local function track_conn(action, id)
+  if id == server_id() then return end
+  if action == "deconnexion" then S.conn[id] = nil else S.conn[id] = true end
+  if action == "connexion" then S.had_conn = true end
+  if next(S.conn) == nil then
+    if S.had_conn and not S.empty_since then
+      local ok, rt = pcall(function() return DCS.getRealTime() end)
+      S.empty_since = (ok and rt) or S.last_rt or 0
+    end
+  else
+    S.empty_since = nil
+  end
+end
+
+local function on_player(action, id)
+  track_conn(action, id)
+  local info = {}
+  local ok, r = pcall(net.get_player_info, id)
+  if ok and type(r) == "table" then info = r end
+  local c = S.players[id] or {}
+  local any = false
+  for _, k in ipairs(PFIELDS) do if known(info[k]) then any = true end end
+  if action == "slot" and not any then return end
+  local m = {}
+  for _, k in ipairs(PFIELDS) do
+    if known(info[k]) or action ~= "deconnexion" then m[k] = info[k] else m[k] = c[k] end   -- fiche lisible : elle fait foi
+  end
+  if action == "deconnexion" then
+    S.players[id] = nil
+  else
+    S.players[id] = m
+  end
+  -- DCS appelle deux fois onPlayerChangeSlot pour une prise de slot dynamique : une J identique a la derniere J ecrite pour
+  -- le meme id reseau (action, t tel qu'ecrit, nom, ucid, cote, slot) n'est pas ecrite une seconde fois.
+  local cols = { action, fmt("%.3f", mission_t()), clean(m.name), clean(m.ucid), clean(m.side), clean(m.slot) }
+  local prev = S.last_j[id]
+  if prev then
+    local same = true
+    for i = 1, #cols do if prev[i] ~= cols[i] then same = false; break end end
+    if same then return end
+  end
+  S.last_j[id] = cols
+  local l = row({ "J", cols[2], utc(), action, tostring(id), cols[3], cols[4], cols[5], cols[6] })
+  if S.head_done then out({ l }) else S.pend[#S.pend + 1] = l end
+end
+
+-- ---------------------------------------------------------------- rappels DCS
+local agent = {}
+
+function agent.onSimulationStart()
+  guarded("start", start_mission)
+end
+
+function agent.onSimulationFrame()
+  if not S or S.off then return end
+  guarded("frame", frame)
+end
+
+function agent.onSimulationStop()
+  guarded("stop", stop_mission)
+end
+
+function agent.onPlayerConnect(id)
+  if S and not S.off then guarded("J", on_player, "connexion", id) end
+end
+
+function agent.onPlayerChangeSlot(id)
+  if S and not S.off then guarded("J", on_player, "slot", id) end
+end
+
+function agent.onPlayerDisconnect(id)
+  if S and not S.off then guarded("J", on_player, "deconnexion", id) end
+end
+
+-- Le noyau n'enregistre rien lui-meme : il rend sa version et sa table de rappels au chargeur.
+return { version = RR_VERSION, callbacks = agent }

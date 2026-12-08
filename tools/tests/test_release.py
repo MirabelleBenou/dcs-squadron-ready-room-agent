@@ -257,10 +257,10 @@ class ArchiveReelle(unittest.TestCase):
         noms = z.namelist()
         for interdit in ('banc/', 'outils/', 'tools/', '.github/'):
             self.assertFalse(any(n.startswith(pref + interdit) for n in noms), interdit)
-        suivis = [f for f in ('readyroom_agent.lua', 'ReadyRoom_Assistant.cmd', 'assistant/assistant.ps1', 'assistant/noyau.ps1',
+        suivis = [f for f in ('readyroom_agent.lua', 'readyroom_agent_noyau.lua', 'readyroom_agent_reglages.lua', 'ReadyRoom_Assistant.cmd', 'assistant/assistant.ps1', 'assistant/noyau.ps1',
                               'assistant/textes.ps1', 'envoi/readyroom_envoi.ps1', 'envoi/installer_envoi.ps1',
                               'envoi/readyroom_envoi.exemple.json', 'README.md', 'README.fr.md', 'LICENSE', 'CHANGELOG.md',
-                              'README_ADMIN.md', 'README_ADMIN.fr.md', 'FORMAT_RRLOG_v4.md', 'FORMAT_RRLOG_v4.fr.md')]
+                              'README_ADMIN.md', 'README_ADMIN.fr.md', 'FORMAT_RRLOG_v5.md', 'FORMAT_RRLOG_v5.fr.md')]
         for f in suivis:
             self.assertEqual(z.read(pref + f), (RACINE / f).read_bytes(), f)
         self.assertIn(b'\r\n', z.read(pref + 'ReadyRoom_Assistant.cmd'))

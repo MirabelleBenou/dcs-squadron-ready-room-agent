@@ -1,5 +1,5 @@
 ﻿<#
-assistant.ps1 -- assistant de l'agent Ready Room -- v1.0.0 -- 2 décembre 2026
+assistant.ps1 -- assistant de l'agent Ready Room -- v1.1.0 -- 5 décembre 2026
 La fenetre (WinForms de Windows PowerShell 5.1) : une COUCHE MINCE. Aucune regle de detection, d'etat, d'installation, de
 sonde, de passe, de desinstallation ni de diagnostic n'est ecrite ici : tout est dans noyau.ps1, que ce fichier charge et dont
 il affiche ce qu'il rend. Les textes sont dans textes.ps1.
@@ -758,6 +758,12 @@ function Show-Fenetre {
     $script:CaseEnvoi.Location = New-Object System.Drawing.Point(420, 534)
     $script:Form.Controls.Add($script:CaseEnvoi)
     Set-CleTexte $script:CaseEnvoi 'case_envoi'
+    $script:CaseToutes = New-Object System.Windows.Forms.CheckBox
+    $script:CaseToutes.Checked = $false
+    $script:CaseToutes.AutoSize = $true
+    $script:CaseToutes.Location = New-Object System.Drawing.Point(620, 534)
+    $script:Form.Controls.Add($script:CaseToutes)
+    Set-CleTexte $script:CaseToutes 'case_toutes'
 
     # ---- les boutons : le premier, plein bleu nuit et or ; les autres bordes de bleu nuit
     $script:BtnInstaller = New-Bouton 'installer' $true
@@ -829,7 +835,7 @@ function Show-Fenetre {
 
     $script:BtnInstaller.Add_Click({
             Invoke-Geste {
-                $r = Invoke-Installation -Ctx $script:Ctx -Instance $script:Instance -Adresse $script:ChampAdresse.Text -Jeton $script:ChampJeton.Text -AvecAgent $script:CaseAgent.Checked -AvecEnvoi $script:CaseEnvoi.Checked
+                $r = Invoke-Installation -Ctx $script:Ctx -Instance $script:Instance -Adresse $script:ChampAdresse.Text -Jeton $script:ChampJeton.Text -AvecAgent $script:CaseAgent.Checked -AvecEnvoi $script:CaseEnvoi.Checked -ToutesInstances ($script:CaseAgent.Checked -and $script:CaseToutes.Checked)
                 if ($r.Ok) { $script:ChampJeton.Text = '' }
                 [void](Update-Fenetre)
                 Show-Lignes $r.Lignes

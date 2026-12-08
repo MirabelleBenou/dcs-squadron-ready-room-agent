@@ -1,12 +1,12 @@
-# Format `.rrlog` — version 4
+# Format `.rrlog` — version 5
 
-*[English version](FORMAT_RRLOG_v4.md)*
+*[English version](FORMAT_RRLOG_v5.md)*
 
-*Livré avec l'agent `readyroom_agent.lua` 1.0.0 (la version 4 du format a été introduite par l'agent 0.1.3 et reste inchangée jusqu'à l'agent 1.0.0 : voir « Ce qui change avec l'agent 0.2.0 »). Il remplace `FORMAT_RRLOG_v3.md`. La première partie est le format ; la deuxième dit ce qui change avec l'agent 0.2.0, puis depuis la version 3, puis depuis la version 2, puis depuis la version 1 ; la troisième fixe les précisions d'implémentation de la v0.2.0 ; la dernière dit où trouver, dans un `.rrlog`, ce que le moteur du Débrief lit dans un `debrief.log`.*
+*Livré avec l'agent `readyroom_agent.lua` 1.1.0 (la version 5 du format a été introduite par l'agent 1.1.0). Il remplace `FORMAT_RRLOG_v4.fr.md`. La première partie est le format ; la deuxième dit ce qui change avec la version 5, puis avec l'agent 0.2.0, puis depuis la version 3, puis depuis la version 2, puis depuis la version 1 ; la troisième fixe les précisions d'implémentation de la v0.2.0 ; la dernière dit où trouver, dans un `.rrlog`, ce que le moteur du Débrief lit dans un `debrief.log`.*
 
-**Un lecteur reconnaît la version au 2ᵉ champ de la ligne `H`** : `1` pour un fichier de la v0.1, `2` pour un fichier de la v0.1.1, `3` pour un fichier de la v0.1.2, `4` pour un fichier de la v0.1.3 ou de la v0.2.0 (l'agent est dit au 3ᵉ champ).
+**Un lecteur reconnaît la version au 2ᵉ champ de la ligne `H`** : `1` pour un fichier de la v0.1, `2` pour un fichier de la v0.1.1, `3` pour un fichier de la v0.1.2, `4` pour un fichier de la v0.1.3, de la v0.2.0 ou de la v1.0.0, `5` pour un fichier de la v1.1.0 (l'agent est dit au 3ᵉ champ).
 
-## Le format `.rrlog`, version 4
+## Le format `.rrlog`, version 5
 
 **Texte UTF-8, une ligne par enregistrement, champs séparés par une tabulation, type en premier champ.** Dans les
 noms, toute tabulation ou fin de ligne est remplacée par une espace. `t` est le temps de mission en secondes
@@ -16,7 +16,7 @@ les lignes `O` et `E`, les champs des versions précédentes gardent leur rang.
 
 | type | champs, dans l'ordre | quand |
 |---|---|---|
-| `H` | `rrlog`, **`4`**, version de l'agent (`1.0.0`), nom de la mission, théâtre (`env.mission.theatre`), date de mission `AAAA-MM-JJ` (`env.mission.date`), heure de départ en s (`env.mission.start_time`), date réelle UTC ISO 8601 du départ | une fois, en tête |
+| `H` | `rrlog`, **`5`**, version de l'agent (`1.1.0`), nom de la mission, théâtre (`env.mission.theatre`), date de mission `AAAA-MM-JJ` (`env.mission.date`), heure de départ en s (`env.mission.start_time`), date réelle UTC ISO 8601 du départ | une fois, en tête |
 | `C` | `x`, `z`, latitude, longitude — par `coord.LOtoLL` | 9 lignes en tête : une grille 3 × 3 de pas 100 km autour de (0, 0) — **ou aucune, si l'agent s'est endormi avant d'avoir rien reçu de la mission (voir `Z`)** |
 | `J` | `t`, date réelle UTC, action (`connexion` · `slot` · `deconnexion`), id réseau, nom, ucid, côté, slot (**tel que DCS le donne : `<slot du pilote>_2` est le second siège d'un appareil multiplace**) — **le nom n'est jamais vide** | hook : `onPlayerConnect`, `onPlayerChangeSlot`, `onPlayerDisconnect` |
 | `O` | `t`, `id_`, id de mission ou vide, catégorie (`avion` · `helico` · `sol` · `mer` · `statique` · `arme`), type (`getTypeName`), nom, coalition, pays, groupe, joueur ou vide, **catégorie de l'arme (`desc.category`), catégorie de missile (`desc.missileCategory`), guidage (`desc.guidance`)** | à la première rencontre de l'objet, avant son premier `P` ; **ou, pour un avion ou un hélicoptère qui naît, à l'évènement de naissance** |
@@ -27,13 +27,38 @@ les lignes `O` et `E`, les champs des versions précédentes gardent leur rang.
 | **`A`** | `t`, `id_`, moment (`debut` · `decollage` · `atterrissage` · `fin`), carburant (`getFuel`, trois décimales), emport (`getAmmo` : `type=nombre` séparés par `;`, ou vide) | **avions et hélicoptères seulement** : à leur annonce, à chaque décollage, à chaque atterrissage, et à leur fin (une fois) ; les deux modes |
 | `S` | date réelle UTC, `t`, images/s moyennes, plus long intervalle entre deux images en ms, ms passées dans l'agent côté hook sur la minute, plus longue relève en ms, objets suivis, lignes écrites, octets écrits | chaque minute réelle, **jusqu'à la fin de la mission, y compris après `Z`** |
 | **`Z`** | date réelle UTC, `t`, cause | **une seule fois, à la mise en sommeil de l'agent** |
-| `F` | date réelle UTC, `t`, raison (**`fin`**), totaux par type de ligne | **une fois, à la fin de la mission** |
+| `F` | date réelle UTC, `t`, raison (**`fin`** ou **`partie`**), totaux par type de ligne, **cause** (`vide` ou `duree` pour la raison `partie`, vide pour `fin`) | **une fois, à la fin de la mission, ou à la fin d'une partie** |
 
 **Règles de cohérence.**
 - Un `id_` n'a de `P` qu'après son `O`, et plus aucun `P` après son `D`.
 - **Après `Z`, plus aucune ligne `C`, `M`, `O`, `P`, `E`, `D`, `A`.** Seules `S` et `J` continuent, puis `F`.
 - **`M` paraît au plus une fois, juste après les `C`.** Une ligne `A` ne concerne qu'un `id_` d'avion ou d'hélicoptère ; un `id_` a au plus un `debut` et une `fin`.
 - `H` est la première ligne, `F` la dernière ; `Z` paraît au plus une fois.
+- **Une partie est valide seule.** Toutes les parties d'un enregistrement ont le même `enregistrement` ; leurs `partie` valent 1, 2, 3... sans trou ; toute partie sauf la dernière se termine par `F` raison `partie`, la dernière par la raison `fin`.
+
+---
+
+## Ce qui change avec la version 5
+
+Deux champs sont ajoutés en fin de ligne `H`, un en fin de ligne `F`, et `partie` devient une raison de `F` : **un enregistrement trop long est coupé en parties, chaque partie étant un fichier à part.** Aucun autre type de ligne ne change. Un lecteur de la version 4 qui lit un fichier de la version 5 voit une ligne `H` avec deux champs de trop, une ligne `F` avec un champ de trop et une raison `partie` qu'il ne connaît pas : il doit être mis à jour (`H` et `F` sont les seules lignes qui diffèrent).
+
+| | version 4 | version 5 |
+|---|---|---|
+| `H` | 9 champs, 2ᵉ champ `4`, agent `1.0.0` | **11 champs**, 2ᵉ champ **`5`**, agent **`1.1.0`** ; en fin de ligne : **`enregistrement`** (l'identifiant de l'enregistrement, le même pour toutes ses parties : le nom du fichier de la **première** partie, sans `.rrlog`) et **`partie`** (1, 2, 3...). Une mission jamais coupée a `partie` = 1 |
+| `F` | 5 champs, raison `fin` | **6 champs** ; le nouveau dernier champ est la **cause**, vide pour la raison `fin`. Raison nouvelle **`partie`** : la partie se ferme parce qu'on la coupe (l'enregistrement continue dans le fichier suivant) ; causes `vide` et `duree` |
+
+**Quand l'agent coupe.** Au tour de la minute réelle qui écrit la ligne `S` (il tourne aussi quand la mission est en pause), jamais au milieu d'un évènement : tout ce que la mission a rendu est d'abord écrit dans la partie qui se ferme.
+- **`vide`** (réglage `VIDE_MIN`, 15 minutes réelles par défaut ; `0` = jamais) : au moins un joueur s'est connecté pendant la partie, **plus aucun joueur n'est connecté**, et cela dure depuis `VIDE_MIN` minutes réelles (horloge UTC, pas le temps de mission `t` : un serveur DCS vide met la mission en pause, `t` reste figé des jours). Un joueur qui revient avant annule le compte. Le serveur lui-même (id réseau 1) n'est pas un joueur. Une partie sans aucune connexion de joueur ne se coupe pas pour cette cause.
+- **`duree`** (réglage `DECOUPE_H`, 4 heures de mission par défaut ; `0` = jamais) : la partie a duré `DECOUPE_H` heures de temps de **mission** : un garde-fou pour une très longue séance pleine.
+
+**Par quoi une partie neuve commence** (pour qu'elle se lise seule), au même `t` (le temps de mission à la coupe, souvent figé) : la ligne `H` (`partie` + 1, même `enregistrement`), les 9 lignes `C` et la ligne `M` (reprises telles qu'au départ), puis une ligne `J` d'action **`reprise`** (jamais `connexion`) pour chaque joueur présent à cet instant, puis, en mode `complet`, une ligne `O` et un premier `P` pour **chaque objet suivi encore en vie** (avions, hélicoptères, véhicules, navires, armes en vol, et les objets de décor qui existent encore), dans l'ordre où ils ont été annoncés la première fois. Un objet annoncé qui n'existe plus à cet instant reçoit son `O` puis, aussitôt, son `D`. **Ce qu'une partie neuve ne reprend pas** : les lignes `A` (elles restent dans la partie où le moment a eu lieu), les `E` passés, la ligne `Z` (un sommeil continue dans la partie où il est écrit ; la partie suivante ne le connaît pas). En mode `evenements`, une partie neuve commence par `H`, `C`, `M` et les lignes `J` (ni `O` ni `P`). La partie neuve s'ouvre aussitôt et ses lignes `S` continuent chaque minute réelle.
+
+**Ce que le lecteur fait d'une partie.** La lire **seule** : elle est valide et complète (`H` en tête, `F` en pied, chaque `P` après son `O`, les totaux de `S` comptent les lignes et les octets de ce fichier). Pour suivre un enregistrement dans le temps, **relier ses parties par `enregistrement`, dans l'ordre de `partie`**. Les lignes `J` `reprise` en tête d'une partie (autre que la première) **redisent** les joueurs déjà connectés : ce ne sont pas des connexions, et un lecteur qui compte les connexions ou les vols ne les compte simplement pas. `reprise` ne paraît que dans une partie de numéro 2 ou plus, avant la première ligne qui n'est pas de tête (`H`, `C`, `M`, `J` `reprise`) ; elle a les mêmes champs que les autres lignes `J`. L'envoi compte une `connexion` **ou** une `reprise` pour dire qu'un fichier a eu des joueurs (une partie coupée par `duree` en pleine séance n'a que des `reprise`, et part). La dernière partie d'un enregistrement se termine par `F` raison `fin`, les autres par la raison `partie`. Si DCS s'arrête sans fermer la mission, la dernière partie n'a pas de `F`, comme avant. **Une partie complète l'enregistrement, elle ne le remplace pas.** Les parties d'un même `enregistrement` se mettent **bout à bout** : la partie n prolonge la partie n − 1.
+- En tête d'une partie n ≥ 2, les lignes `C` et `M`, les `O`, les `P` au `t` de la coupe et les `J` `reprise` **reprennent l'état** (qui est là, où, qui joue) : ce ne sont ni des naissances, ni des connexions, ni des mouvements nouveaux. Aucune ligne `E` n'est reprise : un évènement n'est écrit qu'une fois, dans la partie où il a lieu.
+- `F` de raison `partie` n'est **pas** la fin de la mission : rien ne s'en déduit (ni retour, ni déconnexion).
+- Un vol peut traverser une coupe (cause `duree`) : c'est un seul vol. Après une coupe de cause `vide`, aucun joueur n'était là.
+
+**L'envoi** poste chaque partie dès qu'elle est fermée (elle finit par une ligne `F`, quelle qu'en soit la raison), sans attendre la fin de la mission.
 
 ---
 
@@ -193,7 +218,7 @@ Ces points complètent la partie « Le format `.rrlog`, version 4 » sans la con
 - Si le hook lui-même est en panne au point de ne plus pouvoir écrire, `Z` peut manquer, et `S` et `J` s'arrêtent : l'agent le dit dans `dcs.log` (`[READYROOM]`).
 
 **Lignes `F`**
-- Écrite **une seule fois, à la fin de la mission**, raison `fin`, que l'agent ait dormi ou non. Le champ « totaux par type de ligne » a la forme `H=1,C=9,J=13,O=307,P=24127,E=112,D=56,S=60,Z=0,M=1,A=21` : les lignes écrites avant la ligne `F`, `Z` compris (`Z=0` ou `Z=1`), puis `M` et `A`, **à la fin**.
+- Écrite **une fois par partie** : raison `fin` à la fin de la mission, raison `partie` (et une cause) quand l'agent coupe l'enregistrement (voir « Ce qui change avec la version 5 »), que l'agent ait dormi ou non. Le champ « totaux par type de ligne » a la forme `H=1,C=9,J=13,O=307,P=24127,E=112,D=56,S=60,Z=0,M=1,A=21` : les lignes écrites avant la ligne `F`, `Z` compris (`Z=0` ou `Z=1`), puis `M` et `A`, **à la fin**.
 - Si DCS s'arrête sans fermer la mission (plantage), le fichier n'a pas de `F` ; il reste lisible jusqu'à la dernière relève (au plus `RELEVE_S` secondes perdues).
 
 **Fichier**

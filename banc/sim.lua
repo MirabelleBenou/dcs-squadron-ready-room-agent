@@ -154,6 +154,11 @@ function Sim:at(t, fn)
   self.agenda[#self.agenda + 1] = { t = t, fn = fn, n = #self.agenda }
 end
 
+-- v1.1.0 : une action au temps REEL (secondes depuis le debut), pour les scenarios ou la mission est en pause
+function Sim:at_real(r, fn)
+  self.ragenda[#self.ragenda + 1] = { t = r, fn = fn, n = #self.ragenda }
+end
+
 function Sim:fire(e)
   e.time = e.time or self.now
   local r0 = self.reads
@@ -238,7 +243,7 @@ end
 
 function M.new_mission(o)
   local sim = setmetatable({
-    now = 0, reads = 0, max_tick_reads = 0, max_event_reads = 0, max_buf = 0, nid = 0, nmid = 0,
+    now = 0, real = 0, ragenda = {}, reads = 0, max_tick_reads = 0, max_event_reads = 0, max_buf = 0, nid = 0, nmid = 0,
     groups = {}, statics = {}, handlers = {}, timers = {}, agenda = {}, players = {},
     mission_name = o.name or "Mission de test",
     mission = { sortie = "DictKey_sortie_1", theatre = "Caucasus", date = { Day = 15, Month = 6, Year = 1985 }, start_time = 28800,
@@ -252,7 +257,7 @@ function M.new_mission(o)
     bridge_fail_from = o.bridge_fail_from, stall = o.stall, pont = o.pont or "decale",
     -- compteurs du banc
     last_read_t = 0, last_handler_t = 0, last_bridge_ok_t = 0, life0_nil_sol = 0, desc_life_sol = 0,
-    releve_calls = 0, releve_max_lines = 0, releve_full = 0, bridge_calls = 0,
+    parties_reel = {}, releve_calls = 0, releve_max_lines = 0, releve_full = 0, bridge_calls = 0,
   }, Sim)
   sim.ME, sim.MS = new_mission_env(sim)
   return sim
@@ -271,7 +276,7 @@ M.cb = nil
 HE.os = setmetatable({ clock = function() return 0 end }, { __index = os })
 
 HE.DCS = {
-  getRealTime = function() return cur.now end,             -- temps reel = temps de mission, dans le banc
+  getRealTime = function() return cur.real end,            -- temps reel = temps de mission, sauf pendant une pause (o.pause = { de, a } en temps reel)
   getModelTime = function() return cur.now end,
   getMissionName = function() return cur.mission_name end,
   setUserCallbacks = function(cb) M.cb = cb end,
@@ -311,21 +316,62 @@ HE.lfs = {
 HE.log = {
   INFO = "INFO", WARNING = "WARNING", ERROR = "ERROR",
   write = function(name, level, msg)
+    if cur and tostring(msg):find("^%[READYROOM%] partie %d+ %(") then cur.parties_reel[#cur.parties_reel + 1] = string.format("%g", cur.real) end
     local f = io.open(M.outdir .. "/dcs.log", "ab")
     if f then f:write(string.format("%s\t%s\t%s\n", tostring(level), tostring(name), tostring(msg))); f:close() end
   end,
 }
 
 -- ------------------------------------------------------------------ moteur
-function M.load_agent(path, outdir, cfg)
+-- v1.1.0 (addendum 2) : le hook posé dans Scripts\Hooks est le CHARGEUR ; il relit, au debut de chaque mission,
+-- le noyau et les reglages dans <instance>/Scripts/ReadyRoom/. Le banc pose ces deux fichiers et laisse le chargeur faire.
+HE.loadfile = function(p)
+  local f, e = loadfile(p)
+  if f then setfenv(f, HE) end
+  return f, e
+end
+
+local function lire_tout(p)
+  local f = assert(io.open(p, "rb"))
+  local s = f:read("*a")
+  f:close()
+  return s
+end
+
+local function ecrire_tout(p, s)
+  local f = assert(io.open(p, "wb"))
+  f:write(s)
+  f:close()
+end
+
+function M.dossier_noyau() return M.outdir .. "/Scripts/ReadyRoom/" end
+function M.ecrire_noyau(texte) ecrire_tout(M.dossier_noyau() .. "readyroom_agent_noyau.lua", texte) end
+function M.supprimer_noyau() os.remove(M.dossier_noyau() .. "readyroom_agent_noyau.lua") end
+function M.lire_noyau_source() return lire_tout(M.noyau_source) end
+function M.ecrire_reglages(cfg, brut)
+  if brut then ecrire_tout(M.dossier_noyau() .. "readyroom_agent_reglages.lua", brut) return end
+  local ks, parts = {}, {}
+  for k in pairs(cfg or {}) do ks[#ks + 1] = k end
+  table.sort(ks)
+  for _, k in ipairs(ks) do
+    local v = cfg[k]
+    parts[#parts + 1] = string.format("  %s = %s,", k, type(v) == "number" and string.format("%.17g", v) or string.format("%q", tostring(v)))
+  end
+  ecrire_tout(M.dossier_noyau() .. "readyroom_agent_reglages.lua", "return {\n" .. table.concat(parts, "\n") .. "\n}\n")
+end
+
+function M.load_agent(path, outdir, cfg, noyau, avant)
   M.outdir = outdir
-  os.execute("mkdir -p '" .. outdir .. "'")
+  os.execute("mkdir -p '" .. outdir .. "' '" .. outdir .. "/Scripts/ReadyRoom'")
+  M.noyau_source = noyau or ((path:match("^(.*)/[^/]*$") or ".") .. "/readyroom_agent_noyau.lua")
+  M.ecrire_noyau(lire_tout(M.noyau_source))
+  if cfg and next(cfg) then M.ecrire_reglages(cfg) end
+  if avant then avant() end
   local f, e = loadfile(path)
   if not f then error(e) end
   setfenv(f, HE)
   f()
-  for k, v in pairs(cfg or {}) do HE.RR_CONFIG[k] = v end
-  assert(M.cb and M.cb.onSimulationStart, "l'agent n'a pas enregistre ses rappels")
+  assert(M.cb and M.cb.onSimulationStart, "le chargeur n'a pas enregistre ses rappels")
 end
 
 local function run_timers(sim)
@@ -349,12 +395,28 @@ function M.run_mission(sim)
   local ai = 1
   local cb = M.cb
   cb.onSimulationStart()
+  table.sort(sim.ragenda, function(a, b)
+    if a.t ~= b.t then return a.t < b.t end
+    return a.n < b.n
+  end)
+  local ri = 1
+  local pause = sim.opts.pause
   local nframes = math.floor(sim.duration * 10 + 0.5)
+  local mframes = 0
   for frame = 1, nframes do
-    sim.now = frame / 10
+    sim.real = frame / 10
+    local en_pause = pause and sim.real > pause[1] and sim.real <= pause[2]
+    if not en_pause then
+      mframes = mframes + 1
+      sim.now = mframes / 10
+    end
     while sim.agenda[ai] and sim.agenda[ai].t <= sim.now + 1e-9 do
       sim.agenda[ai].fn(sim)
       ai = ai + 1
+    end
+    while sim.ragenda[ri] and sim.ragenda[ri].t <= sim.real + 1e-9 do
+      sim.ragenda[ri].fn(sim)
+      ri = ri + 1
     end
     run_timers(sim)
     local st = sim.stall

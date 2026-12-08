@@ -35,7 +35,7 @@ try {
             'situation' { $r = Get-Situation -Ctx $ctx }
             'etats' { $r = @(Get-Etats -Ctx $ctx -Instance $inst) }
             'adresse' { $r = ConvertTo-AdresseRoute -Ctx $ctx -Saisie ([string](Get-Opt $op 'saisie' '')) }
-            'installer' { $r = Convert-Resultat (Invoke-Installation -Ctx $ctx -Instance $inst -Adresse ([string](Get-Opt $op 'adresse' '')) -Jeton ([string](Get-Opt $op 'jeton' '')) -AvecAgent ([bool](Get-Opt $op 'agent' $true)) -AvecEnvoi ([bool](Get-Opt $op 'envoi' $true))) }
+            'installer' { $r = Convert-Resultat (Invoke-Installation -Ctx $ctx -Instance $inst -Adresse ([string](Get-Opt $op 'adresse' '')) -Jeton ([string](Get-Opt $op 'jeton' '')) -AvecAgent ([bool](Get-Opt $op 'agent' $true)) -AvecEnvoi ([bool](Get-Opt $op 'envoi' $true)) -ToutesInstances ([bool](Get-Opt $op 'toutes' $false))) }
             'desinstaller' { $r = Convert-Resultat (Invoke-Desinstallation -Ctx $ctx -Instance $inst -Tache ([bool](Get-Opt $op 'tache' $true)) -Agent ([bool](Get-Opt $op 'agent' $true)) -Config ([bool](Get-Opt $op 'config' $false)) -Enregistrements ([bool](Get-Opt $op 'enregistrements' $false))) }
             'passe' { $r = Convert-Resultat (Invoke-PasseEnvoi -Ctx $ctx) }
             'tester' { $r = Convert-Resultat (Invoke-TestLiaison -Ctx $ctx) }

@@ -10,6 +10,43 @@ return function(sim, cb, opts)
   opts = opts or {}
   local BLUE, RED = 2, 1
 
+  -- v1.1.0 : scenario du serveur qui se vide. La mission se met en pause (o.pause) : t fige, les minutes reelles passent ;
+  -- les joueurs vont et viennent au temps REEL (o.retour : un joueur revient a ce temps reel, repart a 1500).
+  if opts.vide then
+    local function unit(name, typ, x, z, vx, vz, extra)
+      local s = { typ = typ, name = name, coal = BLUE, country = 2, x = x, y = 5000, z = z, vx = vx, vz = vz, t_ref = 0, ucat = 0 }
+      for k, v in pairs(extra or {}) do s[k] = v end
+      return sim:obj("unit", s)
+    end
+    local a1 = unit("F-5E-3 #1", "F-5E-3", 1000, 2000, 0, 150, { player = "Pilote1", shells = 500 })
+    local a2 = unit("F-5E-3 #2", "F-5E-3", 2000, 2000, 0, 0, {})
+    sim:group("Eagle-1", BLUE, 0, { a1, a2 })
+    local v1 = unit("T-72B #1", "T-72B", 10000, 10000, 10, 0, { sol = true, y = 100, life0 = 10 })
+    local v2 = unit("T-72B #2", "T-72B", 10500, 10000, 0, 0, { sol = true, y = 100, t1 = 150 })
+    sim:group("Sol-1", BLUE, 2, { v1, v2 })
+    sim:static({ typ = "Fuel tank", name = "Statique 1", coal = BLUE, country = 2, x = 5000, y = 50, z = -8000, t_ref = 0 })
+    local EV = sim.ME.world.event
+    sim:at(30, function(s) s:fire({ id = EV.S_EVENT_TAKEOFF, initiator = a1, place = { getName = function() return "Batumi" end } }) end)
+    -- un evenement pendant la pause, avant la coupe (500 s reels) et un apres (1100 s)
+    for _, r in ipairs({ 500, 1100 }) do
+      sim:at_real(r, function(s) s:fire({ id = EV.S_EVENT_MARK_ADDED, time = s.now }) end)
+    end
+    if opts.joueurs ~= false then
+      local P = sim.players
+      sim:at_real(5, function() P[1] = { name = "Serveur", ucid = "ucid-0000", side = 0, slot = "" }; cb.onPlayerConnect(1) end)
+      if opts.joueurs ~= "serveur" then
+      sim:at_real(20, function() P[2] = { name = "Pilote1", ucid = "ucid-0001", side = 2, slot = "" }; cb.onPlayerConnect(2) end)
+      sim:at_real(25, function() P[2].slot = "Eagle-1-1"; cb.onPlayerChangeSlot(2) end)
+      sim:at_real(100, function() P[2] = nil; cb.onPlayerChangeSlot(2); cb.onPlayerDisconnect(2) end)
+      if opts.retour then
+        sim:at_real(opts.retour, function() P[3] = { name = "Pilote2", ucid = "ucid-0002", side = 2, slot = "Eagle-1-1" }; cb.onPlayerConnect(3) end)
+        sim:at_real(1500, function() P[3] = nil; cb.onPlayerDisconnect(3) end)
+      end
+      end
+    end
+    return {}
+  end
+
   -- ---------------------------------------------------------------- aeronefs
   local ac = {}   -- ac[i] = { obj, x0, z0, vx, vz }
   local function aircraft(i, typ, coal, x0, z0, vx, vz)

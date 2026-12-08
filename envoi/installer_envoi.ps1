@@ -1,5 +1,5 @@
 <#
-installer_envoi.ps1 -- v1.0.0 -- 2 decembre 2026
+installer_envoi.ps1 -- v1.1.0 -- 5 decembre 2026
 Enregistre (ou retire) la tache planifiee Windows "ReadyRoom - envoi", qui lance readyroom_envoi.ps1 au demarrage de
 Windows puis toutes les 5 minutes. A lancer UNE FOIS, dans un PowerShell ouvert EN ADMINISTRATEUR, depuis le dossier ou
 vous avez pose envoi\ :
@@ -84,13 +84,30 @@ function Get-ConfigurationEnvoi {
             $nombres[$cle] = [double]$v
         }
     }
+    # saved_games (facultatif, version 1.1.0) : la racine Saved Games, chemin absolu d'un dossier existant
+    $sg = ''
+    $p = $c.PSObject.Properties['saved_games']
+    if ($null -ne $p) {
+        if (($p.Value -isnot [string]) -or ($p.Value.Trim().Length -eq 0)) { throw 'configuration refusee : valeur hors type ou vide : saved_games' }
+        $s = $p.Value.Trim()
+        if ([System.IO.Path]::DirectorySeparatorChar -eq '\') {
+            $absoluS = ($s -match '^[A-Za-z]:[\\/]') -or ($s -match '^\\\\[^\\/]+[\\/][^\\/]+')
+        }
+        else {
+            $absoluS = $s.StartsWith('/')
+        }
+        if (-not $absoluS) { throw 'configuration refusee : saved_games : chemin absolu exige' }
+        if (-not [System.IO.Directory]::Exists($s)) { throw 'configuration refusee : saved_games : dossier absent' }
+        $sg = $s
+    }
     return [pscustomobject]@{
-        Adresse    = $a
-        Jeton      = $res['jeton']
-        Dossier    = $d
-        PurgeJours = $nombres['purge_jours']
-        StableMin  = $nombres['stable_min']
-        BorneS     = $nombres['borne_extinction_s']
+        Adresse     = $a
+        Jeton       = $res['jeton']
+        Dossier     = $d
+        SavedGames  = $sg
+        PurgeJours  = $nombres['purge_jours']
+        StableMin   = $nombres['stable_min']
+        BorneS      = $nombres['borne_extinction_s']
     }
 }
 

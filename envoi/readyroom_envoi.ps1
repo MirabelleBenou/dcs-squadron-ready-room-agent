@@ -1,9 +1,11 @@
 <#
-readyroom_envoi.ps1 -- v1.0.0 -- 2 decembre 2026
+readyroom_envoi.ps1 -- v1.1.0 -- 5 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :
-  - lit le dossier des .rrlog (parametre "dossier" de la configuration), sans sous-dossier ;
+  - lit le dossier des .rrlog (parametre "dossier" de la configuration), sans sous-dossier, et, s'il a la forme
+    <racine Saved Games>\<instance>\Logs\ReadyRoom (ou si "saved_games" donne la racine), le dossier Logs\ReadyRoom de chaque
+    autre instance de la racine (sous-dossiers directs, ni lien ni jonction, 32 au plus) ;
   - poste chaque fichier fini (derniere ligne F, ou plus ecrit depuis stable_min minutes et que personne ne l'ecrit), compresse (gzip), en HTTPS, a l'adresse de la configuration, avec le jeton du serveur ;
   - pose, a cote de chaque .rrlog traite, un petit marqueur (.envoye, .sansjoueur ou .refuse) ;
   - supprime, apres "purge_jours" jours, les .rrlog dont le marqueur est vieux, et ces marqueurs.
@@ -96,14 +98,105 @@ function Get-ConfigurationEnvoi {
             $nombres[$cle] = [double]$v
         }
     }
-    return [pscustomobject]@{
-        Adresse    = $a
-        Jeton      = $res['jeton']
-        Dossier    = $d
-        PurgeJours = $nombres['purge_jours']
-        StableMin  = $nombres['stable_min']
-        BorneS     = $nombres['borne_extinction_s']
+    # saved_games (facultatif, version 1.1.0) : la racine Saved Games, chemin absolu d'un dossier existant
+    $sg = ''
+    $p = $c.PSObject.Properties['saved_games']
+    if ($null -ne $p) {
+        if (($p.Value -isnot [string]) -or ($p.Value.Trim().Length -eq 0)) { throw 'configuration refusee : valeur hors type ou vide : saved_games' }
+        $s = $p.Value.Trim()
+        if ([System.IO.Path]::DirectorySeparatorChar -eq '\') {
+            $absoluS = ($s -match '^[A-Za-z]:[\\/]') -or ($s -match '^\\\\[^\\/]+[\\/][^\\/]+')
+        }
+        else {
+            $absoluS = $s.StartsWith('/')
+        }
+        if (-not $absoluS) { throw 'configuration refusee : saved_games : chemin absolu exige' }
+        if (-not [System.IO.Directory]::Exists($s)) { throw 'configuration refusee : saved_games : dossier absent' }
+        $sg = $s
     }
+    return [pscustomobject]@{
+        Adresse     = $a
+        Jeton       = $res['jeton']
+        Dossier     = $d
+        SavedGames  = $sg
+        PurgeJours  = $nombres['purge_jours']
+        StableMin   = $nombres['stable_min']
+        BorneS      = $nombres['borne_extinction_s']
+    }
+}
+
+# ------------------------------------------------------------------ les dossiers releves (version 1.1.0)
+function Get-RacineSavedGames {
+    param($Cfg)
+    # la racine Saved Games : la cle saved_games de la configuration, sinon le parent de <instance>\Logs\ReadyRoom deduit de "dossier" ;
+    # '' si "dossier" n'a pas cette forme
+    if ($Cfg.SavedGames.Length -gt 0) { return $Cfg.SavedGames }
+    $d = $Cfg.Dossier.TrimEnd('\', '/')
+    $m = [regex]::Match($d, '^(?<racine>.+)[\\/][^\\/]+[\\/]Logs[\\/]ReadyRoom$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($m.Success) { return $m.Groups['racine'].Value }
+    return ''
+}
+
+function Get-NomInstance {
+    param([string]$Dossier)
+    # <instance> dans <...>\<instance>\Logs\ReadyRoom ; a defaut le nom du dossier lui-meme
+    $d = $Dossier.TrimEnd('\', '/')
+    $m = [regex]::Match($d, '[\\/]([^\\/]+)[\\/]Logs[\\/]ReadyRoom$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($m.Success) { return $m.Groups[1].Value }
+    $i = $d.LastIndexOfAny([char[]]@('\', '/'))
+    if ($i -ge 0) { return $d.Substring($i + 1) }
+    return $d
+}
+
+function Test-LienOuJonction {
+    param([string]$Chemin)
+    try {
+        $di = New-Object System.IO.DirectoryInfo($Chemin)
+        return (($di.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+    }
+    catch { return $true }
+}
+
+function Get-DossiersReleves {
+    param($Cfg)
+    # Rend la liste des dossiers a relever : { Dossier ; Instance }. "dossier" d'abord, puis le Logs\ReadyRoom de chaque
+    # sous-dossier direct de la racine (par ordre alphabetique, 32 au plus), sans suivre ni lien ni jonction.
+    $res = New-Object System.Collections.ArrayList
+    $null = $res.Add([pscustomobject]@{ Dossier = $Cfg.Dossier; Instance = (Get-NomInstance -Dossier $Cfg.Dossier) })
+    $racine = Get-RacineSavedGames -Cfg $Cfg
+    if ($racine.Length -eq 0) {
+        Write-Journal '-' 'dossier hors de la forme <instance>\Logs\ReadyRoom : ce dossier seul est releve'
+        return $res
+    }
+    $noms = New-Object System.Collections.ArrayList
+    try {
+        $rd = New-Object System.IO.DirectoryInfo($racine)
+        foreach ($sd in $rd.GetDirectories()) {
+            if (($sd.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            $logs = [System.IO.Path]::Combine($sd.FullName, 'Logs')
+            $rr = [System.IO.Path]::Combine($logs, 'ReadyRoom')
+            if ((Test-LienOuJonction -Chemin $logs) -or (Test-LienOuJonction -Chemin $rr)) { continue }
+            if ([System.IO.Directory]::Exists($rr)) { $null = $noms.Add($sd.Name) }
+        }
+    }
+    catch {
+        Write-Journal '-' ('racine Saved Games illisible : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ' ; le dossier de la configuration seul est releve')
+        return $res
+    }
+    $tries = @($noms | Sort-Object { $_.ToLowerInvariant() }, { $_ })
+    if ($tries.Count -gt 32) {
+        Write-Journal '-' ('plus de 32 instances : les 32 premieres par ordre alphabetique sont relevees (' + $tries.Count + ' trouvees)')
+        $tries = @($tries[0..31])
+    }
+    foreach ($nom in $tries) {
+        $dossier = [System.IO.Path]::Combine($racine, $nom, 'Logs', 'ReadyRoom')
+        $deja = $false
+        foreach ($x in $res) {
+            if ([string]::Equals($x.Dossier.TrimEnd('\', '/'), $dossier.TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)) { $deja = $true }
+        }
+        if (-not $deja) { $null = $res.Add([pscustomobject]@{ Dossier = $dossier; Instance = $nom }) }
+    }
+    return $res
 }
 
 # ------------------------------------------------------------------ journal
@@ -296,22 +389,23 @@ function Test-BorneAtteinte {
 
 # ------------------------------------------------------------------ la purge
 function Invoke-Purge {
-    param($Cfg)
+    param($Cfg, [string]$Dossier, [string]$Instance)
     # un marqueur plus vieux que purge_jours : le .rrlog correspondant et le marqueur sont supprimes. Rien d'autre.
     $limite = [DateTime]::UtcNow.AddDays(-$Cfg.PurgeJours)
-    $di = New-Object System.IO.DirectoryInfo($Cfg.Dossier)
+    $di = New-Object System.IO.DirectoryInfo($Dossier)
     foreach ($mk in $di.GetFiles('*.rrlog.*')) {
         if ($mk.Name -notmatch '(?i)\.rrlog\.(envoye|sansjoueur|refuse)$') { continue }
         $mk.Refresh()
         if ($mk.LastWriteTimeUtc -ge $limite) { continue }
         $nomRr = $mk.Name -replace '(?i)\.(envoye|sansjoueur|refuse)$', ''
-        $rr = [System.IO.Path]::Combine($Cfg.Dossier, $nomRr)
+        $rr = [System.IO.Path]::Combine($Dossier, $nomRr)
+        $etiq = $Instance + '\' + $nomRr
         try {
             if ([System.IO.File]::Exists($rr)) { [System.IO.File]::Delete($rr) }
             [System.IO.File]::Delete($mk.FullName)
-            Write-Journal $nomRr 'purge'
+            Write-Journal $etiq 'purge'
         }
-        catch { Write-Journal $nomRr ('purge impossible : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name) }
+        catch { Write-Journal $etiq ('purge impossible : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name) }
     }
 }
 
@@ -357,23 +451,31 @@ function Invoke-Passe {
     param($Cfg)
     $n = @{ envoye = 0; sansjoueur = 0; refuse = 0; echec = 0; attente = 0 }
     Write-Journal '-' 'passe : debut'
-    Invoke-Purge -Cfg $Cfg
+    $dossiers = @(Get-DossiersReleves -Cfg $Cfg)
 
-    $di = New-Object System.IO.DirectoryInfo($Cfg.Dossier)
+    # chaque dossier est traite comme l'etait le dossier unique : purge, liste ; un dossier illisible n'arrete pas la passe
     $liste = New-Object System.Collections.ArrayList
-    foreach ($f in $di.GetFiles('*.rrlog')) {
-        if ($f.Name.EndsWith('.rrlog', [System.StringComparison]::OrdinalIgnoreCase) -and (-not (Test-Marqueur -Chemin $f.FullName))) {
-            $f.Refresh()
-            $null = $liste.Add($f)
+    foreach ($dos in $dossiers) {
+        try {
+            Invoke-Purge -Cfg $Cfg -Dossier $dos.Dossier -Instance $dos.Instance
+            $di = New-Object System.IO.DirectoryInfo($dos.Dossier)
+            foreach ($f in $di.GetFiles('*.rrlog')) {
+                if ($f.Name.EndsWith('.rrlog', [System.StringComparison]::OrdinalIgnoreCase) -and (-not (Test-Marqueur -Chemin $f.FullName))) {
+                    $f.Refresh()
+                    $null = $liste.Add([pscustomobject]@{ Fi = $f; Instance = $dos.Instance; LastWriteTimeUtc = $f.LastWriteTimeUtc; Name = $f.Name })
+                }
+            }
         }
+        catch { Write-Journal ($dos.Instance + '\') ('dossier illisible : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ', passe au suivant') }
     }
     $fichiers = @($liste | Sort-Object -Property LastWriteTimeUtc, Name)
 
     $client = $null
     try {
-        foreach ($fi in $fichiers) {
+        foreach ($it in $fichiers) {
+            $fi = $it.Fi
             if (Test-BorneAtteinte -Cfg $Cfg) { Write-Journal '-' 'borne atteinte : plus aucun envoi ne commence'; break }
-            $nom = $fi.Name
+            $nom = $it.Instance + '\' + $fi.Name
             try {
                 if (-not (Test-FichierFini -Fi $fi -Cfg $Cfg)) {
                     $n.attente++
@@ -382,7 +484,7 @@ function Invoke-Passe {
                 }
                 $octets = Read-Fichier -Chemin $fi.FullName
                 $texte = $script:Utf8.GetString($octets)
-                if (-not [regex]::IsMatch($texte, '(?m)^J\t[^\t\r\n]*\t[^\t\r\n]*\tconnexion(?:\t|\r|$)')) {
+                if (-not [regex]::IsMatch($texte, '(?m)^J\t[^\t\r\n]*\t[^\t\r\n]*\t(?:connexion|reprise)(?:\t|\r|$)')) {
                     Write-Marqueur -Chemin $fi.FullName -Suffixe '.sansjoueur' -Code '-' -Sha ''
                     $n.sansjoueur++
                     Write-Journal $nom 'sans joueur : ne part pas'
@@ -393,7 +495,7 @@ function Invoke-Passe {
                 $sha = Get-Sha256Hex -Octets $octets
                 $gz = ConvertTo-Gzip -Octets $octets
                 if ($null -eq $client) { $client = New-ClientHttp }
-                $code = Send-Rrlog -Client $client -Cfg $Cfg -Nom $nom -Sha $sha -Gz $gz
+                $code = Send-Rrlog -Client $client -Cfg $Cfg -Nom $fi.Name -Sha $sha -Gz $gz
                 if (($code -eq 201) -or ($code -eq 200)) {
                     Write-Marqueur -Chemin $fi.FullName -Suffixe '.envoye' -Code ([string]$code) -Sha $sha
                     $n.envoye++

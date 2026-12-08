@@ -55,7 +55,7 @@ The detailed guide — manual installation, settings, how to read the log, measu
 ## Data collected
 
 A `.rrlog` holds what happens on the server during a mission, **including the names and DCS identifiers of the
-players who connect**. The exact content, line by line, is documented in [`FORMAT_RRLOG_v4.md`](FORMAT_RRLOG_v4.md).
+players who connect**. The exact content, line by line, is documented in [`FORMAT_RRLOG_v5.md`](FORMAT_RRLOG_v5.md).
 
 Files are sent **only** to the Ready Room configured on your server, over HTTPS with your token; the agent sends
 nothing itself, and a file in which no player connected is not sent. Nothing is sent anywhere else, no code is
@@ -66,7 +66,7 @@ after they were sent; a file that was not sent is never deleted.
 
 With the assistant: **Uninstall** (it asks what to remove: the task, the agent and, if you tick it, the upload
 configuration with its token and the recordings), then restart DCS. By hand: delete `readyroom_agent.lua` from
-`Scripts\Hooks\` in the server's Saved Games folder and restart DCS; if you installed the upload, remove its task with
+`Scripts\Hooks\` and the `Scripts\ReadyRoom\` folder in the server's Saved Games folder and restart DCS; if you installed the upload, remove its task with
 `installer_envoi.ps1 -Desinstaller` (see [`README_ADMIN.md`](README_ADMIN.md), section 7). You can then delete the
 `Logs\ReadyRoom\` folder.
 

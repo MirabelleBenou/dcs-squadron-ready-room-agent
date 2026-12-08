@@ -1,5 +1,5 @@
 -- Usage : lua5.1 run_banc.lua <readyroom_agent.lua> <dossier_de_sortie> <profil>
--- Profils : ref | pont_direct | pont_muet | evenements | eteint | panne_unite | panne_collecteur | deux_missions | tampon | paquets | cfg_air_m | cfg_air_cap | cfg_garde
+-- Profils (v1.1.0 : decoupe_ref | decoupe | decoupe_zero | decoupe_evenements_ref | decoupe_evenements | vide | vide_retour | sans_joueur | cfg_decoupe | cfg_vide) : ref | pont_direct | pont_muet | evenements | eteint | panne_unite | panne_collecteur | deux_missions | tampon | paquets | cfg_air_m | cfg_air_cap | cfg_garde
 --   ref               pont decale, comme DCS 2.9.30
 --   pont_direct       a_do_script rend les valeurs du chunk telles quelles (DCS 2.9.13)
 --   pont_muet         a_do_script ne rend rien (DCS 2.9.15)
@@ -13,6 +13,7 @@ local agent, outdir, profil = arg[1], arg[2], arg[3] or "ref"
 assert(agent and outdir, "usage : run_banc.lua <agent.lua> <sortie> <profil>")
 
 local cfg, missions = {}, {}
+local avant_chargeur = nil
 local function mission(o) missions[#missions + 1] = o end
 
 if profil == "ref" then
@@ -48,14 +49,86 @@ elseif profil == "cfg_air_cap" then
 elseif profil == "cfg_garde" then
   cfg.GARDE_AIR_S = 0
   mission({ name = "Test Mission 1", duration = 60 })
+elseif profil == "decoupe_ref" then            -- v1.1.0 : la meme mission longue, sans coupe
+  cfg.DECOUPE_H = 0
+  mission({ name = "Test Mission 1", duration = 6000 })
+elseif profil == "decoupe" then                -- DECOUPE_H seul (des joueurs restent connectes : pas de coupe « vide »)
+  cfg.DECOUPE_H = 0.5
+  mission({ name = "Test Mission 1", duration = 6000 })
+elseif profil == "decoupe_zero" then           -- DECOUPE_H = 0 et VIDE_MIN = 0 : un seul fichier, comme ref
+  cfg.DECOUPE_H = 0
+  cfg.VIDE_MIN = 0
+  mission({ name = "Test Mission 1" })
+elseif profil == "decoupe_evenements_ref" then
+  cfg.MODE = "evenements"
+  cfg.DECOUPE_H = 0
+  mission({ name = "Test Mission 1", duration = 6000 })
+elseif profil == "decoupe_evenements" then
+  cfg.MODE = "evenements"
+  cfg.DECOUPE_H = 0.5
+  mission({ name = "Test Mission 1", duration = 6000 })
+elseif profil == "vide" then                   -- mission en pause (t fige a 200 s), un joueur part a 100 s reel : coupe a VIDE_MIN
+  mission({ name = "Test Mission 1", vide = true, duration = 3000, pause = { 200, 3000 } })
+elseif profil == "vide_retour" then            -- un joueur revient a VIDE_MIN - 1 minute apres le depart (940 s) : pas de coupe ; repart a 1500
+  mission({ name = "Test Mission 1", vide = true, duration = 3000, pause = { 200, 3000 }, retour = 940 })
+elseif profil == "sans_joueur" then            -- seul le serveur (id 1) se connecte : pas de coupe « vide »
+  mission({ name = "Test Mission 1", vide = true, joueurs = "serveur", duration = 3000, pause = { 200, 3000 } })
+elseif profil == "cfg_decoupe" then
+  cfg.DECOUPE_H = 0.1
+  mission({ name = "Test Mission 1", duration = 60 })
+elseif profil == "cfg_vide" then
+  cfg.VIDE_MIN = "x"
+  mission({ name = "Test Mission 1", duration = 60 })
+elseif profil == "chargeur_noyaux" then        -- addendum 2 : le noyau est remplace entre deux missions : la seconde H porte la version B
+  mission({ name = "Test Mission 1", duration = 60 })
+  mission({ name = "Test Mission 1", duration = 60, avant = function()
+    sim.ecrire_noyau((sim.lire_noyau_source():gsub('local RR_VERSION = "1.1.0"', 'local RR_VERSION = "1.1.1"', 1)))
+  end })
+elseif profil == "chargeur_casse" then         -- addendum 2 : noyau casse a la 2e, 3e et 4e mission : le noyau charge avant sert encore
+  mission({ name = "Test Mission 1", duration = 60 })
+  mission({ name = "Test Mission 1", duration = 60, avant = function() sim.ecrire_noyau("local x = = 1\n") end })
+  mission({ name = "Test Mission 1", duration = 60, avant = function() sim.ecrire_noyau("error('noyau en panne')\n") end })
+  mission({ name = "Test Mission 1", duration = 60, avant = function() sim.ecrire_noyau("return 5\n") end })
+elseif profil == "chargeur_absent" then        -- addendum 2 : aucun noyau, ni au chargement de DCS ni plus tard : rien, une ligne d'erreur par mission
+  avant_chargeur = function() sim.supprimer_noyau() end
+  mission({ name = "Test Mission 1", duration = 60 })
+  mission({ name = "Test Mission 1", duration = 60 })
+elseif profil == "chargeur_remplace" then      -- addendum 2 : le noyau est remis apres une absence : repris a la mission suivante
+  avant_chargeur = function() sim.supprimer_noyau() end
+  mission({ name = "Test Mission 1", duration = 60 })
+  mission({ name = "Test Mission 1", duration = 60, avant = function() sim.ecrire_noyau(sim.lire_noyau_source()) end })
+elseif profil == "chargeur_reglages" then      -- addendum 2 : un reglage change entre deux missions, un fichier illisible, un reglage inconnu
+  mission({ name = "Test Mission 1", duration = 60 })
+  mission({ name = "Test Mission 1", duration = 60, avant = function() sim.ecrire_reglages({ MODE = "evenements" }) end })
+  mission({ name = "Test Mission 1", duration = 60, avant = function() sim.ecrire_reglages(nil, "return {\n  MODE = \n") end })
+  mission({ name = "Test Mission 1", duration = 60, avant = function() sim.ecrire_reglages({ MODE = "complet", PAS_UN_REGLAGE = 3 }) end })
+elseif profil == "chargeur_rappel" then        -- addendum 2 : un rappel du noyau leve une erreur : les autres rappels continuent, une ligne par mission
+  local stub = table.concat({
+    "local n = { debut = 0, image = 0, stop = 0, slot = 0, deco = 0 }",
+    "return { version = '9.0.0', callbacks = {",
+    "  onSimulationStart = function() n.debut = n.debut + 1 end,",
+    "  onSimulationFrame = function() n.image = n.image + 1 end,",
+    "  onPlayerConnect = function() error('rappel en panne') end,",
+    "  onPlayerChangeSlot = function() n.slot = n.slot + 1 end,",
+    "  onPlayerDisconnect = function() n.deco = n.deco + 1 end,",
+    "  onSimulationStop = function()",
+    "    n.stop = n.stop + 1",
+    "    local f = io.open(" .. string.format("%q", outdir .. "/stub.txt") .. ", 'wb')",
+    "    f:write(string.format('debut=%d image=%d stop=%d slot=%d deco=%d', n.debut, n.image, n.stop, n.slot, n.deco))",
+    "    f:close()",
+    "  end } }",
+  }, "\n")
+  avant_chargeur = function() sim.ecrire_noyau(stub) end
+  mission({ name = "Test Mission 1", duration = 60 })
 else
   error("profil inconnu : " .. tostring(profil))
 end
 
-sim.load_agent(agent, outdir, cfg)
+sim.load_agent(agent, outdir, cfg, nil, avant_chargeur)
 
 local res = {}
 for i, o in ipairs(missions) do
+  if o.avant then o.avant(i) end
   local s = sim.new_mission(o)
   -- v0.2.0 : le banc compte les appels de onPlayerChangeSlot par (id reseau, t) pour prouver que le doublon a bien ete joue
   local appels_slot = {}
@@ -81,6 +154,7 @@ for i, o in ipairs(missions) do
   r("releve_max_lines", s.releve_max_lines)     -- lignes de donnees du plus gros appel de relève
   r("releve_full", s.releve_full)               -- appels de relève rendus pleins (1 000 lignes)
   r("appels_slot_6_t26", appels_slot["6@26"] or 0)    -- v0.2.0 : appels de onPlayerChangeSlot(6) a t = 26 (Pilote5)
+  r("parties_reel", table.concat(s.parties_reel, ","))   -- v1.1.0 : temps reel (s) de chaque ouverture de partie
   r("life0_nil_sol", s.life0_nil_sol)                 -- v0.2.0 : getLife0() a rendu nil sur un vehicule au sol
   r("desc_life_sol", s.desc_life_sol)                 -- v0.2.0 : getDesc() lu sur un vehicule au sol
   -- noms globaux dans l'environnement de script de la mission
@@ -88,7 +162,7 @@ for i, o in ipairs(missions) do
     s.ME.RRAGENT and 1 or 0, s.ME.RRAGENT_CFG and 1 or 0, s.ME.RR and 1 or 0, s.ME.RR_CFG and 1 or 0))
 end
 res[#res + 1] = "profil=" .. profil
-res[#res + 1] = "tampon_max=" .. tostring(sim.HE.RR_CONFIG.TAMPON_MAX)
+res[#res + 1] = "tampon_max=" .. tostring(cfg.TAMPON_MAX or 50000)
 local f = assert(io.open(outdir .. "/banc_resultats.txt", "wb"))
 f:write(table.concat(res, "\n"), "\n")
 f:close()

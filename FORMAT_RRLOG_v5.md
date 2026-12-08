@@ -1,12 +1,12 @@
-# `.rrlog` format — version 4
+# `.rrlog` format — version 5
 
-*[Version française](FORMAT_RRLOG_v4.fr.md)*
+*[Version française](FORMAT_RRLOG_v5.fr.md)*
 
-*Delivered with the agent `readyroom_agent.lua` 1.0.0 (version 4 of the format was introduced by agent 0.1.3 and is unchanged up to agent 1.0.0: see “What changes with agent 0.2.0”). It replaces `FORMAT_RRLOG_v3.md`. The first part is the format; the second says what changes with agent 0.2.0, then since version 3, then since version 2, then since version 1; the third fixes the implementation details of v0.2.0; the last says where to find, in a `.rrlog`, what the Debrief engine reads in a `debrief.log`.*
+*Delivered with the agent `readyroom_agent.lua` 1.1.0 (version 5 of the format was introduced by agent 1.1.0). It replaces `FORMAT_RRLOG_v4.md`. The first part is the format; the second says what changes with version 5, then with agent 0.2.0, then since version 3, then since version 2, then since version 1; the third fixes the implementation details of v0.2.0; the last says where to find, in a `.rrlog`, what the Debrief engine reads in a `debrief.log`.*
 
-**A reader recognises the version by the 2nd field of the `H` line**: `1` for a v0.1 file, `2` for a v0.1.1 file, `3` for a v0.1.2 file, `4` for a v0.1.3 or v0.2.0 file (the agent is given in the 3rd field).
+**A reader recognises the version by the 2nd field of the `H` line**: `1` for a v0.1 file, `2` for a v0.1.1 file, `3` for a v0.1.2 file, `4` for a v0.1.3, v0.2.0 or v1.0.0 file, `5` for a v1.1.0 file (the agent is given in the 3rd field).
 
-## The `.rrlog` format, version 4
+## The `.rrlog` format, version 5
 
 **UTF-8 text, one line per record, fields separated by a tab, type as the first field.** In names, any tab or line break is replaced by a space. `t` is the mission time in seconds
 (`timer.getTime()`, three decimals). Positions are in the DCS frame, in metres: `x` points north, `z` points
@@ -15,7 +15,7 @@ east, `alt` is DCS's `y`. **The new fields of versions 2 and 4 were added at the
 
 | type | fields, in order | when |
 |---|---|---|
-| `H` | `rrlog`, **`4`**, agent version (`1.0.0`), mission name, theatre (`env.mission.theatre`), mission date `YYYY-MM-DD` (`env.mission.date`), start time in s (`env.mission.start_time`), real UTC start date, ISO 8601 | once, at the top |
+| `H` | `rrlog`, **`5`**, agent version (`1.1.0`), mission name, theatre (`env.mission.theatre`), mission date `YYYY-MM-DD` (`env.mission.date`), start time in s (`env.mission.start_time`), real UTC start date, ISO 8601 | once, at the top |
 | `C` | `x`, `z`, latitude, longitude — through `coord.LOtoLL` | 9 lines at the top: a 3 × 3 grid with a 100 km step around (0, 0) — **or none, if the agent went to sleep before receiving anything from the mission (see `Z`)** |
 | `J` | `t`, real UTC date, action (`connexion` · `slot` · `deconnexion`), network id, name, ucid, side, slot (**as DCS gives it: `<pilot's slot>_2` is the second seat of a multi-seat aircraft**) — **the name is never empty** | hook: `onPlayerConnect`, `onPlayerChangeSlot`, `onPlayerDisconnect` |
 | `O` | `t`, `id_`, mission id or empty, category (`avion` · `helico` · `sol` · `mer` · `statique` · `arme`), type (`getTypeName`), name, coalition, country, group, player or empty, **weapon category (`desc.category`), missile category (`desc.missileCategory`), guidance (`desc.guidance`)** | when the object is first met, before its first `P`; **or, for an aircraft or helicopter that is born, at the birth event** |
@@ -26,13 +26,38 @@ east, `alt` is DCS's `y`. **The new fields of versions 2 and 4 were added at the
 | **`A`** | `t`, `id_`, moment (`debut` · `decollage` · `atterrissage` · `fin`), fuel (`getFuel`, three decimals), loadout (`getAmmo`: `type=number` separated by `;`, or empty) | **aircraft and helicopters only**: when announced, at each take-off, at each landing, and at their end (once); both modes |
 | `S` | real UTC date, `t`, average frames/s, longest interval between two frames in ms, ms spent in the agent on the hook side over the minute, longest poll in ms, tracked objects, lines written, bytes written | every real minute, **until the end of the mission, including after `Z`** |
 | **`Z`** | real UTC date, `t`, cause | **once only, when the agent goes to sleep** |
-| `F` | real UTC date, `t`, reason (**`fin`**), totals per line type | **once, at the end of the mission** |
+| `F` | real UTC date, `t`, reason (**`fin`** or **`partie`**), totals per line type, **cause** (`vide` or `duree` for the reason `partie`, empty for `fin`) | **once, at the end of the mission, or at the end of a part** |
 
 **Consistency rules.**
 - An `id_` has a `P` only after its `O`, and no more `P` after its `D`.
 - **After `Z`, no more `C`, `M`, `O`, `P`, `E`, `D`, `A` lines.** Only `S` and `J` continue, then `F`.
 - **`M` appears at most once, right after the `C` lines.** An `A` line concerns only an aircraft or helicopter `id_`; an `id_` has at most one `debut` and one `fin`.
 - `H` is the first line, `F` the last; `Z` appears at most once.
+- **A part is valid alone.** All the parts of a recording have the same `recording`; their `part` values are 1, 2, 3... without a gap; every part but the last ends with `F` reason `partie`, the last with reason `fin`.
+
+---
+
+## What changes with version 5
+
+Two fields are added at the end of the `H` line and one at the end of the `F` line, and `partie` ("part") becomes a reason of `F`: **a long recording is cut into parts, each part being a file of its own.** No other line type changes. A version 4 reader that reads a version 5 file sees an `H` with two fields too many, an `F` with one field too many and a reason `partie` it does not know: it must be updated (`H` and `F` are the only lines that differ).
+
+| | version 4 | version 5 |
+|---|---|---|
+| `H` | 9 fields, 2nd field `4`, agent `1.0.0` | **11 fields**, 2nd field **`5`**, agent **`1.1.0`**; at the end of the line: **`recording`** (the identifier of the recording, the same for all its parts: the name of the file of the **first** part, without `.rrlog`) and **`part`** (1, 2, 3...). A mission that is never cut has `part` = 1 |
+| `F` | 5 fields, reason `fin` | **6 fields**; the new last field is the **cause**, empty for the reason `fin`. New reason **`partie`**: the part is closed because it is cut (the recording goes on in the next file); causes `vide` and `duree` |
+
+**When the agent cuts.** At the turn of the real minute that writes the `S` line (it also runs while the mission is paused), never in the middle of an event: all that the mission has returned is first written into the part that closes.
+- **`vide`** (setting `VIDE_MIN`, 15 real minutes by default; `0` = never): at least one player has connected during the part, **no player is connected any more**, and this has lasted `VIDE_MIN` real minutes (UTC clock, not the mission time `t`: an empty DCS server pauses the mission, `t` stands still for days). A player who comes back before then cancels the count. The server itself (network id 1) is not a player. A part with no player connection is not cut for this cause.
+- **`duree`** (setting `DECOUPE_H`, 4 mission hours by default; `0` = never): the part has lasted `DECOUPE_H` hours of **mission** time: a safeguard for a very long, busy session.
+
+**What a new part starts with** (so that it can be read alone), at the same `t` (the mission time at the cut, often paused): the `H` line (`part` + 1, same `recording`), the 9 `C` lines and the `M` line (repeated as they were at the start), then a `J` line of action **`reprise`** (never `connexion`) for each player present at that moment, then, in `complet` mode, an `O` line and a first `P` line for **every tracked object still alive** (aircraft, helicopters, vehicles, ships, weapons in flight, and the scenery objects that still exist), in the order in which they were first announced. An announced object that no longer exists at that moment gets its `O` and, right after, its `D`. **What a new part does not repeat**: the `A` lines (they stay in the part where the moment happened), the earlier `E` lines, the `Z` line (a sleep continues in the part where it was written; the next part does not know it). In `evenements` mode, a new part starts with `H`, `C`, `M` and the `J` lines (no `O`, no `P`). The new part is opened at once and its `S` lines go on every real minute.
+
+**What the reader does with a part.** Read it **alone**: it is valid and complete (`H` first, `F` last, every `P` after its `O`, the `S` totals count the lines and bytes of this file). To follow a recording over time, **join its parts by `recording`, in the order of `part`**. The `J` `reprise` lines at the head of a part (other than the first) **restate** the players already connected: they are not connections, and a reader that counts connections or flights simply does not count them. `reprise` appears only in a part numbered 2 or more, before the first line that is not a head line (`H`, `C`, `M`, `J` `reprise`); it has the same fields as the other `J` lines. The upload counts a `connexion` **or** a `reprise` to decide that a file had players (a part cut by `duree` in the middle of a session has only `reprise` lines, and is sent). The last part of a recording ends with `F` reason `fin`, the others with reason `partie`. If DCS stops without closing the mission, the last part has no `F`, as before. **A part completes the recording, it does not replace it.** The parts of one `recording` are put end to end: part n continues part n − 1.
+- At the head of a part n ≥ 2, the `C` and `M` lines, the `O` lines, the `P` lines at the `t` of the cut and the `J` `reprise` lines **restate the state** (who is there, where, who is playing): they are neither births, nor connections, nor new movements. No `E` line is restated: an event is written once, in the part where it happens.
+- `F` of reason `partie` is **not** the end of the mission: nothing is deduced from it (neither a return nor a disconnection).
+- A flight can cross a cut (cause `duree`): it is one single flight. After a cut of cause `vide`, no player was there.
+
+**The upload** sends each part as soon as it is closed (it ends with an `F` line, whatever the reason), without waiting for the end of the mission.
 
 ---
 
@@ -192,7 +217,7 @@ These points complete the part “The `.rrlog` format, version 4” without cont
 - If the hook itself is down to the point of no longer being able to write, `Z` may be missing, and `S` and `J` stop: the agent says so in `dcs.log` (`[READYROOM]`).
 
 **`F` lines**
-- Written **only once, at the end of the mission**, reason `fin`, whether the agent slept or not. The “totals per line type” field has the form `H=1,C=9,J=13,O=307,P=24127,E=112,D=56,S=60,Z=0,M=1,A=21`: the lines written before the `F` line, `Z` included (`Z=0` or `Z=1`), then `M` and `A`, **at the end**.
+- Written **once per part**: reason `fin` at the end of the mission, reason `partie` (and a cause) when the agent cuts the recording (see “What changes with version 5”), whether the agent slept or not. The “totals per line type” field has the form `H=1,C=9,J=13,O=307,P=24127,E=112,D=56,S=60,Z=0,M=1,A=21`: the lines written before the `F` line, `Z` included (`Z=0` or `Z=1`), then `M` and `A`, **at the end**.
 - If DCS stops without closing the mission (crash), the file has no `F`; it remains readable up to the last poll (at most `RELEVE_S` seconds lost).
 
 **File**

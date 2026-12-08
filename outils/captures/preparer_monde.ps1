@@ -39,6 +39,9 @@ $rr = Join-Path $inst 'Logs\ReadyRoom'
 $hooks = Join-Path $inst 'Scripts\Hooks'
 New-Item -ItemType Directory -Force -Path (Join-Path $inst 'Config'), $rr, $hooks | Out-Null
 Copy-Item -LiteralPath (Join-Path $Paquet 'readyroom_agent.lua') -Destination (Join-Path $hooks 'readyroom_agent.lua')
+$agentDir = Join-Path $inst 'Scripts\ReadyRoom'
+New-Item -ItemType Directory -Force -Path $agentDir | Out-Null
+foreach ($f in 'readyroom_agent_noyau.lua', 'readyroom_agent_reglages.lua') { Copy-Item -LiteralPath (Join-Path $Paquet $f) -Destination (Join-Path $agentDir $f) }
 $corps = [byte[]](0x48, 0x0A)
 for ($k = 1; $k -le 45; $k++) {
     $nom = 'mission_{0:D2}.rrlog' -f $k

@@ -10,11 +10,28 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 - **Minor** (1.**x**.0): a new capability for the administrator or for the Ready Room.
 - **Patch** (1.0.**x**): fixes.
 
-The components of the package carry the version of the release: the hook `readyroom_agent.lua` (written in the first line of every recording), the upload script and its installer in `envoi\`, and the assistant (shown in its diagnostic). In `RRA-V1.0.0` all of them are at 1.0.0. The `.rrlog` format has its own number, currently 4 (`FORMAT_RRLOG_v4.md`), which is the second field of the first line of every recording.
+The components of the package carry the version of the release: the hook `readyroom_agent.lua` (written in the first line of every recording), the upload script and its installer in `envoi\`, and the assistant (shown in its diagnostic). In `RRA-V1.1.0` all of them are at 1.1.0. The `.rrlog` format has its own number, currently 5 (`FORMAT_RRLOG_v5.md`), which is the second field of the first line of every recording.
 
-## Unreleased
+## RRA-V1.1.0 — 2026-12-08
 
-English versions of the administrator's guide (`README_ADMIN.md`) and of the recording format (`FORMAT_RRLOG_v4.md`); the French originals are now `README_ADMIN.fr.md` and `FORMAT_RRLOG_v4.fr.md`.
+**Long recordings are cut into parts**
+- A recording is cut after `DECOUPE_H` mission hours (4 by default), or when players have been connected and none is left for `VIDE_MIN` real minutes (15 by default): an idle server no longer keeps one file open for days. `0` switches either cut off.
+- Each part reads alone (it restates the context, the players and the living objects) and ends with an `F` line of reason `partie`. The recording format is now version 5 (`FORMAT_RRLOG_v5.md`): `H` gains `recording` and `part`, `F` gains a cause.
+- The upload sends a closed part at its next pass, without waiting for the end of the mission.
+- A part starts by restating who is there (`J` of action `reprise`, never `connexion`): the parts complete the recording, they do not replace it. The upload counts a `connexion` or a `reprise` to decide that a file had players.
+
+**The upload reads every instance**
+- It now reads the `Logs\ReadyRoom\` folder of every DCS instance of the account (32 at most), names the instance in its log, and the assistant's diagnostic gives the totals per instance and the agent versions. A checkbox, "in all the instances", installs the agent in all of them.
+- Installing or updating while DCS runs is allowed: the new agent is loaded at the next DCS start; the running mission keeps its agent.
+
+**A loader, so that the next update no longer needs a DCS restart**
+- `Scripts\Hooks\readyroom_agent.lua` is now a small **loader** that almost never changes. The agent itself (the core, `readyroom_agent_noyau.lua`) and its settings (`readyroom_agent_reglages.lua`) live in `Scripts\ReadyRoom\` and are re-read **at the start of every mission**, never during one.
+- A missing, unreadable or broken core never reaches DCS: the loader writes a `[READYROOM]` line in `dcs.log` and keeps the previous core (or does nothing for that mission if there is none). An error raised by one of the core's callbacks does not stop the others. The line at the start of a mission gives the loader and the core versions.
+- The settings are no longer in the file that changes with each version: a setting changed is applied at the next mission. The assistant takes the settings of a 1.0.0 agent over (MODE and the others) and never touches settings already in place.
+- The assistant writes the core and the settings (through a temporary file, then a replacement), then the loader only if it is missing or its version changes; it says when each thing takes effect (the loader at the next start of DCS, the core at the next start of a mission). Uninstalling removes the three files and keeps the settings in the package's `corbeille` folder.
+- **This first installation still needs one DCS restart** (DCS reads `Scripts\Hooks` only at startup); it is the last one.
+
+English versions of the administrator's guide (`README_ADMIN.md`) and of the recording format (`FORMAT_RRLOG_v5.md`); the French originals are now `README_ADMIN.fr.md` and `FORMAT_RRLOG_v5.fr.md`.
 
 ## RRA-V1.0.0 — 2026-12-02
 

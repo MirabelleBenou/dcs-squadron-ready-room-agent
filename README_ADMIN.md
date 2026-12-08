@@ -1,8 +1,8 @@
-# Ready Room server agent — v1.0.0 — administrator's guide
+# Ready Room server agent — v1.1.0 — administrator's guide
 
 *[Version française](README_ADMIN.fr.md)*
 
-The agent is **a single file**, `readyroom_agent.lua`. During each mission it records positions, events (shots, kills…), connected players and its own load into a **local text file**. **The agent (the hook) still sends nothing** over the network. Sending the files to the Ready Room is a **separate, optional script** (§7), which only reads `Logs\ReadyRoom\` and posts the finished files to the Ready Room, over HTTPS: without it, nothing changes for you.
+The agent is **three small files**: a loader (`readyroom_agent.lua`, which goes in `Scripts\Hooks\` and almost never changes), the agent itself (`readyroom_agent_noyau.lua`, the "core") and its settings (`readyroom_agent_reglages.lua`); the last two go in `Scripts\ReadyRoom\`. The loader re-reads the core and the settings **at the start of every mission**: updating the agent no longer needs a DCS restart, only the first installation of the loader does. During each mission it records positions, events (shots, kills…), connected players and its own load into a **local text file**. **The agent (the hook) still sends nothing** over the network. Sending the files to the Ready Room is a **separate, optional script** (§7), which only reads `Logs\ReadyRoom\` and posts the finished files to the Ready Room, over HTTPS: without it, nothing changes for you.
 
 **What the agent does not do**
 - it does **not** modify `MissionScripting.lua` and does not disable any DCS protection;
@@ -37,8 +37,9 @@ What the assistant does not do: the upload at Windows shutdown (§7, point 5) re
 
 1. Locate the "Saved Games" folder of the server instance: `C:\Users\<account>\Saved Games\DCS.openbeta_server`.
 2. In that folder, open `Scripts\Hooks\`. If `Scripts` or `Hooks` does not exist, create them.
-3. Copy `readyroom_agent.lua` into it.
-4. **Restart DCS completely** (shut the server down, start it again). Hooks are only read at startup: simply changing mission is not enough.
+3. Copy `readyroom_agent.lua` (the loader) into it.
+4. Next to `Hooks`, create `Scripts\ReadyRoom\` and copy `readyroom_agent_noyau.lua` and `readyroom_agent_reglages.lua` into it. **Never put the core in `Scripts\Hooks\`**: DCS would load it on its own.
+5. **Restart DCS completely** (shut the server down, start it again). Hooks are only read at startup: simply changing mission is not enough. **This restart is the last one**: afterwards, a new core (and any change of the settings) is picked up at the start of the next mission, without restarting DCS.
 
 ## 2. Checking that it runs
 
@@ -58,7 +59,7 @@ The file is complete when its last line starts with `F`: it is **always the last
 
 ## 4. Setting, switching off, uninstalling
 
-The settings are in the `RR_CONFIG` block at the top of `readyroom_agent.lua` (open it with a text editor). **After any change, restart DCS completely.**
+The settings are in `Scripts\ReadyRoom\readyroom_agent_reglages.lua` (open it with a text editor). **A change takes effect at the start of the next mission, without restarting DCS** (the file is re-read only at the start of a mission, never during one). A missing line takes its default value; updating the agent never touches this file. If the file cannot be read, the previous settings keep serving (and `dcs.log` says so).
 
 | line | effect |
 |---|---|
@@ -68,12 +69,16 @@ The settings are in the `RR_CONFIG` block at the top of `readyroom_agent.lua` (o
 | `SEUIL_AIR_M = 2` | an aircraft that has not moved by more than 2 m is only sampled every `GARDE_AIR_S` seconds: leave as is |
 | `SEUIL_AIR_CAP = 2` | same for its heading, in degrees: leave as is |
 | `GARDE_AIR_S = 60` | seconds between two samples of a motionless aircraft: leave as is |
+| `DECOUPE_H = 4` | a recording is cut into parts of 4 mission hours at most (`0` = never cut on duration) |
+| `VIDE_MIN = 15` | when players have been connected and none is left for 15 real minutes, the recording is cut there, so that an idle server does not keep one file open for days (`0` = never cut on emptiness) |
 
-The other lines of `RR_CONFIG` set the sampling rates; leave them as they are unless the project says otherwise.
+The other lines of the file set the sampling rates; leave them as they are unless the project says otherwise.
+
+A cut closes the file (last line `F`, reason `partie`) and opens the next one at once, which can be read alone; the upload sends a closed part at its next pass, without waiting for the end of the mission. See `FORMAT_RRLOG_v5.md`.
 
 If a value is invalid, the agent notes it in `dcs.log` (`configuration invalide`, "invalid configuration") and stays inactive: it never disturbs DCS.
 
-**Uninstalling**: with the assistant, the **Uninstall** button (it asks what to remove: the task, the agent and, if you tick it, the upload configuration with the token and the recordings); or by hand, as before: delete `readyroom_agent.lua` from `Scripts\Hooks\`, then restart DCS. You can also delete the `Logs\ReadyRoom\` folder. If you installed the upload (§7), remove it too (§7, last point).
+**Uninstalling**: with the assistant, the **Uninstall** button (it asks what to remove: the task, the agent and, if you tick it, the upload configuration with the token and the recordings); the assistant removes the loader, the core and the settings (the settings are kept in the `corbeille` folder of the package); or by hand: delete `readyroom_agent.lua` from `Scripts\Hooks\` and the `Scripts\ReadyRoom\` folder, then restart DCS. You can also delete the `Logs\ReadyRoom\` folder. If you installed the upload (§7), remove it too (§7, last point).
 
 **Safeguard**: if the agent meets 5 failures in a row on the same side, it goes to sleep until the end of the mission: it writes a `Z` line with the cause, notes it in `dcs.log` with the prefix `[READYROOM]` (for example `[READYROOM] sommeil pour le reste de la mission : collecteur:pont muet`, "sleeping for the rest of the mission"), and stops the part of the agent that runs inside the mission. **It keeps measuring the load** (one `S` line per minute) and noting the players until the end of the mission, when the `F` line is written. If the bridge does not answer, it retries a few times (5 polls, one every 10 seconds), then tells you and steps aside. An error in the agent never reaches DCS.
 
@@ -100,12 +105,14 @@ Remember to retrieve it before the next DCS restart: `dcs.log` is replaced at ea
 The agent itself sends nothing. The upload is **a separate script**, `envoi\readyroom_envoi.ps1`, run by a **Windows scheduled task** (at startup, then every 5 minutes) and, if you set it up, at Windows shutdown. You can choose not to install it: everything else in this guide remains true.
 
 **What it sends, and nothing else**
-- it reads **the `Logs\ReadyRoom\` folder only** (not its subfolders) and posts each **finished** `.rrlog` file to the Ready Room, compressed, over **HTTPS**, with a **token specific to your server** (given by the air wing);
+- it reads **the `Logs\ReadyRoom\` folder of each DCS instance** of the account (the folders directly under `Saved Games` that have a `Logs\ReadyRoom` folder, 32 at most; links and junctions are ignored; an unreadable folder does not stop the pass; the key `saved_games` of the configuration gives the root, derived from `dossier` when absent), not their subfolders, and posts each **finished** `.rrlog` file to the Ready Room, compressed, over **HTTPS**, with a **token specific to your server** (given by the air wing);
 - a file is finished when its last line starts with `F`, or when it has not been modified for 15 minutes **and nobody is writing it any more** (at Windows shutdown, it is enough that nobody is writing it); a file still in progress is left for the next pass;
 - **a file in which no player connected is not sent**;
 - next to each processed file, it puts **a small marker** (one line of text): `.envoye` (received), `.sansjoueur` (skipped), `.refuse` (the Ready Room refused it: it is not sent again);
 - an upload that fails (network, Ready Room outage) is not marked: the file is sent again at the next pass;
 - it writes only these markers (in `Logs\ReadyRoom\`), its log and its lock (next to itself). **No other network call, no code downloaded, no elevation of rights, no module to install.** The token is written only once, in its configuration, and never in the log.
+
+The log names the instance on each line (`Instance\file`). You can install or update the agent while DCS is running: the assistant then says that the new agent will be loaded at the next DCS start and that the running mission keeps its agent version.
 
 **Installing**
 1. Put the `envoi\` folder **in a folder where the account that runs DCS can write** (the log and the lock are created there), for example under its profile: `C:\Users\<account>\ReadyRoomEnvoi\`. **Never under `Program Files`**, nor in `Scripts\Hooks\`.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Banc de l'assistant (versions 0.2.1 à 0.2.3) : joue chaque scenario et imprime le tableau.
+"""Banc de l'assistant (versions 0.2.1 à 0.2.3, puis 1.1.0) : joue chaque scenario et imprime le tableau.
 
 Usage : python3 -B portes_assistant.py            (PWSH = chemin de pwsh, par defaut `pwsh`)
 
@@ -30,6 +30,8 @@ import time
 ici = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(ici), "envoi"))
 from faux_serveur import FauxServeur  # noqa: E402
+sys.path.insert(0, ici)
+import masques_temps  # noqa: E402     # addendum 4 : le seul fragment dependant de l'instant dans la comparaison des diagnostics
 
 RACINE = os.environ.get("AGENT_RACINE") or os.path.dirname(os.path.dirname(ici))     # AGENT_RACINE=<copie> : jouer une autre copie (mutations)
 PWSH = os.environ.get("PWSH") or "pwsh"
@@ -157,7 +159,9 @@ class Monde:
     def _copie_paquet(self, dest):
         os.makedirs(os.path.join(dest, "envoi"), exist_ok=True)
         os.makedirs(os.path.join(dest, "assistant"), exist_ok=True)
-        shutil.copy(os.path.join(self.src, "readyroom_agent.lua"), dest)
+        for f in ("readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua"):
+            if os.path.exists(os.path.join(self.src, f)):       # la base 1.0.0 (diagnostic jumeau) n'a que le hook monolithique
+                shutil.copy(os.path.join(self.src, f), dest)
         for f in os.listdir(os.path.join(self.src, "envoi")):
             shutil.copy(os.path.join(self.src, "envoi", f), os.path.join(dest, "envoi"))
         shutil.copy(os.path.join(self.src, "ReadyRoom_Assistant.cmd"), dest)
@@ -230,17 +234,33 @@ class Monde:
 
     # ---- les fichiers du monde
     def hook_en_place(self, nom="DCS.server", version=None, mode=None):
-        d = os.path.join(self.inst_chemin(nom), "Scripts", "Hooks")
+        """L'agent en place dans une instance. Sans version (ou 1.1.0) : celui du paquet, au format 1.1.0 (le chargeur dans Scripts\\Hooks,
+        le noyau et les reglages dans Scripts\\ReadyRoom). Avec une autre version : l'agent MONOLITHIQUE 1.0.0 (banc/assistant/hook_1.0.0.lua),
+        sa ligne de version changee. mode : le reglage MODE (dans les reglages, ou dans le fichier monolithique). Rend le chemin du hook."""
+        inst = self.inst_chemin(nom)
+        d = os.path.join(inst, "Scripts", "Hooks")
         os.makedirs(d, exist_ok=True)
-        t = lire(os.path.join(self.paquet, "readyroom_agent.lua")).decode("latin-1")
-        if version:
-            t = t.replace('local RR_VERSION = "1.0.0"', 'local RR_VERSION = "%s"' % version)
-        if mode:
-            t = re.sub(r'(?m)^(\s*MODE\s*=\s*)"[a-z]+"', lambda m: m.group(1) + '"%s"' % mode, t, count=1)
         p = os.path.join(d, "readyroom_agent.lua")
-        with open(p, "wb") as f:
-            f.write(t.encode("latin-1"))
+        regle_mode = lambda t_: re.sub(r'(?m)^(\s*MODE\s*=\s*)"[a-z]+"', lambda m: m.group(1) + '"%s"' % mode, t_, count=1) if mode else t_
+        if version and version != "1.1.0":
+            t = lire(os.path.join(ici, "hook_1.0.0.lua")).decode("latin-1")
+            t = t.replace('local RR_VERSION = "1.0.0"', 'local RR_VERSION = "%s"' % version)
+            with open(p, "wb") as f:
+                f.write(regle_mode(t).encode("latin-1"))
+            pose_age(p, 3600)
+            return p
+        shutil.copy(os.path.join(self.paquet, "readyroom_agent.lua"), p)
         pose_age(p, 3600)
+        if not os.path.exists(os.path.join(self.paquet, "readyroom_agent_noyau.lua")):
+            return p                                           # paquet 1.0.0 : le hook est monolithique
+        da = os.path.join(inst, "Scripts", "ReadyRoom")
+        os.makedirs(da, exist_ok=True)
+        shutil.copy(os.path.join(self.paquet, "readyroom_agent_noyau.lua"), os.path.join(da, "readyroom_agent_noyau.lua"))
+        t = lire(os.path.join(self.paquet, "readyroom_agent_reglages.lua")).decode("latin-1")
+        with open(os.path.join(da, "readyroom_agent_reglages.lua"), "wb") as f:
+            f.write(regle_mode(t).encode("latin-1"))
+        pose_age(os.path.join(da, "readyroom_agent_noyau.lua"), 3600)
+        pose_age(os.path.join(da, "readyroom_agent_reglages.lua"), 3600)
         return p
 
     def config_paquet(self, **kw):
@@ -284,6 +304,8 @@ class Monde:
         i = re.escape(rel(self.sg, self.racine))      # sous le dossier Saved Games choisi, ou qu'il soit : jamais sous le seul profil
         return [p + r"/envoi/readyroom_envoi\.json", p + r"/diagnostic_\d{8}-\d{6}\.txt", p + r"/envoi/readyroom_envoi\.log",
                 i + r"/[^/]+/Scripts", i + r"/[^/]+/Scripts/Hooks", i + r"/[^/]+/Scripts/Hooks/readyroom_agent\.lua",
+                i + r"/[^/]+/Scripts/ReadyRoom", i + r"/[^/]+/Scripts/ReadyRoom/readyroom_agent_noyau\.lua", i + r"/[^/]+/Scripts/ReadyRoom/readyroom_agent_reglages\.lua",
+                p + r"/corbeille", p + r"/corbeille/readyroom_agent_reglages\.[^/]+\.lua",
                 i + r"/[^/]+/Logs/ReadyRoom"]
 
     def jouer(self, ops, supprimables=(), exiger_inchange=False, timeout=300):
@@ -630,7 +652,9 @@ s, diff = m.op([{"op": "installer", "instance": "DCS.server", "adresse": srv.adr
 r = s["sorties"][0]["r"] if s["ok"] else {"Ok": False, "Lignes": [s.get("erreur", "")], "Sonde": None}
 hook = os.path.join(inst, "Scripts", "Hooks", "readyroom_agent.lua")
 cfgp = os.path.join(m.paquet, "envoi", "readyroom_envoi.json")
-hook_ok = os.path.exists(hook) and lire(hook) == lire(os.path.join(m.paquet, "readyroom_agent.lua"))
+hook_ok = all(os.path.exists(a) and lire(a) == lire(os.path.join(m.paquet, b)) for a, b in (
+    (hook, "readyroom_agent.lua"), (os.path.join(inst, "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua"), "readyroom_agent_noyau.lua"),
+    (os.path.join(inst, "Scripts", "ReadyRoom", "readyroom_agent_reglages.lua"), "readyroom_agent_reglages.lua")))
 dossiers_ok = os.path.isdir(os.path.join(inst, "Scripts", "Hooks")) and os.path.isdir(os.path.join(inst, "Logs", "ReadyRoom"))
 brut = lire(cfgp) if os.path.exists(cfgp) else b""
 sans_bom = bool(brut) and not brut.startswith(b"\xef\xbb\xbf")
@@ -645,8 +669,8 @@ reg_ok = len(reg) == 1 and reg[0]["a"]["UserId"] == COMPTE and reg[0]["a"]["Logo
 sonde = r.get("Sonde") or {}
 sonde_ok = sonde.get("Verdict") == "jeton_accepte" and m.verifie_requetes(srv, 1) and not srv.vus
 ok = s["ok"] and r["Ok"] and hook_ok and dossiers_ok and sans_bom and cfg_juste and accepte and reg_ok and sonde_ok
-ajoute("installer", "instance sans Scripts\\Hooks ni Logs\\ReadyRoom, aucune configuration, jeton donné : hook copié à l'octet ; deux dossiers créés ; JSON UTF-8 sans BOM, accepté par la fonction commune, dossier juste, 30/15/90 ; installer_envoi.ps1 appelé une fois avec -Compte = le compte de session ; tâche enregistrée par lui (doublures)",
-       f"Ok {r['Ok']} ; hook à l'octet : {hook_ok} ; dossiers : {dossiers_ok} ; JSON sans BOM : {sans_bom}, dossier juste et 30/15/90 : {cfg_juste}, accepté : {accepte} ; "
+ajoute("installer", "instance sans Scripts\\Hooks ni Logs\\ReadyRoom, aucune configuration, jeton donné : chargeur, noyau et réglages copiés à l'octet ; deux dossiers créés ; JSON UTF-8 sans BOM, accepté par la fonction commune, dossier juste, 30/15/90 ; installer_envoi.ps1 appelé une fois avec -Compte = le compte de session ; tâche enregistrée par lui (doublures)",
+       f"Ok {r['Ok']} ; agent à l'octet (chargeur, noyau, réglages) : {hook_ok} ; dossiers : {dossiers_ok} ; JSON sans BOM : {sans_bom}, dossier juste et 30/15/90 : {cfg_juste}, accepté : {accepte} ; "
        f"Register-ScheduledTask : {len(reg)} appel(s), compte {reg[0]['a']['UserId'] if reg else None}, S4U {reg[0]['a']['LogonType'] if reg else None}, script du paquet : {reg_ok} ; "
        f"sonde : {sonde.get('Verdict')}, {len(srv.recus)} requête(s), rien gardé : {not srv.vus}" + ("" if s["ok"] else " ; ERREUR " + s.get("erreur", "")), ok)
 srv.arreter()
@@ -661,13 +685,16 @@ hook_av = m.hook_en_place(mode="evenements")
 s, diff = m.op([{"op": "installer", "instance": "DCS.server", "adresse": srv.adresse, "jeton": "", "agent": True, "envoi": True}])
 r = s["sorties"][0]["r"] if s["ok"] else {"Ok": False, "Lignes": []}
 cfg = json.load(open(os.path.join(m.paquet, "envoi", "readyroom_envoi.json"), encoding="utf-8"))
-pkt = lire(os.path.join(m.paquet, "readyroom_agent.lua")).split(b"\n")
-inst_h = lire(hook_av).split(b"\n")
+regl_p = os.path.join(inst, "Scripts", "ReadyRoom", "readyroom_agent_reglages.lua")
+pkt = lire(os.path.join(m.paquet, "readyroom_agent_reglages.lua")).split(b"\n")
+inst_h = lire(regl_p).split(b"\n")
 dif = [i for i in range(min(len(pkt), len(inst_h))) if pkt[i] != inst_h[i]]
-hook_mode = len(pkt) == len(inst_h) and len(dif) == 1 and b"MODE" in inst_h[dif[0]] and b'"evenements"' in inst_h[dif[0]]
+hook_mode = (len(pkt) == len(inst_h) and len(dif) == 1 and b"MODE" in inst_h[dif[0]] and b'"evenements"' in inst_h[dif[0]]
+             and lire(hook_av) == lire(os.path.join(m.paquet, "readyroom_agent.lua"))
+             and lire(os.path.join(inst, "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua")) == lire(os.path.join(m.paquet, "readyroom_agent_noyau.lua")))
 ok = s["ok"] and r["Ok"] and cfg["jeton"] == "JETON-A" and cfg["purge_jours"] == 10 and cfg["stable_min"] == 15 and cfg["borne_extinction_s"] == 90 and hook_mode
-ajoute("installer : garder", "configuration en place (jeton A, purge_jours 10) ; jeton vide ; hook en place en MODE = \"evenements\" : jeton A et purge_jours 10 gardés ; le hook copié ne diffère de celui du paquet que par la ligne MODE, \"evenements\"",
-       f"Ok {r['Ok']} ; jeton gardé : {cfg.get('jeton') == 'JETON-A'} ; purge_jours {cfg.get('purge_jours')} ; hook : {len(dif)} ligne(s) différente(s), MODE evenements : {hook_mode}" + ("" if s["ok"] else " ; ERREUR " + s.get("erreur", "")), ok)
+ajoute("installer : garder", "configuration en place (jeton A, purge_jours 10) ; jeton vide ; agent en place, réglages en MODE = \"evenements\" : jeton A et purge_jours 10 gardés ; les réglages en place ne sont pas touchés (ils ne diffèrent de ceux du paquet que par la ligne MODE, \"evenements\") ; chargeur et noyau comme ceux du paquet",
+       f"Ok {r['Ok']} ; jeton gardé : {cfg.get('jeton') == 'JETON-A'} ; purge_jours {cfg.get('purge_jours')} ; réglages : {len(dif)} ligne(s) différente(s), MODE evenements gardé et agent du paquet : {hook_mode}" + ("" if s["ok"] else " ; ERREUR " + s.get("erreur", "")), ok)
 srv.arreter()
 
 # ---- installer : refus (trois cas, rien d'écrit nulle part)
@@ -718,6 +745,168 @@ ajoute("installer : autre dossier", "tâche en place qui lance le script d'un au
        f"Ok {r['Ok']} ; jeton B repris : {cfg.get('jeton') == 'JETON-B'}, purge_jours {cfg.get('purge_jours')} ; nouvelle tâche sur le script du paquet : {bool(reg) and script_paquet in reg[0]['a']['Argument']} ; ancien dossier intact : {avant_ancien == apres_ancien} ; le résultat le dit : {dit_ancien}"
        + ("" if s["ok"] else " ; ERREUR " + s.get("erreur", "")), ok)
 srv.arreter()
+
+# ================================================================== version 1.1.0 : « dans toutes les instances »
+def monde_trois(langue="fr"):
+    """DCS.a (Config, agent 1.0.0 en MODE evenements), DCS.b (Scripts\\Hooks, agent 1.0.0), DCS.c (seulement Logs : pas une instance configurée)."""
+    mm = Monde(instances=("DCS.a",), langue=langue)
+    mm.ajoute_instance("DCS.a", avec_config=True)
+    mm.ajoute_instance("DCS.b")
+    mm.ajoute_instance("DCS.c")
+    mm.hook_en_place("DCS.a", version="1.0.0", mode="evenements")
+    mm.hook_en_place("DCS.b", version="1.0.0")
+    return mm
+
+
+def hook_de(mm, nom):
+    return os.path.join(mm.inst_chemin(nom), "Scripts", "Hooks", "readyroom_agent.lua")
+
+
+srv = serveur()
+m = monde_trois()
+m.processus()
+paquet_hook = lire(os.path.join(m.paquet, "readyroom_agent.lua"))
+# case décochée : l'instance choisie seule
+b_avant_0 = lire(hook_de(m, "DCS.b"))
+s0, _ = m.op([{"op": "installer", "instance": "DCS.a", "adresse": srv.adresse, "jeton": JETON, "agent": True, "envoi": False, "toutes": False}])
+b_apres_0 = lire(hook_de(m, "DCS.b"))
+seule_ok = s0["ok"] and s0["sorties"][0]["r"]["Ok"] and b_apres_0 == b_avant_0 and lire(hook_de(m, "DCS.a")) != b_avant_0
+# case cochée : agent et envoi
+s1, diff1 = m.op([{"op": "installer", "instance": "DCS.a", "adresse": srv.adresse, "jeton": JETON, "agent": True, "envoi": True, "toutes": True}])
+r1 = s1["sorties"][0]["r"] if s1["ok"] else {"Ok": False, "Lignes": [s1.get("erreur", "")]}
+ha, hb = lire(hook_de(m, "DCS.a")), lire(hook_de(m, "DCS.b"))
+pkt = lire(os.path.join(m.paquet, "readyroom_agent_reglages.lua")).split(b"\n")
+reg_a = lire(os.path.join(m.inst_chemin("DCS.a"), "Scripts", "ReadyRoom", "readyroom_agent_reglages.lua")).split(b"\n")
+reg_b = lire(os.path.join(m.inst_chemin("DCS.b"), "Scripts", "ReadyRoom", "readyroom_agent_reglages.lua")).split(b"\n")
+dif_a = [i for i in range(len(pkt)) if pkt[i] != reg_a[i]] if len(reg_a) == len(pkt) else [-1]
+mode_garde = len(dif_a) == 1 and b'"evenements"' in reg_a[dif_a[0]] and reg_b == pkt          # MODE repris de l'agent 1.0.0 dans DCS.a, valeurs par défaut dans DCS.b
+noyaux_ok = all(lire(os.path.join(m.inst_chemin(n), "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua")) == lire(os.path.join(m.paquet, "readyroom_agent_noyau.lua")) for n in ("DCS.a", "DCS.b"))
+pas_c = not os.path.exists(os.path.join(m.inst_chemin("DCS.c"), "Scripts"))
+lignes1 = "\n".join(r1["Lignes"])
+noyau_de = lambda n: os.path.join(m.inst_chemin(n), "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua")
+# DCS.a avait déjà le chargeur (posé par la case décochée) : il n'est pas réécrit, son noyau l'est ; DCS.b reçoit les deux
+rapporte = (noyau_de("DCS.a") in lignes1 and noyau_de("DCS.b") in lignes1 and hook_de(m, "DCS.b") in lignes1 and hook_de(m, "DCS.a") not in lignes1
+            and "déjà en place" in lignes1 and m.inst_chemin("DCS.c") not in lignes1)
+reg1 = [a for a in m.appels() if a["f"] == "Register-ScheduledTask"]
+cfgp = os.path.join(m.paquet, "envoi", "readyroom_envoi.json")
+cfg1 = json.load(open(cfgp, encoding="utf-8")) if os.path.exists(cfgp) else {}
+acc = config_acceptee([cfgp]) if os.path.exists(cfgp) else []
+ok = (seule_ok and s1["ok"] and r1["Ok"] and hb == paquet_hook and ha == paquet_hook and noyaux_ok and mode_garde and pas_c and rapporte and len(reg1) == 1
+      and cfg1.get("saved_games") == m.sg and cfg1.get("dossier") == os.path.join(m.inst_chemin("DCS.a"), "Logs", "ReadyRoom")
+      and bool(acc) and acc[0]["ok"] and acc[0]["sg"] == m.sg)
+ajoute("toutes les instances : pose et mise à jour", "trois instances (DCS.a Config + agent 1.0.0 en MODE evenements ; DCS.b Scripts\\Hooks + agent 1.0.0 ; DCS.c seulement Logs) : case décochée, DCS.b garde son agent ; case cochée : le chargeur, le noyau et les réglages du paquet sont posés dans DCS.a (MODE evenements repris de l'agent 1.0.0 dans les réglages) et DCS.b (réglages par défaut), pas dans DCS.c ; chacune est dite au RÉSULTAT ; une seule tâche, une seule configuration, avec saved_games = le dossier Saved Games, acceptée par la fonction commune",
+       f"décochée : DCS.b inchangé {seule_ok} ; cochée : Ok {r1['Ok']}, chargeur de DCS.a et DCS.b à l'octet du paquet {ha == paquet_hook and hb == paquet_hook}, noyaux {noyaux_ok}, MODE repris dans les réglages de DCS.a {mode_garde}, DCS.c sans Scripts {pas_c}, chemins au RÉSULTAT {rapporte} ; Register-ScheduledTask {len(reg1)} ; saved_games {cfg1.get('saved_games') == m.sg} ; acceptée {bool(acc) and acc[0]['ok']}" + ("" if s1["ok"] else " ; ERREUR " + s1.get("erreur", "")), ok)
+srv.arreter()
+
+# DCS en marche, mission en cours : la pose réussit et le résultat le dit (A3)
+det, ok = [], True
+for lg, attendu in (("fr", "sera chargé au prochain démarrage de DCS"), ("en", "will be loaded at the next start of DCS")):
+    mm = monde_trois(langue=lg)
+    mm.processus(("DCS_server", 2 * H))
+    s2, _ = mm.op([{"op": "installer", "instance": "DCS.a", "adresse": "", "jeton": "", "agent": True, "envoi": False, "toutes": True}])
+    r2 = s2["sorties"][0]["r"] if s2["ok"] else {"Ok": False, "Lignes": [s2.get("erreur", "")]}
+    texte2 = "\n".join(r2["Lignes"])
+    ok_ = (s2["ok"] and r2["Ok"] and attendu in texte2 and "1.0.0" in texte2 and "1.1.0" in texte2 and texte2.count(attendu) == 2
+           and lire(hook_de(mm, "DCS.b")) == paquet_hook)
+    ok = ok and ok_
+    det.append(f"{lg} : Ok {r2['Ok']}, la ligne « {attendu} » {texte2.count(attendu)} fois (une par instance), versions dites {'1.0.0' in texte2 and '1.1.0' in texte2}" + ("" if ok_ else " ; RÉSULTAT : " + texte2[:600].replace("\n", " / ")))
+ajoute("toutes les instances : DCS en marche", "DCS_server tourne (démarré il y a 2 h), agent 1.0.0 en place dans DCS.a et DCS.b : la pose réussit (rien ne la refuse ni ne la bloque), le RÉSULTAT dit, pour chaque instance et dans la langue de la fenêtre, que l'agent 1.1.0 sera chargé au prochain démarrage de DCS et que la mission en cours garde l'agent 1.0.0",
+       " ; ".join(det), ok)
+
+# ================================================================== addendum 2 : le chargeur
+def installer_agent(mm, instance="DCS.server", toutes=False):
+    s_, _ = mm.op([{"op": "installer", "instance": instance, "adresse": "", "jeton": "", "agent": True, "envoi": False, "toutes": toutes}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": False, "Lignes": [s_.get("erreur", "")]}
+    return s_["ok"] and r_["Ok"], "\n".join(r_["Lignes"])
+
+
+def fichiers_agent(mm, nom="DCS.server"):
+    inst_ = mm.inst_chemin(nom)
+    return (os.path.join(inst_, "Scripts", "Hooks", "readyroom_agent.lua"), os.path.join(inst_, "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua"),
+            os.path.join(inst_, "Scripts", "ReadyRoom", "readyroom_agent_reglages.lua"))
+
+
+# migration depuis un agent 1.0.0 monolithique : MODE et un réglage numérique repris, le reste aux valeurs par défaut
+m = Monde()
+m.processus()
+h_, n_, r_ = fichiers_agent(m)
+m.hook_en_place(version="1.0.0", mode="evenements")
+t_old = lire(h_).decode("latin-1")
+t_old = re.sub(r"(?m)^(\s*CADENCE_SOL\s*=\s*)30", lambda x: x.group(1) + "45", t_old, count=1)
+open(h_, "wb").write(t_old.encode("latin-1"))
+ok_i, txt = installer_agent(m)
+pkt = lire(os.path.join(m.paquet, "readyroom_agent_reglages.lua")).split(b"\n")
+rg = lire(r_).split(b"\n") if os.path.exists(r_) else []
+dif = [i for i in range(min(len(pkt), len(rg))) if pkt[i] != rg[i]]
+ok = (ok_i and len(pkt) == len(rg) and len(dif) == 2 and b'MODE' in rg[dif[0]] and b'"evenements"' in rg[dif[0]] and b"CADENCE_SOL" in rg[dif[1]] and b"= 45," in rg[dif[1]]
+      and lire(h_) == lire(os.path.join(m.paquet, "readyroom_agent.lua")) and lire(n_) == lire(os.path.join(m.paquet, "readyroom_agent_noyau.lua"))
+      and "MODE, CADENCE_SOL" in txt and "MODE" in txt)
+ajoute("chargeur : migration depuis 1.0.0", "agent 1.0.0 monolithique en place (MODE = evenements, CADENCE_SOL = 45) : le chargeur, le noyau et les réglages sont posés ; les réglages du paquet ne diffèrent que par ces deux lignes, repris de l'ancien agent, dites au RÉSULTAT",
+       f"Ok {ok_i} ; lignes différentes {len(dif)} ; MODE evenements {b'evenements' in (rg[dif[0]] if dif else b'')} ; RÉSULTAT dit « MODE, CADENCE_SOL » : {'MODE, CADENCE_SOL' in txt}", ok)
+
+# mise à jour 1.1.0 -> 1.1.0 bis : le noyau est remplacé, le chargeur et les réglages ne sont pas réécrits ; quand ça prend effet
+det, ok = [], True
+for lg, avant_dcs, attendu in (("fr", 1800, "sera chargé au prochain démarrage de mission"), ("en", 1800, "at the start of the next mission"),
+                              ("fr", 2 * H, "sera chargé au prochain démarrage de DCS"), ("en", 2 * H, "at the next start of DCS")):
+    mm = Monde(langue=lg)
+    mm.processus(("DCS_server", avant_dcs))      # le chargeur est posé il y a 1 h : DCS démarré il y a 30 min l'a lu, démarré il y a 2 h non
+    hh, nn, rr_ = fichiers_agent(mm)
+    mm.hook_en_place(mode="evenements")
+    tn = lire(os.path.join(mm.paquet, "readyroom_agent_noyau.lua")).decode("latin-1").replace('local RR_VERSION = "1.1.0"', 'local RR_VERSION = "1.1.1"')
+    open(os.path.join(mm.paquet, "readyroom_agent_noyau.lua"), "wb").write(tn.encode("latin-1"))
+    h_av, r_av, m_h, m_r = lire(hh), lire(rr_), os.stat(hh).st_mtime, os.stat(rr_).st_mtime
+    ok_i, txt = installer_agent(mm)
+    ok_ = (ok_i and lire(nn) == tn.encode("latin-1") and lire(hh) == h_av and os.stat(hh).st_mtime == m_h and lire(rr_) == r_av and os.stat(rr_).st_mtime == m_r
+           and attendu in txt and "1.1.1" in txt and "1.1.0" in txt and not os.path.exists(nn + ".tmp"))
+    if avant_dcs == 1800:
+        ok_ = ok_ and "dernier redémarrage" not in txt and "last restart" not in txt
+    ok = ok and ok_
+    det.append(f"{lg}/{avant_dcs // 60} min : Ok {ok_i}, noyau remplacé {lire(nn) == tn.encode('latin-1')}, chargeur non réécrit {lire(hh) == h_av and os.stat(hh).st_mtime == m_h}, réglages non touchés {lire(rr_) == r_av and os.stat(rr_).st_mtime == m_r}, « {attendu} » {attendu in txt}")
+ajoute("chargeur : mise à jour sans réécrire le chargeur", "agent 1.1.0 en place (réglages en MODE evenements), paquet en 1.1.0 bis, DCS en marche : le noyau est remplacé (fichier temporaire puis remplacement, aucun .tmp ne reste), le chargeur et les réglages ne sont ni réécrits ni touchés ; le RÉSULTAT dit que le noyau sera chargé au prochain démarrage de mission si DCS a lu le chargeur (démarré après sa pose), sinon au prochain démarrage de DCS ; en français et en anglais",
+       " ; ".join(det), ok)
+
+# l'état : chargeur sans noyau, et le chargeur posé après le démarrage de DCS
+m = Monde()
+m.processus(("DCS_server", 1800))
+hh, nn, rr_ = fichiers_agent(m)
+m.hook_en_place()
+os.remove(nn)
+s_, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+e1 = etat(s_, 0, "agent")
+m.hook_en_place()
+m.processus(("DCS_server", 2 * H))
+s_, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+e2 = etat(s_, 0, "agent")
+m.processus(("DCS_server", 1800))
+s_, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+e3 = etat(s_, 0, "agent")
+ok = (e1["Couleur"] == "orange" and "Noyau" in e1["Titre"] and e2["Couleur"] == "orange" and "edémarrez" in e2["Titre"] and e3["Couleur"] == "vert"
+      and any("Chargeur 1" in f and "1.1.0" in f for f in e3["Faits"]) and any("Réglages" in f for f in e3["Faits"]))
+ajoute("chargeur : états", "chargeur sans noyau : orange « Noyau de l'agent absent » ; chargeur posé après le démarrage de DCS : orange « Redémarrez DCS » ; agent complet, DCS démarré après la pose : vert, avec les faits « Chargeur 1 ; noyau 1.1.0 » et « Réglages »",
+       f"sans noyau : {e1['Couleur']} ({e1['Titre']}) ; DCS avant : {e2['Couleur']} ({e2['Titre']}) ; complet : {e3['Couleur']} ; faits {e3['Faits'][:4]}", ok)
+
+
+# le diagnostic à plusieurs instances
+m = monde_trois()
+m.processus(("DCS_server", 5 * H))
+m.hook_en_place("DCS.a")                       # DCS.a : agent du paquet ; DCS.b : 1.0.0
+m.config_paquet(adresse="http://127.0.0.1:9" + ROUTE, jeton=JETON, dossier=os.path.join(m.inst_chemin("DCS.a"), "Logs", "ReadyRoom"), saved_games=m.sg)
+m.rrlog("rr_a1.rrlog", "envoye", 3 * H, instance="DCS.a")
+m.rrlog("rr_a2.rrlog", "sansjoueur", 3 * H, instance="DCS.a")
+m.rrlog("rr_b1.rrlog", "envoye", 2 * H, instance="DCS.b")
+m.rrlog("rr_b2.rrlog", None, 2 * H, instance="DCS.b")
+m.tache()
+s3, _ = m.op([{"op": "etats", "instance": "DCS.a"}, {"op": "diagnostic", "instance": "DCS.a"}])
+ag3, en3 = etat(s3, 0, "agent"), etat(s3, 0, "envois")
+fa, fe = " | ".join(ag3["Faits"]), en3["Faits"]
+diag3 = s3["sorties"][1]["r"]["texte"] if s3["ok"] else ""
+ok = (s3["ok"] and "2 instance(s) sur 3 : DCS.a 1.1.0, DCS.b 1.0.0" in fa and "Pas à la version du paquet (1.1.0) : DCS.b 1.0.0" in fa
+      and ag3["Couleur"] == "orange" and ("d'autres instances" in ag3["Titre"] or "Redémarrez DCS" in ag3["Titre"]) and "version qui tourne (dernier enregistrement) : 0.2.0" in fa
+      and any(x.startswith("DCS.a : 1 envoyé(s), 1 écarté(s) sans joueur, 0 refusé(s), 0 en attente") for x in fe)
+      and any(x.startswith("DCS.b : 1 envoyé(s), 0 écarté(s) sans joueur, 0 refusé(s), 1 en attente") for x in fe)
+      and "DCS.b : 1 envoyé(s)" in diag3 and "Agent présent dans 2 instance(s) sur 3" in diag3)
+ajoute("toutes les instances : diagnostic", "trois instances, agent 1.1.0 dans DCS.a et 1.0.0 dans DCS.b, DCS démarré il y a 5 h, le dernier enregistrement de DCS.a (ouvert depuis) dit 0.2.0 ; DCS.a et DCS.b relevées : l'état « Agent (hook) » dit 2 instances sur 3 avec leurs versions, nomme DCS.b (pas à la version du paquet) et passe à l'orange ; il dit aussi la version posée et celle qui tourne ; « Derniers envois » donne une ligne de totaux par instance relevée ; tout cela figure dans le diagnostic",
+       f"agent : {ag3['Couleur']} « {ag3['Titre']} » ; faits agent {fa[-400:]} ; faits envois {[x for x in fe if x.startswith('DCS.')]}", ok)
 
 # ================================================================== sonde
 srv = serveur()
@@ -839,10 +1028,14 @@ scripts = {f: sha256_fichier(os.path.join(m.paquet, "envoi", f)) for f in ("read
 rrdir = rel(os.path.join(inst, "Logs", "ReadyRoom"), m.racine)
 hookrel = rel(hook, m.racine)
 cfgrel = rel(cfgp, m.racine)
+dir_agent = os.path.join(inst, "Scripts", "ReadyRoom")
+agentrel = [rel(os.path.join(dir_agent, f), m.racine) for f in ("readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua")] + [rel(dir_agent, m.racine)]
+sauve = os.path.join(m.paquet, "corbeille", "readyroom_agent_reglages.DCS.server.lua")
+regl_av = lire(os.path.join(dir_agent, "readyroom_agent_reglages.lua"))
 # 1. cases par défaut : tâche et agent
-s1, d1 = m.op([{"op": "desinstaller", "instance": "DCS.server"}], supprimables=[re.escape(hookrel)])
+s1, d1 = m.op([{"op": "desinstaller", "instance": "DCS.server"}], supprimables=[re.escape(hookrel)] + [re.escape(x) for x in agentrel])
 unreg = [a for a in m.appels() if a["f"] == "Unregister-ScheduledTask"]
-hook_retire1 = not os.path.exists(hook)
+hook_retire1 = not os.path.exists(hook) and not os.path.exists(dir_agent) and os.path.exists(sauve) and lire(sauve) == regl_av
 cfg_intacte1 = os.path.exists(cfgp)
 rr_intacts1 = os.path.exists(os.path.join(inst, "Logs", "ReadyRoom", "rr_a.rrlog")) and os.path.exists(os.path.join(inst, "Logs", "ReadyRoom", "rr_b.rrlog")) \
     and os.path.exists(os.path.join(inst, "Logs", "ReadyRoom", "rr_a.rrlog.envoye"))
@@ -855,14 +1048,14 @@ m.ecrire_monde()
 m.hook_en_place()
 m.tache()
 s2, d2 = m.op([{"op": "desinstaller", "instance": "DCS.server", "tache": True, "agent": True, "config": True, "enregistrements": True}],
-              supprimables=[re.escape(hookrel), re.escape(cfgrel), re.escape(rrdir) + r"/rr_[ab]\.rrlog(\.(envoye|sansjoueur|refuse))?"])
+              supprimables=[re.escape(hookrel)] + [re.escape(x) for x in agentrel] + [re.escape(cfgrel), re.escape(rrdir) + r"/rr_[ab]\.rrlog(\.(envoye|sansjoueur|refuse))?"])
 r2 = s2["sorties"][0]["r"] if s2["ok"] else {"Lignes": []}
 reste = sorted(os.listdir(os.path.join(inst, "Logs", "ReadyRoom")))
 intacts = all(sha256_fichier(os.path.join(m.paquet, "envoi", f)) == h for f, h in scripts.items())
 ok2 = (s2["ok"] and not os.path.exists(hook) and not os.path.exists(cfgp) and reste == ["notes.txt"] and intacts
        and any("gpedit.msc" in l for l in r2["Lignes"]) and len([a for a in m.appels() if a["f"] == "Unregister-ScheduledTask"]) == 2)
-ajoute("désinstaller", "cases par défaut ; puis les quatre cochées : tâche retirée par -Desinstaller, hook retiré, configuration et .rrlog intacts ; puis configuration et .rrlog supprimés, rien d'autre",
-       f"défaut : {len(unreg)} retrait(s) de la tâche par -Desinstaller, hook retiré {hook_retire1}, configuration intacte {cfg_intacte1}, .rrlog et marqueurs intacts {rr_intacts1} ; "
+ajoute("désinstaller", "cases par défaut ; puis les quatre cochées : tâche retirée par -Desinstaller, chargeur, noyau et dossier de l'agent retirés, réglages sauvegardés à l'identique dans corbeille\\ du paquet, configuration et .rrlog intacts ; puis configuration et .rrlog supprimés, rien d'autre",
+       f"défaut : {len(unreg)} retrait(s) de la tâche par -Desinstaller, agent retiré et réglages sauvegardés {hook_retire1}, configuration intacte {cfg_intacte1}, .rrlog et marqueurs intacts {rr_intacts1} ; "
        f"quatre cochées : 2e retrait de la tâche {len([a for a in m.appels() if a['f'] == 'Unregister-ScheduledTask']) == 2}, configuration retirée {not os.path.exists(cfgp)}, dossier des enregistrements après : {reste}, "
        f"scripts d'envoi intacts : {intacts}, rappel gpedit.msc : {any('gpedit.msc' in l for l in r2['Lignes'])}",
        ok1 and ok2)
@@ -909,7 +1102,8 @@ six_en = ["Agent (hook)", "Upload", "Scheduled task", "Ready Room", "Recent uplo
 
 
 def norm(t_):
-    return [l.rstrip() for l in t_.replace("\r\n", "\n").split("\n") if l.strip() and not l.startswith("Date (UTC)")]
+    # addendum 4 : trois passages successifs (geste, -Diagnostic, fichier) : l'age du dernier enregistrement peut changer de minute entre eux (meme masque que la porte « identique a la base »)
+    return masques_temps.masquer([l.rstrip() for l in t_.replace("\r\n", "\n").split("\n") if l.strip() and not l.startswith("Date (UTC)")])
 
 
 meme_texte = bool(norm(out_fr)) and norm(out_fr) == norm(texte_fen) and norm(fichier_txt.lstrip("\ufeff")) == norm(texte_fen)
@@ -972,7 +1166,7 @@ ajoute("crédit", "la ligne d'attribution de la LICENSE (avec l'adresse du dép�
        credit_textes and credit_fenetre and credit_diag)
 
 # ================================================================== intouchables
-INTOUCHABLES = ["readyroom_agent.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v4.fr.md"]
+INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v5.fr.md"]
 sha_base = json.load(open(os.path.join(ici, "sha256_base.json"), encoding="utf-8")) if os.path.exists(os.path.join(ici, "sha256_base.json")) else {}
 src = sorted(f for f in os.listdir(os.path.join(RACINE, "banc", "src")))
 ecarts_i = []
@@ -982,7 +1176,7 @@ for f in INTOUCHABLES + ["banc/src/" + x for x in src]:
     mesures[f] = h
     if sha_base.get(f) != h:
         ecarts_i.append(f)
-ajoute("intouchables", "readyroom_agent.lua, ReadyRoom_Assistant.cmd, banc/src/*, envoi/*, FORMAT_RRLOG_v4.fr.md identiques à la base (sha256)",
+ajoute("intouchables", "readyroom_agent.lua, ReadyRoom_Assistant.cmd, banc/src/*, envoi/*, FORMAT_RRLOG_v5.fr.md identiques à la base (sha256) ; la base 1.1.0 est celle de la tête du lot (les fichiers changés à dessein par le lot ag-envoi-multi-decoupe : agent, sources, envoi, format v5) ; elle se met à jour avec le commit qui les change",
        f"{len(mesures)} fichiers comparés ; écarts : {ecarts_i or 'aucun'}", not ecarts_i and len(sha_base) == len(mesures))
 
 # ================================================================== le design de la fenêtre : portes sur les textes, la marque, la langue, le diagnostic
@@ -1175,7 +1369,12 @@ def diag_jumeau(src):
         p = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", os.path.join(mm.paquet, "assistant", "assistant.ps1"), "-Diagnostic", "-Compte", COMPTE, "-Langue", lg],
                            cwd=mm.cwd, env=mm.env(), capture_output=True, timeout=300)
         sortie = (p.stdout + p.stderr).decode("utf-8", "replace").replace(mm.racine, "<MONDE>")
-        res[lg] = (p.returncode, [l.rstrip() for l in sortie.replace("\r\n", "\n").split("\n") if not l.startswith("Date (UTC)")])
+        if src == RACINE:
+            sortie = sortie.replace("1.1.0", "1.0.0")     # version 1.1.0 : le numéro de version (assistant, agent du paquet et agent posé) diffère de la base
+        # addendum 2 : l'agent 1.1.0 est un chargeur + un noyau + des réglages ; son état dit en plus le chargeur et les réglages (deux faits, absents de la base)
+        # addendum 4 : l'age du dernier enregistrement (« il y a 3 h 00 » / « 3 h 01 ») depend de l'instant ; masque nomme, voir masques_temps.py
+        res[lg] = (p.returncode, masques_temps.masquer([l.rstrip() for l in sortie.replace("\r\n", "\n").split("\n")
+                                                        if not l.startswith("Date (UTC)") and not (src == RACINE and re.search(r"Chargeur 1 ; noyau|Loader 1; core|R[ée]glages : |Settings: ", l))]))
     return res
 
 
@@ -1185,13 +1384,20 @@ if base:
     apres_d = diag_jumeau(RACINE)
     ident = {lg: avant_d[lg] == apres_d[lg] for lg in ("fr", "en")}
     h_ = {lg: hashlib.sha256("\n".join(apres_d[lg][1]).encode("utf-8")).hexdigest()[:12] for lg in ("fr", "en")}
-    ajoute("diagnostic : identique à la base", f"-Diagnostic (fr et en) sur deux mondes jumeaux, l'un copié de la base (arbre {BASE_ARBRE[:7]}), l'autre de l'arbre éprouvé : même code de sortie, mêmes lignes (hors date), crédit en 2e ligne",
+    masque_vu = {lg: (sum(masques_temps.JETON_AGE in l for l in avant_d[lg][1]), sum(masques_temps.JETON_AGE in l for l in apres_d[lg][1])) for lg in ("fr", "en")}
+    ajoute("diagnostic : identique à la base", f"-Diagnostic (fr et en) sur deux mondes jumeaux, l'un copié de la base (arbre {BASE_ARBRE[:7]}), l'autre de l'arbre éprouvé : même code de sortie, mêmes lignes (hors date ; le numéro de version 1.1.0 lu comme 1.0.0, et les deux faits « Chargeur… » et « Réglages… » de l'agent 1.1.0 écartés : les seules différences admises de la version 1.1.0), crédit en 2e ligne ; l'âge du dernier enregistrement (3 h 00 à 3 h 05) masqué : le seul fragment qui dépend de l'instant (addendum 4), masque présent dans chaque sortie",
            f"base obtenue par {d_base} ; codes base {avant_d['fr'][0]}/{avant_d['en'][0]}, éprouvé {apres_d['fr'][0]}/{apres_d['en'][0]} ; lignes fr {len(apres_d['fr'][1])} identiques : {ident['fr']}, "
-           f"en {len(apres_d['en'][1])} identiques : {ident['en']} ; empreintes des sorties éprouvées (12 car.) : {h_} ; 2e ligne = crédit : {all(len(x[1]) > 1 and x[1][1] == CREDIT for x in apres_d.values())}",
-           all(ident.values()) and avant_d["fr"][0] == 0 and avant_d["en"][0] == 0 and len(apres_d["fr"][1]) > 20 and all(len(x[1]) > 1 and x[1][1] == CREDIT for x in apres_d.values())
+           f"en {len(apres_d['en'][1])} identiques : {ident['en']} ; empreintes des sorties éprouvées (12 car.) : {h_} ; 2e ligne = crédit : {all(len(x[1]) > 1 and x[1][1] == CREDIT for x in apres_d.values())} ; masque de l'âge vu (base, éprouvé) : {masque_vu}",
+           all(ident.values()) and all(a >= 1 and a == b for a, b in masque_vu.values()) and avant_d["fr"][0] == 0 and avant_d["en"][0] == 0 and len(apres_d["fr"][1]) > 20 and all(len(x[1]) > 1 and x[1][1] == CREDIT for x in apres_d.values())
            and sha256_fichier(os.path.join(base, "assistant", "assistant.ps1")) != sha256_fichier(os.path.join(RACINE, "assistant", "assistant.ps1")))
 else:
     ajoute("diagnostic : identique à la base", f"-Diagnostic comparé à celui du commit de base {BASE_SHA[:7]}", d_base, False)
+
+# addendum 4 : le masque de l'âge, sous un décalage d'horloge simulé de part et d'autre d'une minute (les deux diagnostics à 3 h 00 et 3 h 01 passent ; une vraie différence échoue)
+essais_t = masques_temps.essai()
+ajoute("diagnostic : horloge", "deux diagnostics séparés par un changement de minute (3 h 00 / 3 h 01, fr et en) comparés égaux ; un âge hors de 3 h 00 à 3 h 05, une autre ligne ou une autre valeur reste une différence",
+       f"{sum(1 for _, v in essais_t if v)}/{len(essais_t)} cas : " + " ; ".join(n for n, v in essais_t if not v) if not all(v for _, v in essais_t) else f"{len(essais_t)}/{len(essais_t)} cas OK",
+       all(v for _, v in essais_t))
 
 # ================================================================== la porte « ce qu'il touche », complétée
 tout_texte = "\n".join(TEXTE_VU)
@@ -1207,7 +1413,7 @@ for i, (p_, a_, m_, v_) in enumerate(lignes):
 for d in TMPS:
     shutil.rmtree(d, ignore_errors=True)
 ORDRE = ["syntaxe", "5.1", "encodage", "textes", "instances", "saved games", "agent", "adresse", "installer", "installer : garder", "installer : refus", "installer : autre dossier",
-         "sonde", "tâche", "envois", "extinction", "passe", "désinstaller", "diagnostic", "diagnostic : identique à la base", "crédit", "design : clés de textes", "design : adresses des liens", "design : rien d'encodé",
+         "sonde", "tâche", "envois", "extinction", "passe", "désinstaller", "diagnostic", "diagnostic : identique à la base", "diagnostic : horloge", "crédit", "design : clés de textes", "design : adresses des liens", "design : rien d'encodé",
          "design : marque", "design : langue choisie", "design : fenêtre", "design : boutons et crédit", "ce qu'il touche", "interdits", "presse-papiers", "intouchables"]
 ordre_init = [x[0] for x in lignes]
 lignes.sort(key=lambda l: (ORDRE.index(l[0]) if l[0] in ORDRE else 100 + ordre_init.index(l[0])))

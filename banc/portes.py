@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evalue les portes (versions 0.1.3 et 0.2.0) sur les runs du banc et imprime le tableau.
+"""Evalue les portes (versions 0.1.3, 0.2.0 et 1.1.0) sur les runs du banc et imprime le tableau.
 
 Usage : python3 portes.py <agent.lua> <dossier_des_runs>
 Le dossier contient un sous-dossier par profil (ref, pont_direct, pont_muet, evenements, eteint, panne_unite,
@@ -15,11 +15,13 @@ import tempfile
 
 ici = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ici)
-from valider_rrlog import valider  # noqa: E402
+from valider_rrlog import valider, valider_enregistrement  # noqa: E402
 
 agent, racine = sys.argv[1], sys.argv[2]
 PROFILS = ["ref", "pont_direct", "pont_muet", "evenements", "eteint", "panne_unite", "panne_collecteur",
-           "deux_missions", "tampon", "paquets", "cfg_air_m", "cfg_air_cap", "cfg_garde"]
+           "deux_missions", "tampon", "paquets", "cfg_air_m", "cfg_air_cap", "cfg_garde",
+           "decoupe_ref", "decoupe", "decoupe_zero", "decoupe_evenements_ref", "decoupe_evenements", "vide", "vide_retour", "sans_joueur",
+           "cfg_decoupe", "cfg_vide", "chargeur_noyaux", "chargeur_casse", "chargeur_absent", "chargeur_remplace", "chargeur_reglages", "chargeur_rappel"]
 lignes = []  # (porte, attendu, mesure, verdict)
 
 
@@ -84,18 +86,21 @@ OBUS = ["500", "440", "440", "380", "380", "320"]
 EV_RAFALE = ("S_EVENT_SHOOTING_START", "S_EVENT_SHOOTING_END")
 
 # ------------------------------------------------------------ syntaxe
-src = open(agent, encoding="utf-8").read()
+noyau = os.path.join(os.path.dirname(os.path.abspath(agent)), "readyroom_agent_noyau.lua")
+reglages_f = os.path.join(os.path.dirname(os.path.abspath(agent)), "readyroom_agent_reglages.lua")
+src = open(noyau, encoding="utf-8").read()
 debut = src.index("local RR_COLLECTOR = [=====[\n") + len("local RR_COLLECTOR = [=====[\n")
 fin = src.index("]=====]\n", debut)
 collecteur = src[debut:fin]
 with tempfile.NamedTemporaryFile("w", suffix=".lua", delete=False, encoding="utf-8") as t:
     t.write(collecteur)
-ok1, e1 = luac(agent)
+ok1, e1 = luac(noyau)
+okc, ec = luac(agent)
 ok2, e2 = luac(t.name)
 os.unlink(t.name)
 ok3 = "]====]" not in collecteur and "]=====]" not in collecteur
-ajoute("syntaxe", "luac5.1 -p : agent ET collecteur extrait",
-       f"agent {'ok' if ok1 else e1} ; collecteur {'ok' if ok2 else e2} ; enveloppe {'ok' if ok3 else 'terminateur present'}",
+ajoute("syntaxe", "luac5.1 -p : chargeur, noyau ET collecteur extrait",
+       f"chargeur {'ok' if okc else ec} ; noyau {'ok' if ok1 else e1} ; collecteur {'ok' if ok2 else e2} ; enveloppe {'ok' if ok3 else 'terminateur present'}",
        ok1 and ok2 and ok3)
 
 # ------------------------------------------------------------ validateur v4, tous les fichiers de tous les profils
@@ -107,18 +112,19 @@ for pr in PROFILS:
         ne += len(er)
         if er and not prem:
             prem = f" ({pr} : {er[0]})"
-ajoute("validateur v4", "aucune erreur, sur tous les fichiers de tous les profils",
+ajoute("validateur v5", "aucune erreur, sur tous les fichiers de tous les profils",
        f"{ne} erreur(s) sur {nf} fichier(s){prem}", ne == 0 and nf > 0)
 
 # ------------------------------------------------------------ reconstruction
 with tempfile.TemporaryDirectory() as td:
-    sortie = os.path.join(td, "agent_reconstruit.lua")
-    rc = subprocess.run([sys.executable, "-B", os.path.join(ici, "construire_agent.py"), sortie], capture_output=True, text=True)
+    rc = subprocess.run([sys.executable, "-B", os.path.join(ici, "construire_agent.py"), td], capture_output=True, text=True)
     if rc.returncode == 0:
-        identique = open(sortie, "rb").read() == open(agent, "rb").read()
+        identique = (open(os.path.join(td, "readyroom_agent.lua"), "rb").read() == open(agent, "rb").read()
+                     and open(os.path.join(td, "readyroom_agent_noyau.lua"), "rb").read() == open(noyau, "rb").read()
+                     and open(os.path.join(td, "readyroom_agent_reglages.lua"), "rb").read() == open(reglages_f, "rb").read())
     else:
         identique = False
-ajoute("reconstruction", "construire_agent.py redonne readyroom_agent.lua a l'octet",
+ajoute("reconstruction", "construire_agent.py redonne readyroom_agent.lua (chargeur), readyroom_agent_noyau.lua et readyroom_agent_reglages.lua a l'octet",
        "identique" if identique else "different", identique)
 
 # ------------------------------------------------------------ reference
@@ -144,9 +150,10 @@ if r:
     hczf = (c.get("H"), c.get("C"), c.get("Z", 0), c.get("F"))
     h = de_type(r, "H")[0]
     ftot = de_type(r, "F")[0][4]
-    ajoute("H / C / Z / F", "1 / 9 / 0 / 1, F raison fin et totaux finissant par ,M=1,A=21, H version 4 et agent 1.0.0",
-           f"{hczf[0]} / {hczf[1]} / {hczf[2]} / {hczf[3]}, F raison {fin_raison(r)!r} totaux ...{ftot[-12:]}, H version {h[2]!r} agent {h[3]!r}",
-           hczf == (1, 9, 0, 1) and fin_raison(r) == "fin" and ftot.endswith(",M=1,A=21") and h[2] == "4" and h[3] == "1.0.0")
+    ajoute("H / C / Z / F", "1 / 9 / 0 / 1, F raison fin et totaux finissant par ,M=1,A=21, H version 5 et agent 1.1.0, deux champs de fin (enregistrement = nom du fichier, partie 1), F à 6 champs dont la cause vide",
+           f"{hczf[0]} / {hczf[1]} / {hczf[2]} / {hczf[3]}, F raison {fin_raison(r)!r} totaux ...{ftot[-12:]}, H version {h[2]!r} agent {h[3]!r} enregistrement {h[9]!r} partie {h[10]!r}",
+           hczf == (1, 9, 0, 1) and fin_raison(r) == "fin" and ftot.endswith(",M=1,A=21") and h[2] == "5" and h[3] == "1.1.0"
+           and len(h) == 11 and h[10] == "1" and h[9] + ".rrlog" == os.path.basename(rrlogs("ref")[0]) and len(de_type(r, "F")[0]) == 6 and de_type(r, "F")[0][5] == "")
 
     # aeronefs au parking et qui roule
     def p_de(nom):
@@ -388,6 +395,7 @@ def masque(c):
     c = list(c)
     if c[0] == "H":
         c[8] = "*"
+        c[9] = "*"
     elif c[0] == "J":
         c[2] = "*"
     elif c[0] in ("S", "F", "Z"):
@@ -552,6 +560,264 @@ for pr in PROFILS:
                 mauvais.append(f"{pr}:{v}")
 ajoute("noms globaux", "ni RR ni RR_CFG dans l'environnement de la mission ; RRAGENT et RRAGENT_CFG y sont",
        f"{vus} mission(s) avec collecteur : " + ("toutes conformes" if not mauvais else "; ".join(mauvais)), vus > 0 and not mauvais)
+
+
+# ------------------------------------------------------------ v1.1.0 : la coupe en parties
+def parties(profil):
+    fs = rrlogs(profil)
+    erreurs, ps = valider_enregistrement(fs) if fs else (["aucun fichier"], [])
+    return erreurs, ps
+
+
+def lignes_de(ps, ty):
+    return [x for p in ps for x in p[3]["rows"] if x[0] == ty]
+
+
+def reprise_ok(ps):
+    """Chaque objet encore vivant a la fin d'une partie (O sans D) a, dans la suivante, son O et un P au meme t, au debut."""
+    mauvais = []
+    for a, b in zip(ps, ps[1:]):
+        ra, rb = a[3]["rows"], b[3]["rows"]
+        vivants = {x[2] for x in ra if x[0] == "O"} - {x[2] for x in ra if x[0] == "D"}
+        o_b = {x[2]: x for x in rb if x[0] == "O"}
+        premier_p = {}
+        for x in rb:
+            if x[0] == "P" and x[2] not in premier_p:
+                premier_p[x[2]] = x
+        t_cut = {o_b[i][1] for i in vivants if i in o_b}
+        mauvais += [f"p{b[0]}: {i} sans O" for i in vivants if i not in o_b]
+        mauvais += [f"p{b[0]}: {i} sans P" for i in vivants if i in o_b and i not in premier_p and not any(x[0] == "D" and x[2] == i for x in rb)]
+        mauvais += [f"p{b[0]}: {i} P a t={premier_p[i][1]} et O a t={o_b[i][1]}" for i in vivants if i in o_b and i in premier_p and premier_p[i][1] != o_b[i][1]]
+        if len(t_cut) > 1:
+            mauvais.append(f"p{b[0]}: t de reprise differents {sorted(t_cut)[:3]}")
+        # la partie commence par H, 9 C, M (les J et la reprise viennent apres)
+        if [x[0] for x in rb[:11]] != ["H"] + ["C"] * 9 + ["M"]:
+            mauvais.append(f"p{b[0]}: debut {[x[0] for x in rb[:11]]}")
+    return mauvais
+
+
+def chaine_ok(ps, causes):
+    """F raison partie (cause dans `causes`) sauf la derniere (fin, cause vide) ; meme identifiant ; parties 1, 2, 3."""
+    ok = len(ps) >= 2
+    for k, p in enumerate(ps):
+        f = p[3]["rows"][-1]
+        if k < len(ps) - 1:
+            ok = ok and f[3] == "partie" and f[5] in causes
+        else:
+            ok = ok and f[3] == "fin" and f[5] == ""
+    return ok and len({p[1] for p in ps}) == 1 and [p[0] for p in ps] == list(range(1, len(ps) + 1))
+
+
+from collections import Counter  # noqa: E402
+
+# DECOUPE_H seul, mode complet
+e_ref, p_ref = parties("decoupe_ref")
+e_d, ps_d = parties("decoupe")
+if ps_d and p_ref:
+    somme_e = Counter(tuple(x) for x in lignes_de(ps_d, "E")) == Counter(tuple(x) for x in lignes_de(p_ref, "E"))
+    somme_a = len(lignes_de(ps_d, "A")) == len(lignes_de(p_ref, "A"))
+    mq = reprise_ok(ps_d)
+    ok = (not e_ref and not e_d and len(ps_d) >= 3 and chaine_ok(ps_d, ("duree",)) and somme_e and len(lignes_de(ps_d, "E")) == 112
+          and not mq and all(not p[3]["erreurs"] for p in ps_d) and len(p_ref) == 1)
+    ajoute("découpe : DECOUPE_H (complet)", "DECOUPE_H = 0,5 sur 6 000 s : au moins 3 parties, chacune valide seule ; F raison partie (cause duree) sauf la dernière (fin, cause vide) ; même enregistrement, parties 1, 2, 3… ; chaque objet vivant à la fin d'une partie a, au début de la suivante (H, 9 C, M, puis), son O et un P au même t ; la somme des E (ligne à ligne) égale celle du même scénario sans coupe : 112",
+           f"{len(ps_d)} parties ({[p[0] for p in ps_d]}) ; erreurs {len(e_d)} {e_d[:2]} ; chaîne conforme : {chaine_ok(ps_d, ('duree',))} ; E par partie {[len([x for x in p[3]['rows'] if x[0] == 'E']) for p in ps_d]}, somme identique à la référence : {somme_e} ; A {len(lignes_de(ps_d, 'A'))}/{len(lignes_de(p_ref, 'A'))} ; reprise : {mq[:3] or 'conforme'}", ok)
+else:
+    ajoute("découpe : DECOUPE_H (complet)", "des parties", "aucun fichier", False)
+
+# DECOUPE_H = 0 et VIDE_MIN = 0 : un seul fichier, identique au run ref hors H
+rz = un("decoupe_zero")[0]
+rr_ = un("ref")[0]
+if rz and rr_:
+    a = [masque(c) for c in rz["rows"] if c[0] != "H"]
+    b = [masque(c) for c in rr_["rows"] if c[0] != "H"]
+    diff = next((i + 1 for i, (x, y) in enumerate(zip(a, b)) if x != y), None)
+    hz = de_type(rz, "H")[0]
+    ok = len(a) == len(b) and diff is None and not rz["erreurs"] and hz[10] == "1" and fin_raison(rz) == "fin"
+    ajoute("découpe : DECOUPE_H = 0", "DECOUPE_H = 0 et VIDE_MIN = 0 : un seul fichier, identique ligne à ligne au run ref hors la ligne H",
+           f"{len(rrlogs('decoupe_zero'))} fichier ; {len(a)} lignes hors H / {len(b)} ; " + (f"1re différence ligne {diff}" if diff else "identiques"), ok and len(rrlogs("decoupe_zero")) == 1)
+else:
+    ajoute("découpe : DECOUPE_H = 0", "1 fichier", "fichier manquant", False)
+
+# mode evenements coupé aussi
+e_er, p_er = parties("decoupe_evenements_ref")
+e_e, ps_e = parties("decoupe_evenements")
+if ps_e and p_er:
+    somme_e = Counter(tuple(x) for x in lignes_de(ps_e, "E")) == Counter(tuple(x) for x in lignes_de(p_er, "E"))
+    ok = (not e_er and not e_e and len(ps_e) >= 3 and chaine_ok(ps_e, ("duree",)) and somme_e and not lignes_de(ps_e, "P") and not lignes_de(ps_e, "O")
+          and all([x[0] for x in p[3]["rows"][:11]] == ["H"] + ["C"] * 9 + ["M"] for p in ps_e) and len(lignes_de(ps_e, "E")) == 112)
+    ajoute("découpe : mode evenements", "mode evenements, DECOUPE_H = 0,5 : au moins 3 parties valides, H, C, M au début de chacune, ni O ni P ; somme des E égale à celle du même scénario sans coupe (112)",
+           f"{len(ps_e)} parties ; erreurs {len(e_e)} {e_e[:2]} ; E {len(lignes_de(ps_e, 'E'))} ; somme identique : {somme_e} ; P/O : {len(lignes_de(ps_e, 'P'))}/{len(lignes_de(ps_e, 'O'))}", ok)
+else:
+    ajoute("découpe : mode evenements", "des parties", "aucun fichier", False)
+
+# le serveur se vide : coupe à VIDE_MIN
+def parties_reel(profil):
+    v = resultats(profil).get("m1.parties_reel", "")
+    return [float(x) for x in v.split(",") if x]
+
+
+e_v, ps_v = parties("vide")
+pr_v = parties_reel("vide")
+if len(ps_v) == 2:
+    f1 = ps_v[0][3]["rows"][-1]
+    tmax = max(float(x[1]) for x in ps_v[1][3]["rows"] if x[0] in ("O", "P", "E", "J"))
+    s2 = len([x for x in ps_v[1][3]["rows"] if x[0] == "S"])
+    j2 = [x for x in ps_v[1][3]["rows"] if x[0] == "J"]
+    ok = (not e_v and pr_v == [1020.0] and f1[3] == "partie" and f1[5] == "vide" and chaine_ok(ps_v, ("vide",)) and not reprise_ok(ps_v)
+          and tmax <= 200.0 and s2 >= 30 and not j2)
+    ajoute("découpe : le serveur se vide", "mission en pause (t figé à 200 s), le serveur (id 1) et un joueur connectés, le joueur part à 100 s réel : la coupe tombe au tour de la minute réelle suivant 100 + VIDE_MIN (15 min), soit 1 020 s, ni avant ni après ; F raison partie, cause vide ; le serveur n'est pas compté ; la partie neuve s'ouvre en pause (t ≤ 200), reprend les vivants, aucune J (le serveur n'est pas redit), ses S continuent",
+           f"coupes à {pr_v} s réelles ; F {f1[3:6:2]} ; erreurs {len(e_v)} ; t max de la partie 2 {tmax:g} ; S dans la partie 2 : {s2} ; J dans la partie 2 : {len(j2)} ; reprise : {reprise_ok(ps_v)[:2] or 'conforme'}", ok)
+else:
+    ajoute("découpe : le serveur se vide", "2 parties", f"{len(ps_v)} partie(s), coupes {pr_v}", False)
+
+e_r, ps_r = parties("vide_retour")
+pr_r = parties_reel("vide_retour")
+ok = len(ps_r) == 2 and not e_r and pr_r == [2400.0] and chaine_ok(ps_r, ("vide",))
+ajoute("découpe : un joueur revient", "un joueur revient 14 min après le départ du premier (VIDE_MIN − 1) : pas de coupe à 1 020 s, le compte repart de zéro ; il repart à 1 500 s : une seule coupe, à 2 400 s (1 500 + 15 min) ; la partie close contient les deux connexions et sa J connexion de retour",
+       f"coupes à {pr_r} s réelles ; {len(ps_r)} parties ; erreurs {len(e_r)} ; J connexion de la partie 1 : {len([x for p in ps_r[:1] for x in p[3]['rows'] if x[0] == 'J' and x[3] == 'connexion'])}", ok)
+
+n_sj = len(rrlogs("sans_joueur"))
+r_sj = valider(rrlogs("sans_joueur")[0]) if n_sj == 1 else None
+ok = n_sj == 1 and r_sj and not r_sj["erreurs"] and not parties_reel("sans_joueur") and r_sj["comptes"].get("S", 0) >= 40 and fin_raison(r_sj) == "fin"
+ajoute("découpe : sans joueur", "mission en pause, seul le serveur se connecte (aucun joueur, aucune connexion de joueur) : aucune coupe sur VIDE_MIN, un seul fichier, 3 000 s réelles",
+       f"{n_sj} fichier ; coupes {parties_reel('sans_joueur')} ; S {r_sj['comptes'].get('S') if r_sj else None}", ok)
+
+# configuration invalide : DECOUPE_H et VIDE_MIN
+det, ok_cfg = [], True
+for pr, cle in (("cfg_decoupe", "DECOUPE_H"), ("cfg_vide", "VIDE_MIN")):
+    nf_ = len(rrlogs(pr))
+    msg = [l for l in dcslog(pr) if "configuration invalide" in l and cle in l]
+    inj = resultats(pr).get("m1.collecteur_injecte")
+    det.append(f"{cle} : {nf_} fichier(s), {len(msg)} ligne(s) 'configuration invalide', collecteur injecte={inj}")
+    ok_cfg = ok_cfg and nf_ == 0 and len(msg) == 1 and inj == "0"
+ajoute("configuration (v1.1.0)", "DECOUPE_H = 0,1 (sous 0,5) ou VIDE_MIN en texte : agent inactif, 'configuration invalide' dans dcs.log", " ; ".join(det), ok_cfg)
+
+# ------------------------------------------------------------ addendum 3 : J reprise
+e_d, ps_d = parties("decoupe")
+tetes = []
+for pt in ps_d[1:]:
+    rws = pt[3]["rows"]
+    js = [x for x in rws if x[0] == "J"]
+    # les J de tete : celles qui precedent la premiere O ; elles sont toutes "reprise" et il n'y a aucune J connexion avant la premiere O
+    prem_o = next((i for i, x in enumerate(rws) if x[0] == "O"), len(rws))
+    tete = [x for x in rws[:prem_o] if x[0] == "J"]
+    tetes.append((len(tete), {x[3] for x in tete}))
+j1 = {x[3] for x in ps_d[0][3]["rows"] if x[0] == "J"} if ps_d else set()
+ok = bool(ps_d) and len(ps_d) >= 3 and not e_d and all(n > 0 and a == {"reprise"} for n, a in tetes) and "reprise" not in j1
+ajoute("découpe : J reprise", "DECOUPE_H = 0,5, des joueurs présents à chaque coupe : en tête de chaque partie >= 2, les joueurs présents s'écrivent en J d'action reprise (jamais connexion), avant le premier O ; la partie 1 n'a aucune reprise ; le validateur les accepte",
+       f"{len(ps_d)} parties ; J de tête des parties >= 2 : {tetes} ; actions de la partie 1 : {sorted(j1)} ; erreurs {len(e_d)}", ok)
+
+with tempfile.TemporaryDirectory() as td_:
+    def fichier_v5(nom, partie, corps):
+        base = "rr_20261205-000000_T"
+        h = ["H", "rrlog", "5", "1.1.0", "T", "Caucasus", "1985-06-15", "28800", "2026-12-05T00:00:00Z", base, str(partie)]
+        cs = [["C", "0", "0", "41.0", "41.0", "0"][:5] for _ in range(9)]
+        f_ = ["F", "2026-12-05T00:01:00Z", "10.000", "fin", "H=1", ""]
+        chemin_ = os.path.join(td_, nom + ".rrlog" if partie == 1 else base + "_" + str(partie) + ".rrlog")
+        if partie == 1:
+            chemin_ = os.path.join(td_, base + ".rrlog")
+        lignes_ = [h] + cs + [["M"] + ["0"] * 19] + corps + [f_]
+        open(chemin_, "w", encoding="utf-8").write("\n".join("\t".join(x) for x in lignes_) + "\n")
+        return chemin_
+
+    jr = ["J", "10.000", "2026-12-05T00:00:30Z", "reprise", "2", "Pilote1", "ucid-1", "2", "Eagle-1-1"]
+    oo = ["O", "10.000", "1", "", "avion", "F-5E-3", "F #1", "2", "2", "Eagle-1", "Pilote1", "", "", ""]
+    msgs = {}
+    for cas, partie, corps in (("tête de partie 2", 2, [jr]), ("partie 1", 1, [jr]), ("après un O", 2, [oo, jr]), ("après une connexion", 2, [["J", "10.000", "2026-12-05T00:00:30Z", "connexion", "2", "Pilote1", "ucid-1", "2", "Eagle-1-1"], jr])):
+        r_ = valider(fichier_v5("v_" + cas.replace(" ", "_"), partie, corps))
+        msgs[cas] = [e for e in r_["erreurs"] if "reprise" in e]
+ok = (not msgs["tête de partie 2"] and msgs["partie 1"] and msgs["après un O"] and msgs["après une connexion"])
+ajoute("validateur : J reprise", "le validateur accepte reprise en tête d'une partie >= 2 et la refuse en partie 1, après la première ligne de donnees (O) et après une J connexion",
+       " ; ".join(f"{k} : {'refusée' if v else 'acceptée'}" for k, v in msgs.items()), ok)
+
+# ------------------------------------------------------------ chargeur : fichiers
+def globaux_ecrits(chemin):
+    r = subprocess.run(["luac5.1", "-l", "-p", chemin], capture_output=True, text=True)
+    return sorted({l.split(";")[-1].strip() for l in r.stdout.splitlines() if "SETGLOBAL" in l})
+
+
+gl = {os.path.basename(f): globaux_ecrits(f) for f in (agent, noyau)}
+ajoute("chargeur : aucun global", "ni le chargeur ni le noyau n'écrivent de variable globale (rien ne survit à un rechargement : tout l'état est local au morceau)",
+       str(gl), all(not v for v in gl.values()))
+
+blk = lambda s, deb: s[s.index(deb) + len(deb):].split("\n}", 1)[0]
+same = blk(open(reglages_f, encoding="utf-8").read(), "return {") == blk(src, "local RR_DEFAUTS = {")
+rl = subprocess.run(["lua5.1", "-e", "local t = assert(loadfile(%r)); setfenv(t, {}); local r = t(); local n = 0; for _ in pairs(r) do n = n + 1 end; print(n)" % reglages_f], capture_output=True, text=True)
+ajoute("chargeur : fichier de réglages", "le fichier de réglages du paquet se charge sans rien appeler (environnement vide), rend 15 réglages, et son bloc est identique, à l'octet, aux défauts du noyau",
+       f"réglages rendus {rl.stdout.strip() or rl.stderr.strip()} ; bloc identique {same}", same and rl.stdout.strip() == "15")
+
+# ------------------------------------------------------------ chargeur (addendum 2)
+def lignes_fichier(f):
+    return [l.split("\t") for l in open(f, encoding="utf-8").read().splitlines()]
+
+
+def types_de(f):
+    return Counter(l[0] for l in lignes_fichier(f))
+
+
+def entete(f):
+    return lignes_fichier(f)[0]
+
+
+def dernier(f):
+    return lignes_fichier(f)[-1]
+
+
+# le noyau est remplace entre deux missions
+fs = rrlogs("chargeur_noyaux")
+hs = [entete(f)[3] for f in fs]
+lg = dcslog("chargeur_noyaux")
+ok = hs == ["1.1.0", "1.1.1"] and all(dernier(f)[3] == "fin" for f in fs) and any("noyau 1.1.1" in l and "chargeur 1" in l for l in lg) and not [l for l in lg if l.startswith("ERROR")]
+ajoute("chargeur : noyau remplace", "deux missions de suite, le noyau remplacé entre les deux (version A puis B) : la seconde H porte B, chaque fichier finit par F fin, dcs.log dit « chargeur 1, noyau B » au début de la seconde, aucune erreur",
+       f"H agent {hs} ; F {[dernier(f)[3] for f in fs]} ; erreurs dcs.log {len([l for l in lg if l.startswith('ERROR')])}", ok)
+
+# noyau casse : le precedent sert encore
+fs = rrlogs("chargeur_casse")
+lg = dcslog("chargeur_casse")
+err = [l for l in lg if l.startswith("ERROR")]
+ok = (len(fs) == 4 and all(entete(f)[3] == "1.1.0" and dernier(f)[3] == "fin" for f in fs) and len(err) == 3
+      and all("sert encore" in l for l in err) and "illisible" in err[0] and "en erreur" in err[1] and "ne rend pas" in err[2])
+ajoute("chargeur : noyau cassé", "noyau illisible (syntaxe), en erreur à l'exécution, puis qui ne rend pas la table attendue, aux missions 2, 3 et 4 : les 4 missions sont enregistrées par le noyau chargé à la première (H 1.1.0, F fin), une ligne ERROR par mission fautive qui dit que le noyau précédent sert encore, rien ne remonte à DCS",
+       f"{len(fs)} fichiers ; H {[entete(f)[3] for f in fs]} ; {len(err)} ligne(s) ERROR ; " + " / ".join(l.split('] ', 1)[1][:40] for l in err), ok)
+
+# pas de noyau du tout
+lg = dcslog("chargeur_absent")
+err = [l for l in lg if l.startswith("ERROR")]
+rs = resultats("chargeur_absent")
+ok = (len(rrlogs("chargeur_absent")) == 0 and len(err) == 3 and all("ne fait rien" in l for l in err) and rs.get("m2.collecteur_injecte") == "0"
+      and rs.get("profil") == "chargeur_absent")
+ajoute("chargeur : pas de noyau", "aucun noyau (ni au chargement de DCS ni aux deux missions) : aucun fichier, aucun plantage (les deux missions vont au bout), une ligne ERROR au chargement et une par mission, qui dit que l'agent ne fait rien",
+       f"{len(rrlogs('chargeur_absent'))} fichier(s) ; {len(err)} ligne(s) ERROR ; collecteur injecté {rs.get('m2.collecteur_injecte')}", ok)
+
+fs = rrlogs("chargeur_remplace")
+ok = len(fs) == 1 and dernier(fs[0])[3] == "fin" and len([l for l in dcslog("chargeur_remplace") if l.startswith("ERROR")]) == 2
+ajoute("chargeur : noyau remis", "pas de noyau à la première mission, remis avant la seconde : la seconde est enregistrée (un seul fichier), deux lignes ERROR avant",
+       f"{len(fs)} fichier(s) ; {len([l for l in dcslog('chargeur_remplace') if l.startswith('ERROR')])} ligne(s) ERROR", ok)
+
+# reglages relus a chaque mission
+fs = rrlogs("chargeur_reglages")
+lg = dcslog("chargeur_reglages")
+if len(fs) == 4:
+    ty = [types_de(f) for f in fs]
+    modes = ["P" if c.get("P") else "-" for c in ty]
+    ok = (modes == ["P", "-", "-", "P"] and not ty[1].get("O") and not ty[2].get("O")
+          and len([l for l in lg if "reglages illisibles" in l and "precedents servent encore" in l]) == 1
+          and len([l for l in lg if "reglage(s) inconnu(s) ignore(s) : PAS_UN_REGLAGE" in l]) == 1
+          and all(dernier(f)[3] == "fin" for f in fs))
+    ajoute("chargeur : réglages relus", "réglage changé entre deux missions pris en compte (complet, evenements, puis un fichier illisible : les réglages précédents servent encore, une ligne ERROR ; puis complet avec un réglage inconnu : ignoré, une ligne WARNING)",
+           f"positions par fichier {modes} ; illisible {len([l for l in lg if 'reglages illisibles' in l])} ; inconnu {len([l for l in lg if 'PAS_UN_REGLAGE' in l])}", ok)
+else:
+    ajoute("chargeur : réglages relus", "4 fichiers", f"{len(fs)} fichier(s)", False)
+
+# un rappel du noyau leve
+stub_p = os.path.join(racine, "chargeur_rappel", "stub.txt")
+stub = open(stub_p, encoding="utf-8").read() if os.path.exists(stub_p) else ""
+lg = dcslog("chargeur_rappel")
+err = [l for l in lg if "erreur du noyau 9.0.0 (onPlayerConnect)" in l]
+d_ = dict(x.split("=") for x in stub.split()) if stub else {}
+ok = (len(err) == 1 and d_.get("debut") == "1" and int(d_.get("image", 0)) >= 500 and d_.get("stop") == "1" and int(d_.get("slot", 0)) >= 1)
+ajoute("chargeur : un rappel qui lève", "onPlayerConnect du noyau lève une erreur à chaque connexion : une seule ligne ERROR pour la mission, et les autres rappels continuent (début, images, changements de slot, arrêt)",
+       f"{len(err)} ligne(s) ; {stub}", ok)
 
 # ------------------------------------------------------------ sortie
 sortie = ["| porte | attendu | mesure | verdict |", "|---|---|---|---|"]

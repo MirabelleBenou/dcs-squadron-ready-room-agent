@@ -14,7 +14,7 @@ $res = @()
 foreach ($c in (Get-Content -LiteralPath $Liste -Raw | ConvertFrom-Json)) {
     try {
         $o = Get-ConfigurationEnvoi -Chemin $c
-        $res += [pscustomobject]@{ chemin = $c; ok = $true; message = ''; purge = $o.PurgeJours; stable = $o.StableMin; borne = $o.BorneS; adresse = $o.Adresse }
+        $res += [pscustomobject]@{ chemin = $c; ok = $true; message = ''; purge = $o.PurgeJours; stable = $o.StableMin; borne = $o.BorneS; sg = $o.SavedGames; adresse = $o.Adresse }
     }
     catch { $res += [pscustomobject]@{ chemin = $c; ok = $false; message = $_.Exception.Message } }
 }
