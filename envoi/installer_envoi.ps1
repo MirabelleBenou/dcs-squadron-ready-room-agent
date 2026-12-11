@@ -1,5 +1,5 @@
 <#
-installer_envoi.ps1 -- v1.1.0 -- 5 decembre 2026
+installer_envoi.ps1 -- v1.2.0 -- 11 decembre 2026
 Enregistre (ou retire) la tache planifiee Windows "ReadyRoom - envoi", qui lance readyroom_envoi.ps1 au demarrage de
 Windows puis toutes les 5 minutes. A lancer UNE FOIS, dans un PowerShell ouvert EN ADMINISTRATEUR, depuis le dossier ou
 vous avez pose envoi\ :

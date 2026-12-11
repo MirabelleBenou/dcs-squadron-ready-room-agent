@@ -1,8 +1,20 @@
 -- Usage : lua5.1 run_banc.lua <readyroom_agent.lua> <dossier_de_sortie> <profil>
--- Profils (v1.1.0 : decoupe_ref | decoupe | decoupe_zero | decoupe_evenements_ref | decoupe_evenements | vide | vide_retour | sans_joueur | cfg_decoupe | cfg_vide) : ref | pont_direct | pont_muet | evenements | eteint | panne_unite | panne_collecteur | deux_missions | tampon | paquets | cfg_air_m | cfg_air_cap | cfg_garde
+-- Profils (v1.2.0 : decor | decor_evenements | decor_max | decor_sans_object | decor_parties | decor_parties_max | cfg_decor | land_ref | sans_land | land_erreur | renait | renait_parties) (v1.1.0 : decoupe_ref | decoupe | decoupe_zero | decoupe_evenements_ref | decoupe_evenements | vide | vide_retour | sans_joueur | cfg_decoupe | cfg_vide) : ref | pont_direct | pont_muet | evenements | eteint | panne_unite | panne_collecteur | deux_missions | tampon | paquets | cfg_air_m | cfg_air_cap | cfg_garde
 --   ref               pont decale, comme DCS 2.9.30
 --   pont_direct       a_do_script rend les valeurs du chunk telles quelles (DCS 2.9.13)
 --   pont_muet         a_do_script ne rend rien (DCS 2.9.15)
+--   decor             (v1.2.0) 200 s du scenario, plus trois objets du decor (voir scenario.lua)
+--   decor_evenements  idem, mode evenements
+--   decor_max         idem, DECOR_MAX = 1
+--   decor_sans_object idem, l'environnement de la mission n'a pas Object
+--   decor_parties     2 400 s, DECOUPE_H = 0,5 : le decor est cite dans les deux parties
+--   decor_parties_max idem, DECOR_MAX = 1 (un par partie)
+--   cfg_decor         DECOR_MAX invalide : agent inactif
+--   land_ref          (v1.2.0) 300 s du scenario, avec `land` : la reference de sans_land et land_erreur
+--   sans_land         300 s, pas de `land` dans l'environnement de la mission
+--   land_erreur       300 s, land.getHeight leve une erreur
+--   renait            2 400 s : un avion puis un autre sous le meme id_, un vehicule au sol qui renait deux fois, un seul fichier
+--   renait_parties    idem, DECOUPE_H = 0,5 : l'avion neuf et le dernier vehicule traversent la coupe
 --   paquets           (hors §7) le hook ne tourne pas pendant 500 s : la relève qui suit rend plus de 1 000 lignes
 local dir = (arg[0] or ""):match("^(.*)/[^/]*$") or "."
 package.path = dir .. "/?.lua;" .. package.path
@@ -49,6 +61,38 @@ elseif profil == "cfg_air_cap" then
 elseif profil == "cfg_garde" then
   cfg.GARDE_AIR_S = 0
   mission({ name = "Test Mission 1", duration = 60 })
+elseif profil == "decor" then
+  mission({ name = "Test Mission 1", duration = 200, decor = true })
+elseif profil == "decor_evenements" then
+  cfg.MODE = "evenements"
+  mission({ name = "Test Mission 1", duration = 200, decor = true })
+elseif profil == "decor_max" then
+  cfg.DECOR_MAX = 1
+  mission({ name = "Test Mission 1", duration = 200, decor = true })
+elseif profil == "decor_sans_object" then
+  mission({ name = "Test Mission 1", duration = 200, decor = true, sans_object = true })
+elseif profil == "decor_parties" then
+  cfg.DECOUPE_H = 0.5
+  mission({ name = "Test Mission 1", duration = 2400, decor = true, decor_parties = true })
+elseif profil == "decor_parties_max" then
+  cfg.DECOUPE_H = 0.5
+  cfg.DECOR_MAX = 1
+  mission({ name = "Test Mission 1", duration = 2400, decor = true, decor_parties = true })
+elseif profil == "cfg_decor" then
+  cfg.DECOR_MAX = "beaucoup"
+  mission({ name = "Test Mission 1", duration = 60 })
+elseif profil == "land_ref" then
+  mission({ name = "Test Mission 1", duration = 300 })
+elseif profil == "sans_land" then
+  mission({ name = "Test Mission 1", duration = 300, sans_land = true })
+elseif profil == "land_erreur" then
+  mission({ name = "Test Mission 1", duration = 300, land_erreur = true })
+elseif profil == "renait" then
+  cfg.DECOUPE_H = 0
+  mission({ name = "Test Mission 1", duration = 2400, renait = true })
+elseif profil == "renait_parties" then
+  cfg.DECOUPE_H = 0.5
+  mission({ name = "Test Mission 1", duration = 2400, renait = true })
 elseif profil == "decoupe_ref" then            -- v1.1.0 : la meme mission longue, sans coupe
   cfg.DECOUPE_H = 0
   mission({ name = "Test Mission 1", duration = 6000 })
@@ -82,7 +126,7 @@ elseif profil == "cfg_vide" then
 elseif profil == "chargeur_noyaux" then        -- addendum 2 : le noyau est remplace entre deux missions : la seconde H porte la version B
   mission({ name = "Test Mission 1", duration = 60 })
   mission({ name = "Test Mission 1", duration = 60, avant = function()
-    sim.ecrire_noyau((sim.lire_noyau_source():gsub('local RR_VERSION = "1.1.0"', 'local RR_VERSION = "1.1.1"', 1)))
+    sim.ecrire_noyau((sim.lire_noyau_source():gsub('local RR_VERSION = "1.2.0"', 'local RR_VERSION = "1.2.1"', 1)))
   end })
 elseif profil == "chargeur_casse" then         -- addendum 2 : noyau casse a la 2e, 3e et 4e mission : le noyau charge avant sert encore
   mission({ name = "Test Mission 1", duration = 60 })
@@ -154,6 +198,7 @@ for i, o in ipairs(missions) do
   r("releve_max_lines", s.releve_max_lines)     -- lignes de donnees du plus gros appel de relève
   r("releve_full", s.releve_full)               -- appels de relève rendus pleins (1 000 lignes)
   r("appels_slot_6_t26", appels_slot["6@26"] or 0)    -- v0.2.0 : appels de onPlayerChangeSlot(6) a t = 26 (Pilote5)
+  r("getheight_calls", s.getheight_calls)             -- v1.2.0 : appels de land.getHeight
   r("parties_reel", table.concat(s.parties_reel, ","))   -- v1.1.0 : temps reel (s) de chaque ouverture de partie
   r("life0_nil_sol", s.life0_nil_sol)                 -- v0.2.0 : getLife0() a rendu nil sur un vehicule au sol
   r("desc_life_sol", s.desc_life_sol)                 -- v0.2.0 : getDesc() lu sur un vehicule au sol

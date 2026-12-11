@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Evalue les portes (versions 0.1.3, 0.2.0 et 1.1.0) sur les runs du banc et imprime le tableau.
+"""Evalue les portes (versions 0.1.3, 0.2.0, 1.1.0 et 1.2.0) sur les runs du banc et imprime le tableau.
 
 Usage : python3 portes.py <agent.lua> <dossier_des_runs>
 Le dossier contient un sous-dossier par profil (ref, pont_direct, pont_muet, evenements, eteint, panne_unite,
-panne_collecteur, deux_missions, tampon, paquets, cfg_air_m, cfg_air_cap, cfg_garde), produits par run_banc.lua. Ecrit aussi
+panne_collecteur, deux_missions, tampon, paquets, cfg_air_m, cfg_air_cap, cfg_garde, ... et ceux de la 1.2.0 : decor, decor_evenements,
+decor_max, decor_sans_object, decor_parties, decor_parties_max, cfg_decor, land_ref, sans_land, land_erreur, renait, renait_parties), produits par run_banc.lua. Ecrit aussi
 <dossier_des_runs>/resultats_portes.md.
 Code de sortie : 1 s'il reste au moins un ecart, 0 sinon.
 """
@@ -21,7 +22,8 @@ agent, racine = sys.argv[1], sys.argv[2]
 PROFILS = ["ref", "pont_direct", "pont_muet", "evenements", "eteint", "panne_unite", "panne_collecteur",
            "deux_missions", "tampon", "paquets", "cfg_air_m", "cfg_air_cap", "cfg_garde",
            "decoupe_ref", "decoupe", "decoupe_zero", "decoupe_evenements_ref", "decoupe_evenements", "vide", "vide_retour", "sans_joueur",
-           "cfg_decoupe", "cfg_vide", "chargeur_noyaux", "chargeur_casse", "chargeur_absent", "chargeur_remplace", "chargeur_reglages", "chargeur_rappel"]
+           "cfg_decoupe", "cfg_vide", "decor", "decor_evenements", "decor_max", "decor_sans_object", "decor_parties", "decor_parties_max", "cfg_decor",
+           "land_ref", "sans_land", "land_erreur", "renait", "renait_parties", "chargeur_noyaux", "chargeur_casse", "chargeur_absent", "chargeur_remplace", "chargeur_reglages", "chargeur_rappel"]
 lignes = []  # (porte, attendu, mesure, verdict)
 
 
@@ -103,7 +105,7 @@ ajoute("syntaxe", "luac5.1 -p : chargeur, noyau ET collecteur extrait",
        f"chargeur {'ok' if okc else ec} ; noyau {'ok' if ok1 else e1} ; collecteur {'ok' if ok2 else e2} ; enveloppe {'ok' if ok3 else 'terminateur present'}",
        ok1 and ok2 and ok3)
 
-# ------------------------------------------------------------ validateur v4, tous les fichiers de tous les profils
+# ------------------------------------------------------------ validateur v6, tous les fichiers de tous les profils
 nf, ne, prem = 0, 0, ""
 for pr in PROFILS:
     for f in rrlogs(pr):
@@ -112,7 +114,7 @@ for pr in PROFILS:
         ne += len(er)
         if er and not prem:
             prem = f" ({pr} : {er[0]})"
-ajoute("validateur v5", "aucune erreur, sur tous les fichiers de tous les profils",
+ajoute("validateur v6", "aucune erreur, sur tous les fichiers de tous les profils",
        f"{ne} erreur(s) sur {nf} fichier(s){prem}", ne == 0 and nf > 0)
 
 # ------------------------------------------------------------ reconstruction
@@ -150,9 +152,9 @@ if r:
     hczf = (c.get("H"), c.get("C"), c.get("Z", 0), c.get("F"))
     h = de_type(r, "H")[0]
     ftot = de_type(r, "F")[0][4]
-    ajoute("H / C / Z / F", "1 / 9 / 0 / 1, F raison fin et totaux finissant par ,M=1,A=21, H version 5 et agent 1.1.0, deux champs de fin (enregistrement = nom du fichier, partie 1), F à 6 champs dont la cause vide",
+    ajoute("H / C / Z / F", "1 / 9 / 0 / 1, F raison fin et totaux finissant par ,M=1,A=21, H version 6 et agent 1.2.0, deux champs de fin (enregistrement = nom du fichier, partie 1), F à 6 champs dont la cause vide",
            f"{hczf[0]} / {hczf[1]} / {hczf[2]} / {hczf[3]}, F raison {fin_raison(r)!r} totaux ...{ftot[-12:]}, H version {h[2]!r} agent {h[3]!r} enregistrement {h[9]!r} partie {h[10]!r}",
-           hczf == (1, 9, 0, 1) and fin_raison(r) == "fin" and ftot.endswith(",M=1,A=21") and h[2] == "5" and h[3] == "1.1.0"
+           hczf == (1, 9, 0, 1) and fin_raison(r) == "fin" and ftot.endswith(",M=1,A=21") and h[2] == "6" and h[3] == "1.2.0"
            and len(h) == 11 and h[10] == "1" and h[9] + ".rrlog" == os.path.basename(rrlogs("ref")[0]) and len(de_type(r, "F")[0]) == 6 and de_type(r, "F")[0][5] == "")
 
     # aeronefs au parking et qui roule
@@ -540,13 +542,13 @@ else:
 
 # ------------------------------------------------------------ configuration invalide
 det, ok_cfg = [], True
-for pr, cle in (("cfg_air_m", "SEUIL_AIR_M"), ("cfg_air_cap", "SEUIL_AIR_CAP"), ("cfg_garde", "GARDE_AIR_S")):
+for pr, cle in (("cfg_air_m", "SEUIL_AIR_M"), ("cfg_air_cap", "SEUIL_AIR_CAP"), ("cfg_garde", "GARDE_AIR_S"), ("cfg_decor", "DECOR_MAX")):
     nf_ = len(rrlogs(pr))
     msg = [l for l in dcslog(pr) if "configuration invalide" in l and cle in l]
     inj = resultats(pr).get("m1.collecteur_injecte")
     det.append(f"{cle} : {nf_} fichier(s), {len(msg)} ligne(s) 'configuration invalide', collecteur injecte={inj}")
     ok_cfg = ok_cfg and nf_ == 0 and len(msg) == 1 and inj == "0"
-ajoute("configuration", "une valeur invalide de SEUIL_AIR_M, SEUIL_AIR_CAP ou GARDE_AIR_S : agent inactif, 'configuration invalide' dans dcs.log",
+ajoute("configuration", "une valeur invalide de SEUIL_AIR_M, SEUIL_AIR_CAP, GARDE_AIR_S ou DECOR_MAX : agent inactif, 'configuration invalide' dans dcs.log",
        " ; ".join(det), ok_cfg)
 
 # ------------------------------------------------------------ noms globaux
@@ -710,7 +712,7 @@ ajoute("découpe : J reprise", "DECOUPE_H = 0,5, des joueurs présents à chaque
 with tempfile.TemporaryDirectory() as td_:
     def fichier_v5(nom, partie, corps):
         base = "rr_20261205-000000_T"
-        h = ["H", "rrlog", "5", "1.1.0", "T", "Caucasus", "1985-06-15", "28800", "2026-12-05T00:00:00Z", base, str(partie)]
+        h = ["H", "rrlog", "6", "1.2.0", "T", "Caucasus", "1985-06-15", "28800", "2026-12-05T00:00:00Z", base, str(partie)]
         cs = [["C", "0", "0", "41.0", "41.0", "0"][:5] for _ in range(9)]
         f_ = ["F", "2026-12-05T00:01:00Z", "10.000", "fin", "H=1", ""]
         chemin_ = os.path.join(td_, nom + ".rrlog" if partie == 1 else base + "_" + str(partie) + ".rrlog")
@@ -743,8 +745,8 @@ ajoute("chargeur : aucun global", "ni le chargeur ni le noyau n'écrivent de var
 blk = lambda s, deb: s[s.index(deb) + len(deb):].split("\n}", 1)[0]
 same = blk(open(reglages_f, encoding="utf-8").read(), "return {") == blk(src, "local RR_DEFAUTS = {")
 rl = subprocess.run(["lua5.1", "-e", "local t = assert(loadfile(%r)); setfenv(t, {}); local r = t(); local n = 0; for _ in pairs(r) do n = n + 1 end; print(n)" % reglages_f], capture_output=True, text=True)
-ajoute("chargeur : fichier de réglages", "le fichier de réglages du paquet se charge sans rien appeler (environnement vide), rend 15 réglages, et son bloc est identique, à l'octet, aux défauts du noyau",
-       f"réglages rendus {rl.stdout.strip() or rl.stderr.strip()} ; bloc identique {same}", same and rl.stdout.strip() == "15")
+ajoute("chargeur : fichier de réglages", "le fichier de réglages du paquet se charge sans rien appeler (environnement vide), rend 16 réglages, et son bloc est identique, à l'octet, aux défauts du noyau",
+       f"réglages rendus {rl.stdout.strip() or rl.stderr.strip()} ; bloc identique {same}", same and rl.stdout.strip() == "16")
 
 # ------------------------------------------------------------ chargeur (addendum 2)
 def lignes_fichier(f):
@@ -767,7 +769,7 @@ def dernier(f):
 fs = rrlogs("chargeur_noyaux")
 hs = [entete(f)[3] for f in fs]
 lg = dcslog("chargeur_noyaux")
-ok = hs == ["1.1.0", "1.1.1"] and all(dernier(f)[3] == "fin" for f in fs) and any("noyau 1.1.1" in l and "chargeur 1" in l for l in lg) and not [l for l in lg if l.startswith("ERROR")]
+ok = hs == ["1.2.0", "1.2.1"] and all(dernier(f)[3] == "fin" for f in fs) and any("noyau 1.2.1" in l and "chargeur 1" in l for l in lg) and not [l for l in lg if l.startswith("ERROR")]
 ajoute("chargeur : noyau remplace", "deux missions de suite, le noyau remplacé entre les deux (version A puis B) : la seconde H porte B, chaque fichier finit par F fin, dcs.log dit « chargeur 1, noyau B » au début de la seconde, aucune erreur",
        f"H agent {hs} ; F {[dernier(f)[3] for f in fs]} ; erreurs dcs.log {len([l for l in lg if l.startswith('ERROR')])}", ok)
 
@@ -775,9 +777,9 @@ ajoute("chargeur : noyau remplace", "deux missions de suite, le noyau remplacé 
 fs = rrlogs("chargeur_casse")
 lg = dcslog("chargeur_casse")
 err = [l for l in lg if l.startswith("ERROR")]
-ok = (len(fs) == 4 and all(entete(f)[3] == "1.1.0" and dernier(f)[3] == "fin" for f in fs) and len(err) == 3
+ok = (len(fs) == 4 and all(entete(f)[3] == "1.2.0" and dernier(f)[3] == "fin" for f in fs) and len(err) == 3
       and all("sert encore" in l for l in err) and "illisible" in err[0] and "en erreur" in err[1] and "ne rend pas" in err[2])
-ajoute("chargeur : noyau cassé", "noyau illisible (syntaxe), en erreur à l'exécution, puis qui ne rend pas la table attendue, aux missions 2, 3 et 4 : les 4 missions sont enregistrées par le noyau chargé à la première (H 1.1.0, F fin), une ligne ERROR par mission fautive qui dit que le noyau précédent sert encore, rien ne remonte à DCS",
+ajoute("chargeur : noyau cassé", "noyau illisible (syntaxe), en erreur à l'exécution, puis qui ne rend pas la table attendue, aux missions 2, 3 et 4 : les 4 missions sont enregistrées par le noyau chargé à la première (H 1.2.0, F fin), une ligne ERROR par mission fautive qui dit que le noyau précédent sert encore, rien ne remonte à DCS",
        f"{len(fs)} fichiers ; H {[entete(f)[3] for f in fs]} ; {len(err)} ligne(s) ERROR ; " + " / ".join(l.split('] ', 1)[1][:40] for l in err), ok)
 
 # pas de noyau du tout
@@ -818,6 +820,386 @@ d_ = dict(x.split("=") for x in stub.split()) if stub else {}
 ok = (len(err) == 1 and d_.get("debut") == "1" and int(d_.get("image", 0)) >= 500 and d_.get("stop") == "1" and int(d_.get("slot", 0)) >= 1)
 ajoute("chargeur : un rappel qui lève", "onPlayerConnect du noyau lève une erreur à chaque connexion : une seule ligne ERROR pour la mission, et les autres rappels continuent (début, images, changements de slot, arrêt)",
        f"{len(err)} ligne(s) ; {stub}", ok)
+
+# ================================================================== v1.2.0 : le decor, la hauteur sol, l'id_ qui renait
+import hashlib  # noqa: E402
+
+
+def decor_de(r):
+    return [x for x in r["rows"] if x[0] == "O" and x[4] == "decor"]
+
+
+def idx_e(rows, ident):
+    return [i for i, x in enumerate(rows) if x[0] == "E" and ident in (x[4], x[5])]
+
+
+# ------------------------------------------------------------ le run ref est celui de la base 4e18bf4, hors ce que le lot ajoute
+def masque_ref(c, v6):
+    c = list(c)
+    if c[0] == "H":
+        c[2], c[3], c[8], c[9] = "*", "*", "*", "*"          # version du format, version de l'agent, dates reelles, nom de l'enregistrement
+    elif c[0] == "J":
+        c[2] = "*"
+    elif c[0] in ("S", "F", "Z"):
+        c[1] = "*"
+    if c[0] == "S":
+        c[9] = "*"                                            # octets ecrits : les P sont plus longs de leur agl
+    if c[0] == "P" and v6:
+        c = c[:8]                                             # sans le champ agl
+    return c
+
+
+EMPREINTE_REF_BASE = "b3d859ef46bcde55404edee2532291d447bcf4509090579aad97e03b733d6bbd"   # le run ref de 4e18bf4 (RRA-V1.1.0), meme masque
+r, why = un("ref")
+if r:
+    h_ref = hashlib.sha256("\n".join("\t".join(masque_ref(c, True)) for c in r["rows"]).encode("utf-8")).hexdigest()
+    ajoute("ref : identique à la base", "le run ref (24 708 lignes) est, ligne à ligne, celui de l'agent 1.1.0 (4e18bf4), hors H (version du format et de l'agent, dates), les dates réelles de J, S, F, Z, les octets écrits des S et le 9e champ des P : empreinte sha256 des lignes ainsi masquées (à mettre à jour si un lot change le scénario ref)",
+           f"{len(r['rows'])} lignes ; empreinte {h_ref[:16]}… attendue {EMPREINTE_REF_BASE[:16]}…", len(r["rows"]) == 24708 and h_ref == EMPREINTE_REF_BASE)
+else:
+    ajoute("ref : identique à la base", "1 fichier", why, False)
+
+# ------------------------------------------------------------ le decor (une O `decor` par objet du decor rencontre dans un E, et par partie)
+r, why = un("decor")
+r_sans, why_sans = un("decor_sans_object")
+if r and r_sans:
+    rows = r["rows"]
+    dec = decor_de(r)
+    ids = [x[2] for x in dec]
+    ev = de_type(r, "E")
+    # le batiment (getID 777) : HIT 50, KILL 51, DEAD 52 (initiateur) ; l'arbre (sans getID) : HIT 53, HIT 55 ; la cloture : HIT 54, getCategory en erreur
+    bat = [x for x in dec if x[3] == "777"]
+    arb = [x for x in dec if x[3] == "" and x[5] == "Tree.Pine"]
+    ok_o = (len(dec) == 2 and len(bat) == 1 and len(arb) == 1
+            and bat[0][1] == "50.000" and bat[0][5:7] == ["Building House", "Maison 1"]
+            and arb[0][1] == "53.000" and arb[0][6] == "Pin 12"
+            and all(x[7:14] == [""] * 7 and len(x) == 14 for x in dec))
+    mal_place = []
+    for x in dec:
+        ie = idx_e(rows, x[2])
+        io = rows.index(x)
+        if not ie or io != ie[0] - 1 or rows[ie[0]][1] != x[1]:
+            mal_place.append(x[2])
+    n_e = {x[2]: len(idx_e(rows, x[2])) for x in dec}
+    ajoute("decor : O", "2 O decor (le batiment, getID 777, a t=50 ; l'arbre sans getID, a t=53, tabulation du nom nettoyee) : 14 champs, coalition, pays, groupe, joueur et armes vides ; chacune juste avant le premier E qui cite son id_, au meme t",
+           f"{len(dec)} O decor ; batiment {[x[1:7] for x in bat]} ; arbre {[x[1:7] for x in arb]} ; mal placee(s) : {mal_place or 'aucune'} ; E par objet {list(n_e.values())}",
+           ok_o and not mal_place and sorted(n_e.values()) == [2, 3])
+    # aucun P, D ni A pour un objet du decor ; absent du compte des objets suivis
+    autres = [x for x in rows if x[0] in ("P", "D", "A") and x[2] in ids]
+
+    def tracked(rr):
+        return [x[7] for x in rr["rows"] if x[0] == "S"]
+    ajoute("decor : jamais suivi", "aucune P, D ni A pour un objet du decor ; le compte des objets suivis de chaque S est celui du meme run sans decor decrit",
+           f"{len(autres)} P/D/A ; objets suivis (S) {tracked(r)} contre {tracked(r_sans)} sans decor decrit",
+           not autres and tracked(r) == tracked(r_sans) and len(tracked(r)) >= 3)
+    # le DEAD dont l'initiateur est le batiment ne redonne pas d'O
+    dead = [i for i, x in enumerate(rows) if x[0] == "E" and x[3] == "S_EVENT_DEAD" and x[4] == bat[0][2]] if bat else []
+    o_bat = [i for i, x in enumerate(rows) if x[0] == "O" and bat and x[2] == bat[0][2]]
+    ok_dead = (len(dead) == 1 and len(o_bat) == 1 and o_bat[0] < dead[0] and not [x for x in rows[dead[0] - 1:dead[0] + 1] if x[0] == "O"])
+    ajoute("decor : DEAD", "le S_EVENT_DEAD dont l'initiateur est le batiment (t=52) ne redonne pas d'O : une seule O pour son id_, avant le DEAD, et aucune O juste avant ni juste apres le DEAD",
+           f"{len(dead)} DEAD du batiment ; O du batiment : {len(o_bat)} (ligne {o_bat[0] + 1 if o_bat else '-'}, DEAD ligne {dead[0] + 1 if dead else '-'}) ; lignes voisines du DEAD : {[x[0] for x in rows[dead[0] - 1:dead[0] + 2]] if dead else '-'}", ok_dead)
+    # l'objet dont getCategory leve une erreur : pas d'O, son E intact
+    ee = [x for x in ev if x[1] == "54.000"]
+    cat_o = [x for x in rows if x[0] == "O" and ee and x[2] == ee[0][5]]
+    ok_err = (len(ee) == 1 and ee[0][5] != "" and not cat_o and ee[0][3] == "S_EVENT_HIT" and ee[0][12:15] == ["3200", "4200", "42"]
+              and ee[0][15] == "Pilote2" and len(ee[0]) == 20)
+    ajoute("decor : getCategory en erreur", "l'objet dont getCategory leve une erreur n'a pas d'O et son E (t=54) est intact (id_ de la cible, position, joueur de l'initiateur)",
+           f"{len(ee)} E a t=54, O de la cible : {len(cat_o)}, position {ee[0][12:15] if ee else '-'}, joueur {ee[0][15] if ee else '-'}", ok_err)
+
+    # le run sans decor decrit (Object absent de l'environnement de la mission) = le run avec decor moins les deux O decor
+    def sans_o(rr):
+        out = []
+        for x in rr["rows"]:
+            if x[0] == "O" and x[4] == "decor":
+                continue
+            x = list(x)
+            if x[0] == "H":
+                x[8] = "*"
+            elif x[0] == "J":
+                x[2] = "*"
+            elif x[0] in ("S", "F", "Z"):
+                x[1] = "*"
+            if x[0] == "S":
+                x[8], x[9] = "*", "*"       # lignes et octets ecrits : les deux O decor en font partie
+            if x[0] == "F":
+                x[4] = ",".join(y for y in x[4].split(",") if not y.startswith("O="))
+            out.append(x)
+        return out
+    a, b = sans_o(r), sans_o(r_sans)
+    diff = next((i + 1 for i, (x, y) in enumerate(zip(a, b)) if x != y), None)
+    ajoute("decor : rien d'autre ne change", "sans Object dans l'environnement de la mission (aucune O decor), le fichier est celui du run avec decor, moins ses 2 O decor : memes E, memes P, memes D (S et F hors comptes de lignes, d'octets et d'O)",
+           f"{len(a)} / {len(b)} lignes" + (f", 1re difference ligne {diff}" if diff else ", identiques") + f" ; O decor sans Object : {len(decor_de(r_sans))} ; dcs.log sans Object : {len([l for l in dcslog('decor_sans_object') if 'DECOR_MAX' in l or 'decor en erreur' in l])} avertissement(s) du decor",
+           len(a) == len(b) and diff is None and not decor_de(r_sans) and not r_sans["erreurs"] and not r["erreurs"]
+           and not [l for l in dcslog("decor_sans_object") if "DECOR_MAX" in l or "decor en erreur" in l])
+else:
+    ajoute("decor : O", "profils decor et decor_sans_object : 1 fichier chacun", f"decor {why} ; decor_sans_object {why_sans}", False)
+
+# mode evenements : aucune O decor (rien n'est lu), les E sont ecrits
+r, why = un("decor_evenements")
+if r and r_sans:
+    c = r["comptes"]
+    ok = (not decor_de(r) and c.get("O", 0) == 0 and c.get("P", 0) == 0 and c.get("E") == r_sans["comptes"].get("E") and c.get("E", 0) >= 9
+          and not r["erreurs"])
+    ajoute("decor : mode evenements", "aucune O decor (ni aucune O, aucune P) ; tous les E ecrits comme sans decor",
+           f"O decor {len(decor_de(r))}, O {c.get('O', 0)}, P {c.get('P', 0)}, E {c.get('E')} (sans decor decrit : {r_sans['comptes'].get('E')}), {len(r['erreurs'])} erreur(s)", ok)
+else:
+    ajoute("decor : mode evenements", "1 fichier", why, False)
+
+# DECOR_MAX = 1 : une seule O decor, un seul avertissement
+r, why = un("decor_max")
+r_d, _ = un("decor")
+if r and r_d:
+    dec = decor_de(r)
+    av = [l for l in dcslog("decor_max") if "DECOR_MAX" in l]
+    ok = (len(dec) == 1 and dec[0][3] == "777" and len(av) == 1 and r["comptes"].get("E") == r_d["comptes"].get("E") and not r["erreurs"]
+          and not [x for x in r["rows"] if x[0] == "O" and x[2] in [y[2] for y in decor_de(r_d)] and x not in dec])
+    ajoute("decor : DECOR_MAX", "DECOR_MAX = 1 : une seule O decor (le batiment), un seul avertissement dans dcs.log, les E continuent (9, comme avec 2000)",
+           f"{len(dec)} O decor, {len(av)} avertissement(s) DECOR_MAX, E {r['comptes'].get('E')}/{r_d['comptes'].get('E')}, {len(r['erreurs'])} erreur(s)", ok)
+else:
+    ajoute("decor : DECOR_MAX", "1 fichier", why, False)
+
+# deux parties : le meme batiment cite dans chacune a une O decor dans chacune (jamais repris en tete de partie)
+e_dp, ps_dp = parties("decor_parties")
+if len(ps_dp) == 2 and not e_dp:
+    det, ok_dp = [], True
+    ouv = []
+    for k, pt in enumerate(ps_dp):
+        rws = pt[3]["rows"]
+        dc = decor_de({"rows": rws})
+        ids_k = [x[2] for x in dc]
+        # chacune juste avant le premier E qui cite son id_, au meme t
+        mal = [x[2] for x in dc if not idx_e(rws, x[2]) or rws.index(x) != idx_e(rws, x[2])[0] - 1 or rws[idx_e(rws, x[2])[0]][1] != x[1]]
+        # le decor n'est repris ni en tete de partie ni par un P, D ou A
+        tete_ok = all(x[4] != "decor" for x in rws[:next((i for i, y in enumerate(rws) if y[0] in ("E", "P")), len(rws))] if x[0] == "O")
+        autres_k = [x for x in rws if x[0] in ("P", "D", "A") and x[2] in ids_k]
+        det.append(f"partie {pt[0]} : {len(dc)} O decor {[(x[1], x[5]) for x in dc]}, mal placee(s) {mal or 'aucune'}, P/D/A du decor {len(autres_k)}")
+        ok_dp = ok_dp and len(dc) == 2 and not mal and not autres_k and tete_ok
+        ouv.append({x[2] for x in dc})
+    t_p2 = [float(x[1]) for x in decor_de({"rows": ps_dp[1][3]["rows"]})]
+    ok_dp = ok_dp and ouv[0] == ouv[1] and len(ouv[0]) == 2 and t_p2 == [1900.0, 1901.0] and chaine_ok(ps_dp, ("duree",))
+    ajoute("decor : une O par partie", "DECOUPE_H = 0,5 sur 2 400 s : le batiment et l'arbre, cites dans la partie 1 (t=50, 53) et de nouveau dans la partie 2 (t=1900, 1901), ont une O decor dans chacune, avant leur premier E de la partie, au meme t ; la cloture (getCategory en erreur) aucune ; le decor n'est pas repris en tete de la partie 2, ni P, ni D, ni A ; chaque partie valide",
+           " ; ".join(det) + f" ; memes id_ dans les deux parties : {ouv[0] == ouv[1]}", ok_dp)
+else:
+    ajoute("decor : une O par partie", "2 parties valides", f"{len(ps_dp)} partie(s), erreurs {e_dp[:2]}", False)
+
+# DECOR_MAX par partie : 1 O decor dans chaque partie, un avertissement par partie
+e_dm, ps_dm = parties("decor_parties_max")
+if len(ps_dm) == 2 and not e_dm and len(ps_dp) == 2:
+    n_dec = [len(decor_de({"rows": pt[3]["rows"]})) for pt in ps_dm]
+    av = [l for l in dcslog("decor_parties_max") if "DECOR_MAX" in l]
+    e_ref_ = [len([x for x in pt[3]["rows"] if x[0] == "E"]) for pt in ps_dp]
+    e_max_ = [len([x for x in pt[3]["rows"] if x[0] == "E"]) for pt in ps_dm]
+    premiers = [decor_de({"rows": pt[3]["rows"]})[0][3] if decor_de({"rows": pt[3]["rows"]}) else None for pt in ps_dm]
+    ok = n_dec == [1, 1] and len(av) == 2 and e_ref_ == e_max_ and premiers == ["777", "777"]
+    ajoute("decor : DECOR_MAX par partie", "DECOR_MAX = 1 sur deux parties : une seule O decor dans chacune (le batiment, getID 777), pas une seule pour la mission ; un avertissement DECOR_MAX par partie ; les E continuent (les memes qu'avec 2000)",
+           f"O decor par partie {n_dec} ; {len(av)} avertissement(s) ; E par partie {e_max_} contre {e_ref_} ; premier getID {premiers}", ok)
+else:
+    ajoute("decor : DECOR_MAX par partie", "2 parties valides", f"{len(ps_dm)} partie(s), erreurs {e_dm[:2]}", False)
+
+# ------------------------------------------------------------ agl, 9e champ de P (aeronefs seulement)
+def h_sim(x, z):
+    """Le relief de banc/sim.lua : land.getHeight({ x = x, y = z })."""
+    return 100 + 0.002 * x + 0.001 * z
+
+
+r, why = un("ref")
+if r:
+    rows = r["rows"]
+    cat = {x[2]: x[4] for x in rows if x[0] == "O"}
+    ps = de_type(r, "P")
+    air = [x for x in ps if cat.get(x[2]) in ("avion", "helico")]
+    aut = [x for x in ps if cat.get(x[2]) not in ("avion", "helico")]
+    # agl = int(alt - h) du point du releve ; x, z et alt de la ligne sont arrondis : l'ecart permis est 1 m
+    ecart = [x for x in air if x[8] == "" or abs(int(x[8]) - (int(x[5]) - h_sim(int(x[3]), int(x[4])))) > 1.0]
+    vides = [x for x in aut if x[8] != ""]
+    n_calls = int(resultats("ref").get("m1.getheight_calls", -1))
+    ajoute("agl : P", "chaque P d'aeronef a un 9e champ entier egal a int(alt - h(x, z)) (h : le relief du sim, +-1 m pour l'arrondi de x, z et alt) ; chaque P d'un autre objet a un 9e champ vide ; land.getHeight appele autant de fois que de P d'aeronef ecrits",
+           f"{len(air)} P d'aeronef, {len(ecart)} hors de la valeur attendue ; {len(aut)} P d'autres objets, {len(vides)} avec un agl ; {n_calls} appels de land.getHeight pour {len(air)} P d'aeronef",
+           len(air) > 20000 and not ecart and len(aut) > 1000 and not vides and n_calls == len(air))
+    # un agl negatif s'ecrit tel quel (aeronef au parking sous le relief) ; le releve a l'arret ecrit au redemarrage porte l'agl de son point
+    neg = [x for x in air if int(x[8]) < 0]
+    id14 = next((o[2] for o in rows if o[0] == "O" and o[6] == "F-5E-3 #14"), "")
+    p14 = [x for x in ps if x[2] == id14]
+    arret = [x for x in p14 if float(x[1]) <= 1500]
+    mouv = [x for x in p14 if float(x[1]) > 1500]
+    ok_pend = bool(arret) and arret[-1][8] == "-70" and bool(mouv) and mouv[0][8] != ""
+    ajoute("agl : negatif et releve a l'arret", "un agl negatif s'ecrit tel quel ; le dernier P a l'arret de l'aeronef n° 14 (ecrit au redemarrage, t=1500) porte l'agl de son propre point (-70), le premier en mouvement le sien",
+           f"{len(neg)} P d'aeronef a agl negatif ; n° 14 : dernier a l'arret t={arret[-1][1] if arret else '-'} agl {arret[-1][8] if arret else '-'}, premier en mouvement t={mouv[0][1] if mouv else '-'} agl {mouv[0][8] if mouv else '-'}",
+           len(neg) > 0 and ok_pend)
+    # sans land / getHeight en erreur : 9e champ vide, rien d'autre ne change
+    r_ref, _ = un("land_ref")
+    det, ok_l = [], bool(r_ref)
+    for pr in ("sans_land", "land_erreur"):
+        rr_, _ = un(pr)
+        if not (rr_ and r_ref):
+            ok_l = False
+            det.append(f"{pr} : fichier manquant")
+            continue
+
+        def norm(rr):
+            out = []
+            for x in rr["rows"]:
+                x = list(x)
+                if x[0] == "P" and len(x) > 8:
+                    x[8] = ""
+                if x[0] == "H":
+                    x[8] = "*"
+                elif x[0] == "J":
+                    x[2] = "*"
+                elif x[0] in ("S", "F", "Z"):
+                    x[1] = "*"
+                if x[0] == "S":
+                    x[8], x[9] = "*", "*"
+                out.append(x)
+            return out
+        a, b = norm(r_ref), norm(rr_)
+        diff = next((i + 1 for i, (u, v) in enumerate(zip(a, b)) if u != v), None)
+        cats_p = {x[2]: x[4] for x in rr_["rows"] if x[0] == "O"}
+        pl = [x for x in de_type(rr_, "P") if cats_p.get(x[2]) in ("avion", "helico")]
+        tous_vides = bool(pl) and all(x[8] == "" for x in pl)
+        appels = int(resultats(pr).get("m1.getheight_calls", -1))
+        ok_l = ok_l and len(a) == len(b) and diff is None and tous_vides and not rr_["erreurs"]
+        det.append(f"{pr} : {len(pl)} P d'aeronef, tous a agl vide : {tous_vides}, {len(a)}/{len(b)} lignes" + (f", 1re difference ligne {diff}" if diff else ", identiques a land_ref hors agl")
+                   + f", appels de land.getHeight {appels}")
+    ajoute("agl : sans land, en erreur", "sans `land` (ou land.getHeight qui leve une erreur) : le 9e champ des P d'aeronef est vide, le fichier est celui du run avec land (300 s) a l'agl pres",
+           " ; ".join(det), ok_l)
+    # le premier P d'un objet repris en tete de la partie 2 a son agl (un aeronef), vide (un vehicule)
+    e_rp, ps_rp = parties("renait_parties")
+    if len(ps_rp) == 2 and not e_rp:
+        rws = ps_rp[1][3]["rows"]
+        cats2 = {x[2]: x[4] for x in rws if x[0] == "O"}
+        prem = {}
+        for x in rws:
+            if x[0] == "P" and x[2] not in prem:
+                prem[x[2]] = x
+        reprises = [i for i in prem if cats2.get(i) in ("avion", "helico") and prem[i][1] == "1800.000"]
+        ok_rp = bool(reprises) and all(prem[i][8] != "" and abs(int(prem[i][8]) - (int(prem[i][5]) - h_sim(int(prem[i][3]), int(prem[i][4])))) <= 1.0 for i in reprises)
+        sols = [i for i in prem if cats2.get(i) == "sol" and prem[i][1] == "1800.000"]
+        ok_rp = ok_rp and bool(sols) and all(prem[i][8] == "" for i in sols)
+        ajoute("agl : P de reprise", "le premier P d'un aeronef repris en tete de partie (t=1800) a son agl, de son propre point ; celui d'un vehicule repris est vide",
+               f"{len(reprises)} aeronef(s) repris avec agl {[prem[i][8] for i in reprises][:4]} ; {len(sols)} vehicule(s) repris, agl vide : {all(prem[i][8] == '' for i in sols)}", ok_rp)
+    else:
+        ajoute("agl : P de reprise", "2 parties valides", f"{len(ps_rp)} partie(s)", False)
+else:
+    ajoute("agl : P", "1 fichier", why, False)
+
+# ------------------------------------------------------------ l'id_ qui renait
+r, why = un("renait")
+if r:
+    rows = r["rows"]
+    o_a = [i for i, x in enumerate(rows) if x[0] == "O" and x[6] in ("F-5E-3 #16", "F-14B #1")]
+    id_a = rows[o_a[0]][2] if o_a else ""
+    o_v = [i for i, x in enumerate(rows) if x[0] == "O" and x[6].startswith("Renait Sol")]
+    id_v = rows[o_v[0]][2] if o_v else ""
+    ligne_de = lambda ident, ty: [i for i, x in enumerate(rows) if x[0] == ty and x[2] == ident]
+    # l'avion : deux O sous le meme id_, deux D ; E BIRTH puis O au meme t pour chaque vie ; des P entre chaque O et sa D, aucun entre une D et la O suivante
+    oa, da = ligne_de(id_a, "O"), ligne_de(id_a, "D")
+    ba = [i for i, x in enumerate(rows) if x[0] == "E" and x[3] == "S_EVENT_BIRTH" and x[4] == id_a]
+    pa = [i for i, x in enumerate(rows) if x[0] == "P" and x[2] == id_a]
+    nbav = len(oa) == 2 and len(da) == 2 and len(ba) == 2 and ba[0] + 1 == oa[0] and ba[1] + 1 == oa[1] and oa[0] < da[0] < ba[1] < oa[1] < da[1]
+    ok_av = (nbav and rows[oa[0]][1] == "100.000" and rows[oa[1]][1] == "300.000" and rows[ba[1]][1] == "300.000"
+             and rows[oa[1]][5:7] == ["F-14B", "F-14B #1"] and rows[oa[1]][10] == "Pilote6" and rows[oa[1]][3] != rows[oa[0]][3]
+             and rows[da[0]][1] in ("200.000", "202.000") and rows[da[1]][1] in ("2000.000", "2002.000")
+             and [i for i in pa if oa[0] < i < da[0]] and [i for i in pa if oa[1] < i < da[1]] and not [i for i in pa if da[0] < i < oa[1]]
+             and not [i for i in pa if i > da[1]] and rows[pa[0]][1] == rows[oa[0]][1] and [x for x in rows[oa[1] + 1: oa[1] + 4] if x[0] == "P" and x[2] == id_a])
+    aa = [(rows[i][1], rows[i][3], i) for i, x in enumerate(rows) if x[0] == "A" and x[2] == id_a]
+    deb = [a for a in aa if a[1] == "debut"]
+    fin = [a for a in aa if a[1] == "fin"]
+    ok_a = (len(deb) == 2 and len(fin) == 2 and deb[0][2] == oa[0] + 1 and deb[1][2] == oa[1] + 1 and oa[0] < fin[0][2] < da[0] and oa[1] < fin[1][2] < da[1]
+            and [a[0] for a in deb] == ["100.000", "300.000"] and [a[0] for a in fin] == ["199.000", "1999.000"])
+    ajoute("renait : l'avion", "un F-5E-3 (t=100 a 200) puis, sous le meme id_, un F-14B (t=300 a 2000, joueur Pilote6, autre getID) : pour chaque vie, l'E S_EVENT_BIRTH puis, juste apres et au meme t, une O neuve ; des P apres elle, jamais entre la D de la premiere vie et la seconde O ; une seconde D",
+           f"O {len(oa)} (t {[rows[i][1] for i in oa]}), D {len(da)} (t {[rows[i][1] for i in da]}), E BIRTH {len(ba)}, P {len(pa)} ; P entre les deux vies : {len([i for i in pa if da[0] < i < oa[1]]) if len(da) and len(oa) > 1 else '-'}", ok_av)
+    ajoute("renait : les A", "un A debut (juste apres la O) et un A fin par vie : debut 100 et 300, fin 199 et 1999 ; aucun doublon",
+           f"A debut {[a[0] for a in deb]}, fin {[a[0] for a in fin]}", ok_a)
+    # le vehicule : trois O sous le meme id_ (la 2e et la 3e vues a la reconstitution des listes), deux D
+    ov, dv = ligne_de(id_v, "O"), ligne_de(id_v, "D")
+    pv = [i for i, x in enumerate(rows) if x[0] == "P" and x[2] == id_v]
+    tv = lambda i: float(rows[i][1])
+    ok_v = (len(ov) == 3 and len(dv) == 2 and ov[0] < dv[0] < ov[1] < dv[1] < ov[2]
+            and 500 <= tv(ov[1]) <= 560 and 1200 <= tv(ov[2]) <= 1260 and tv(dv[0]) >= 150 and tv(dv[1]) >= 1000
+            and [rows[i][6] for i in ov] == ["Renait Sol 1", "Renait Sol 2", "Renait Sol 3"]
+            and [i for i in pv if ov[1] < i < dv[1]] and [i for i in pv if i > ov[2]] and not [i for i in pv if dv[0] < i < ov[1]] and not [i for i in pv if dv[1] < i < ov[2]]
+            and not [x for x in rows if x[0] == "A" and x[2] == id_v])
+    ajoute("renait : le vehicule", "un vehicule au sol detruit (t=150) puis un autre sous le meme id_ (t=500, detruit a 1000) puis un troisieme (t=1200, vivant a la fin) : chaque vie neuve a sa O (vue a la reconstitution des listes, dans les 60 s), des P apres elle, aucun P entre une D et la O suivante ; une seconde D ; aucune A",
+           f"O {len(ov)} (t {[rows[i][1] for i in ov]}), D {len(dv)} (t {[rows[i][1] for i in dv]}), P {len(pv)}", ok_v)
+    # le compte « objets suivis » de S reste juste : O (hors decor) moins D, avant chaque S
+    nO = nD = 0
+    faux = []
+    for x in rows:
+        if x[0] == "O" and x[4] != "decor":
+            nO += 1
+        elif x[0] == "D":
+            nD += 1
+        elif x[0] == "S" and int(x[7]) != nO - nD:
+            faux.append((x[2], x[7], nO - nD))
+    n_s = len(de_type(r, "S"))
+    ajoute("renait : objets suivis", "chaque S dit, comme objets suivis, le nombre de O (hors decor) moins le nombre de D deja ecrites : la vie neuve compte, la morte plus",
+           f"{n_s} S ; ecarts : {faux[:3] or 'aucun'}", not faux and n_s >= 30)
+else:
+    ajoute("renait : l'avion", "1 fichier", why, False)
+
+# deux parties : l'avion neuf et le dernier vehicule traversent la coupe ; la partie suivante les redit une fois, jamais les morts
+e_rp, ps_rp = parties("renait_parties")
+if len(ps_rp) == 2 and not e_rp:
+    p1, p2 = ps_rp[0][3]["rows"], ps_rp[1][3]["rows"]
+    id_a = next((x[2] for x in p1 if x[0] == "O" and x[6] == "F-5E-3 #16"), "")
+    id_v = next((x[2] for x in p1 if x[0] == "O" and x[6] == "Renait Sol 1"), "")
+    o2 = [x for x in p2 if x[0] == "O" and x[2] in (id_a, id_v)]
+    morts = [x for x in p2 if x[0] == "O" and x[6] in ("F-5E-3 #16", "Renait Sol 1", "Renait Sol 2")]
+    tcut = {x[1] for x in o2}
+    p_ap = {}
+    for x in p2:
+        if x[0] == "P" and x[2] in (id_a, id_v) and x[2] not in p_ap:
+            p_ap[x[2]] = x[1]      # le premier P de chacun
+    d2 = [x for x in p2 if x[0] == "D" and x[2] == id_a]
+    ok = (len(o2) == 2 and sorted(x[6] for x in o2) == ["F-14B #1", "Renait Sol 3"] and not morts and len(tcut) == 1
+          and p_ap.get(id_a) in tcut and p_ap.get(id_v) in tcut and len(d2) == 1 and not reprise_ok(ps_rp) and chaine_ok(ps_rp, ("duree",))
+          and len([x for x in p1 if x[0] == "O" and x[2] == id_a]) == 2 and len([x for x in p1 if x[0] == "D" and x[2] == id_a]) == 1)
+    ajoute("renait : la coupe", "DECOUPE_H = 0,5 : la partie 2 redit l'avion neuf (F-14B) et le troisieme vehicule, une O chacun et un P au meme t, en tete ; jamais l'avion ni les vehicules morts ; l'avion neuf y a sa D ; la partie 1 porte les deux O et la premiere D de l'avion ; les parties se lisent seules",
+           f"partie 2 : O {[(x[6], x[1]) for x in o2]} ; O d'objets morts {len(morts)} ; D de l'avion {len(d2)} ; partie 1 : O de l'avion {len([x for x in p1 if x[0] == 'O' and x[2] == id_a])}, D {len([x for x in p1 if x[0] == 'D' and x[2] == id_a])} ; reprise : {reprise_ok(ps_rp)[:2] or 'conforme'}", ok)
+else:
+    ajoute("renait : la coupe", "2 parties valides", f"{len(ps_rp)} partie(s), erreurs {e_rp[:2]}", False)
+
+# ------------------------------------------------------------ le validateur : un id_ qui renait
+with tempfile.TemporaryDirectory() as td_:
+    def fichier_vies(nom, corps):
+        base = "rr_20261211-000000_V"
+        h = ["H", "rrlog", "6", "1.2.0", "V", "Caucasus", "1985-06-15", "28800", "2026-12-11T00:00:00Z", base, "1"]
+        cs = [["C", "0", "0", "41.0", "41.0"] for _ in range(9)]
+        n_ty = Counter(x[0] for x in [h] + cs + [["M"] + ["0"] * 19] + corps)
+        tot = ",".join(f"{k}={n_ty.get(k, 0)}" for k in ["H", "C", "J", "O", "P", "E", "D", "S", "Z", "M", "A"])
+        chemin_ = os.path.join(td_, base + ".rrlog")
+        lignes_ = [h] + cs + [["M"] + ["0"] * 19] + corps + [["F", "2026-12-11T00:01:00Z", "10.000", "fin", tot, ""]]
+        open(chemin_, "w", encoding="utf-8").write("\n".join("\t".join(x) for x in lignes_) + "\n")
+        return chemin_
+
+    def o_(t, i, cat="avion"):
+        return ["O", t, i, "1", cat, "F-5E-3", "F #1", "2", "2", "Eagle-1", "", "", "", ""]
+
+    def p_(t, i):
+        return ["P", t, i, "1", "1", "100", "90", "1.0", "10"]
+
+    def d_(t, i):
+        return ["D", t, i]
+
+    def a_(t, i, mo):
+        return ["A", t, i, mo, "0.800", ""]
+    vie1 = [o_("1.000", "7"), a_("1.000", "7", "debut"), p_("1.000", "7"), a_("2.000", "7", "fin"), d_("3.000", "7")]
+    vie2 = [o_("4.000", "7"), a_("4.000", "7", "debut"), p_("4.000", "7"), a_("5.000", "7", "fin"), d_("6.000", "7")]
+    cas = {
+        "deux vies : O, A debut, P, A fin, D deux fois": (vie1 + vie2, True),
+        "vie neuve sans D finale (vivante)": (vie1 + vie2[:3], True),
+        "une O du meme id_ sans D entre les deux": (vie1[:3] + [o_("4.000", "7")], False),
+        "un P apres la D sans O neuve": (vie1 + [p_("5.000", "7")], False),
+        "une seconde D sans O neuve": (vie1 + [d_("5.000", "7")], False),
+        "deux A debut dans la meme vie": (vie1 + vie2[:2] + [a_("4.500", "7", "debut")], False),
+    }
+    msgs = {}
+    for nom_, (corps_, attendu_ok) in cas.items():
+        er_ = valider(fichier_vies(nom_, corps_))["erreurs"]
+        msgs[nom_] = (not er_, attendu_ok, er_[:1])
+    ok = all(a == b for a, b, _ in msgs.values())
+ajoute("validateur : id_ qui renait", "une O du meme id_ apres sa D est acceptee et ouvre une vie neuve (P, A debut, A fin, D de nouveau permis) ; une O en double sans D entre les deux, un P ou une seconde D sans O neuve, deux A debut dans une vie sont refuses",
+       " ; ".join(f"{k} : {'acceptee' if a else 'refusee'}" for k, (a, _, _) in msgs.items()), ok)
 
 # ------------------------------------------------------------ sortie
 sortie = ["| porte | attendu | mesure | verdict |", "|---|---|---|---|"]

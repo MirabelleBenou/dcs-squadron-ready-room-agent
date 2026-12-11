@@ -1,14 +1,14 @@
 {
- "FORMAT_RRLOG_v5.fr.md": "fa601cef6ffba3192e2f232b34462337e44db0b2a9647aa62544dc6aabe41697",
+ "FORMAT_RRLOG_v6.fr.md": "f91030af058c21ba7fb6de9cfe0ac8563a2ada103a8281469a5e7d39662ba5a1",
  "ReadyRoom_Assistant.cmd": "104a554b69551d59da209cb35f05d71cbb9cb1b1e7596fdd914ce63bb0c88dee",
  "banc/src/chargeur.lua": "a70c0ff1565d41f27e7ba105b2b5ea5d5929c486ca1c56c3057ac9dc9472a3ae",
- "banc/src/collector.lua": "5bc12e58ad5bf4237021aa5f83901e48c0dbb433b69202806a3df1efe4801139",
- "banc/src/head.lua": "76081f24057ff2d8f80620abf629bf577b8843f82c3ae71376cee4c3bf85e5b0",
- "banc/src/hook.lua": "03ad0a5ea3ee804aadf53b569b8d0488f0cc915d04ddc6bf17fbbe03fcfe0ec3",
- "envoi/installer_envoi.ps1": "81f55b66ba3e92447391d2cffb8743d226e254793f924ac667430e9dbd2a2bde",
+ "banc/src/collector.lua": "58aa89391b5e3da5fe0ca9777abea1f42b354eff990d27d1c3736794ae786bd9",
+ "banc/src/head.lua": "cb7e1c2a4f34f1956588962ff186319219df797101e774f370bb660562b3a3f7",
+ "banc/src/hook.lua": "42da2929f3defd57e37d052c8590f7bb03b8611fa54e9e07f31d93937f293601",
+ "envoi/installer_envoi.ps1": "40d9a0a5bea2c562499fbfd22822db4cc336cfe26775d0172c0867daf1f10ee9",
  "envoi/readyroom_envoi.exemple.json": "b0e527b35eeb77e069433b29313aaef6e0d39fe0c99e381d8a7bed556af990b8",
- "envoi/readyroom_envoi.ps1": "08407da34a262b07d6a2474831378cb350602627aff8f2cec865b486f6b7bd16",
+ "envoi/readyroom_envoi.ps1": "d22e0eb61c7837d11324139422b26fb7d4d42a90642bd1a1768dcbdf71d518a5",
  "readyroom_agent.lua": "a70c0ff1565d41f27e7ba105b2b5ea5d5929c486ca1c56c3057ac9dc9472a3ae",
- "readyroom_agent_noyau.lua": "9af0dc813cb99cb2852bf79dcc44dee01e8c699ddb65a842db8b457cc22ab64a",
- "readyroom_agent_reglages.lua": "71ccc0bd6e31d94245c4e4b873c9d1aedafd8a408bb14e3177cd27d94f9e0654"
+ "readyroom_agent_noyau.lua": "5c9adffa65acf7764c5ff7490672433640d41fcf3be5fb94235bb8c0d1b2329f",
+ "readyroom_agent_reglages.lua": "6c61c3d89d8ddd06b74c1e72bcdf7ef118a41944167aa44a33bcdae484182499"
 }

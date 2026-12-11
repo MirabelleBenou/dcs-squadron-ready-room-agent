@@ -1,4 +1,4 @@
-﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.1.0 -- 5 décembre 2026
+﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.2.0 -- 11 décembre 2026
 # Deux tables de memes cles : fr et en. Charge par '.' (dot-source). Fichier en UTF-8 avec BOM (accents).
 # Les libelles de la fenetre (titre ... case_envoi) sont ceux du cadrage, au mot pres ; les autres sont courts, au vouvoiement.
 
@@ -563,6 +563,6 @@ function Get-AdressesLiens {
     return @{
         github  = 'https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent'
         courriel = 'mailto:mirabellebenou@ikmail.com'
-        discord = 'https://discord.gg/8SMcWkYzY'
+        discord = 'https://discord.gg/X4h39UFWSp'
     }
 }

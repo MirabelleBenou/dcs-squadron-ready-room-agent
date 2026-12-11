@@ -1,5 +1,5 @@
 <#
-readyroom_envoi.ps1 -- v1.1.0 -- 5 decembre 2026
+readyroom_envoi.ps1 -- v1.2.0 -- 11 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :

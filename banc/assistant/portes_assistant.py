@@ -234,7 +234,7 @@ class Monde:
 
     # ---- les fichiers du monde
     def hook_en_place(self, nom="DCS.server", version=None, mode=None):
-        """L'agent en place dans une instance. Sans version (ou 1.1.0) : celui du paquet, au format 1.1.0 (le chargeur dans Scripts\\Hooks,
+        """L'agent en place dans une instance. Sans version (ou 1.2.0) : celui du paquet, au format 1.2.0 (le chargeur dans Scripts\\Hooks,
         le noyau et les reglages dans Scripts\\ReadyRoom). Avec une autre version : l'agent MONOLITHIQUE 1.0.0 (banc/assistant/hook_1.0.0.lua),
         sa ligne de version changee. mode : le reglage MODE (dans les reglages, ou dans le fichier monolithique). Rend le chemin du hook."""
         inst = self.inst_chemin(nom)
@@ -242,7 +242,7 @@ class Monde:
         os.makedirs(d, exist_ok=True)
         p = os.path.join(d, "readyroom_agent.lua")
         regle_mode = lambda t_: re.sub(r'(?m)^(\s*MODE\s*=\s*)"[a-z]+"', lambda m: m.group(1) + '"%s"' % mode, t_, count=1) if mode else t_
-        if version and version != "1.1.0":
+        if version and version != "1.2.0":
             t = lire(os.path.join(ici, "hook_1.0.0.lua")).decode("latin-1")
             t = t.replace('local RR_VERSION = "1.0.0"', 'local RR_VERSION = "%s"' % version)
             with open(p, "wb") as f:
@@ -806,10 +806,10 @@ for lg, attendu in (("fr", "sera chargé au prochain démarrage de DCS"), ("en",
     s2, _ = mm.op([{"op": "installer", "instance": "DCS.a", "adresse": "", "jeton": "", "agent": True, "envoi": False, "toutes": True}])
     r2 = s2["sorties"][0]["r"] if s2["ok"] else {"Ok": False, "Lignes": [s2.get("erreur", "")]}
     texte2 = "\n".join(r2["Lignes"])
-    ok_ = (s2["ok"] and r2["Ok"] and attendu in texte2 and "1.0.0" in texte2 and "1.1.0" in texte2 and texte2.count(attendu) == 2
+    ok_ = (s2["ok"] and r2["Ok"] and attendu in texte2 and "1.0.0" in texte2 and "1.2.0" in texte2 and texte2.count(attendu) == 2
            and lire(hook_de(mm, "DCS.b")) == paquet_hook)
     ok = ok and ok_
-    det.append(f"{lg} : Ok {r2['Ok']}, la ligne « {attendu} » {texte2.count(attendu)} fois (une par instance), versions dites {'1.0.0' in texte2 and '1.1.0' in texte2}" + ("" if ok_ else " ; RÉSULTAT : " + texte2[:600].replace("\n", " / ")))
+    det.append(f"{lg} : Ok {r2['Ok']}, la ligne « {attendu} » {texte2.count(attendu)} fois (une par instance), versions dites {'1.0.0' in texte2 and '1.2.0' in texte2}" + ("" if ok_ else " ; RÉSULTAT : " + texte2[:600].replace("\n", " / ")))
 ajoute("toutes les instances : DCS en marche", "DCS_server tourne (démarré il y a 2 h), agent 1.0.0 en place dans DCS.a et DCS.b : la pose réussit (rien ne la refuse ni ne la bloque), le RÉSULTAT dit, pour chaque instance et dans la langue de la fenêtre, que l'agent 1.1.0 sera chargé au prochain démarrage de DCS et que la mission en cours garde l'agent 1.0.0",
        " ; ".join(det), ok)
 
@@ -844,7 +844,7 @@ ok = (ok_i and len(pkt) == len(rg) and len(dif) == 2 and b'MODE' in rg[dif[0]] a
 ajoute("chargeur : migration depuis 1.0.0", "agent 1.0.0 monolithique en place (MODE = evenements, CADENCE_SOL = 45) : le chargeur, le noyau et les réglages sont posés ; les réglages du paquet ne diffèrent que par ces deux lignes, repris de l'ancien agent, dites au RÉSULTAT",
        f"Ok {ok_i} ; lignes différentes {len(dif)} ; MODE evenements {b'evenements' in (rg[dif[0]] if dif else b'')} ; RÉSULTAT dit « MODE, CADENCE_SOL » : {'MODE, CADENCE_SOL' in txt}", ok)
 
-# mise à jour 1.1.0 -> 1.1.0 bis : le noyau est remplacé, le chargeur et les réglages ne sont pas réécrits ; quand ça prend effet
+# mise à jour 1.2.0 -> 1.2.1 : le noyau est remplacé, le chargeur et les réglages ne sont pas réécrits ; quand ça prend effet
 det, ok = [], True
 for lg, avant_dcs, attendu in (("fr", 1800, "sera chargé au prochain démarrage de mission"), ("en", 1800, "at the start of the next mission"),
                               ("fr", 2 * H, "sera chargé au prochain démarrage de DCS"), ("en", 2 * H, "at the next start of DCS")):
@@ -852,17 +852,17 @@ for lg, avant_dcs, attendu in (("fr", 1800, "sera chargé au prochain démarrage
     mm.processus(("DCS_server", avant_dcs))      # le chargeur est posé il y a 1 h : DCS démarré il y a 30 min l'a lu, démarré il y a 2 h non
     hh, nn, rr_ = fichiers_agent(mm)
     mm.hook_en_place(mode="evenements")
-    tn = lire(os.path.join(mm.paquet, "readyroom_agent_noyau.lua")).decode("latin-1").replace('local RR_VERSION = "1.1.0"', 'local RR_VERSION = "1.1.1"')
+    tn = lire(os.path.join(mm.paquet, "readyroom_agent_noyau.lua")).decode("latin-1").replace('local RR_VERSION = "1.2.0"', 'local RR_VERSION = "1.2.1"')
     open(os.path.join(mm.paquet, "readyroom_agent_noyau.lua"), "wb").write(tn.encode("latin-1"))
     h_av, r_av, m_h, m_r = lire(hh), lire(rr_), os.stat(hh).st_mtime, os.stat(rr_).st_mtime
     ok_i, txt = installer_agent(mm)
     ok_ = (ok_i and lire(nn) == tn.encode("latin-1") and lire(hh) == h_av and os.stat(hh).st_mtime == m_h and lire(rr_) == r_av and os.stat(rr_).st_mtime == m_r
-           and attendu in txt and "1.1.1" in txt and "1.1.0" in txt and not os.path.exists(nn + ".tmp"))
+           and attendu in txt and "1.2.1" in txt and "1.2.0" in txt and not os.path.exists(nn + ".tmp"))
     if avant_dcs == 1800:
         ok_ = ok_ and "dernier redémarrage" not in txt and "last restart" not in txt
     ok = ok and ok_
     det.append(f"{lg}/{avant_dcs // 60} min : Ok {ok_i}, noyau remplacé {lire(nn) == tn.encode('latin-1')}, chargeur non réécrit {lire(hh) == h_av and os.stat(hh).st_mtime == m_h}, réglages non touchés {lire(rr_) == r_av and os.stat(rr_).st_mtime == m_r}, « {attendu} » {attendu in txt}")
-ajoute("chargeur : mise à jour sans réécrire le chargeur", "agent 1.1.0 en place (réglages en MODE evenements), paquet en 1.1.0 bis, DCS en marche : le noyau est remplacé (fichier temporaire puis remplacement, aucun .tmp ne reste), le chargeur et les réglages ne sont ni réécrits ni touchés ; le RÉSULTAT dit que le noyau sera chargé au prochain démarrage de mission si DCS a lu le chargeur (démarré après sa pose), sinon au prochain démarrage de DCS ; en français et en anglais",
+ajoute("chargeur : mise à jour sans réécrire le chargeur", "agent 1.2.0 en place (réglages en MODE evenements), paquet en 1.2.1, DCS en marche : le noyau est remplacé (fichier temporaire puis remplacement, aucun .tmp ne reste), le chargeur et les réglages ne sont ni réécrits ni touchés ; le RÉSULTAT dit que le noyau sera chargé au prochain démarrage de mission si DCS a lu le chargeur (démarré après sa pose), sinon au prochain démarrage de DCS ; en français et en anglais",
        " ; ".join(det), ok)
 
 # l'état : chargeur sans noyau, et le chargeur posé après le démarrage de DCS
@@ -881,7 +881,7 @@ m.processus(("DCS_server", 1800))
 s_, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
 e3 = etat(s_, 0, "agent")
 ok = (e1["Couleur"] == "orange" and "Noyau" in e1["Titre"] and e2["Couleur"] == "orange" and "edémarrez" in e2["Titre"] and e3["Couleur"] == "vert"
-      and any("Chargeur 1" in f and "1.1.0" in f for f in e3["Faits"]) and any("Réglages" in f for f in e3["Faits"]))
+      and any("Chargeur 1" in f and "1.2.0" in f for f in e3["Faits"]) and any("Réglages" in f for f in e3["Faits"]))
 ajoute("chargeur : états", "chargeur sans noyau : orange « Noyau de l'agent absent » ; chargeur posé après le démarrage de DCS : orange « Redémarrez DCS » ; agent complet, DCS démarré après la pose : vert, avec les faits « Chargeur 1 ; noyau 1.1.0 » et « Réglages »",
        f"sans noyau : {e1['Couleur']} ({e1['Titre']}) ; DCS avant : {e2['Couleur']} ({e2['Titre']}) ; complet : {e3['Couleur']} ; faits {e3['Faits'][:4]}", ok)
 
@@ -900,12 +900,12 @@ s3, _ = m.op([{"op": "etats", "instance": "DCS.a"}, {"op": "diagnostic", "instan
 ag3, en3 = etat(s3, 0, "agent"), etat(s3, 0, "envois")
 fa, fe = " | ".join(ag3["Faits"]), en3["Faits"]
 diag3 = s3["sorties"][1]["r"]["texte"] if s3["ok"] else ""
-ok = (s3["ok"] and "2 instance(s) sur 3 : DCS.a 1.1.0, DCS.b 1.0.0" in fa and "Pas à la version du paquet (1.1.0) : DCS.b 1.0.0" in fa
+ok = (s3["ok"] and "2 instance(s) sur 3 : DCS.a 1.2.0, DCS.b 1.0.0" in fa and "Pas à la version du paquet (1.2.0) : DCS.b 1.0.0" in fa
       and ag3["Couleur"] == "orange" and ("d'autres instances" in ag3["Titre"] or "Redémarrez DCS" in ag3["Titre"]) and "version qui tourne (dernier enregistrement) : 0.2.0" in fa
       and any(x.startswith("DCS.a : 1 envoyé(s), 1 écarté(s) sans joueur, 0 refusé(s), 0 en attente") for x in fe)
       and any(x.startswith("DCS.b : 1 envoyé(s), 0 écarté(s) sans joueur, 0 refusé(s), 1 en attente") for x in fe)
       and "DCS.b : 1 envoyé(s)" in diag3 and "Agent présent dans 2 instance(s) sur 3" in diag3)
-ajoute("toutes les instances : diagnostic", "trois instances, agent 1.1.0 dans DCS.a et 1.0.0 dans DCS.b, DCS démarré il y a 5 h, le dernier enregistrement de DCS.a (ouvert depuis) dit 0.2.0 ; DCS.a et DCS.b relevées : l'état « Agent (hook) » dit 2 instances sur 3 avec leurs versions, nomme DCS.b (pas à la version du paquet) et passe à l'orange ; il dit aussi la version posée et celle qui tourne ; « Derniers envois » donne une ligne de totaux par instance relevée ; tout cela figure dans le diagnostic",
+ajoute("toutes les instances : diagnostic", "trois instances, agent 1.2.0 dans DCS.a et 1.0.0 dans DCS.b, DCS démarré il y a 5 h, le dernier enregistrement de DCS.a (ouvert depuis) dit 0.2.0 ; DCS.a et DCS.b relevées : l'état « Agent (hook) » dit 2 instances sur 3 avec leurs versions, nomme DCS.b (pas à la version du paquet) et passe à l'orange ; il dit aussi la version posée et celle qui tourne ; « Derniers envois » donne une ligne de totaux par instance relevée ; tout cela figure dans le diagnostic",
        f"agent : {ag3['Couleur']} « {ag3['Titre']} » ; faits agent {fa[-400:]} ; faits envois {[x for x in fe if x.startswith('DCS.')]}", ok)
 
 # ================================================================== sonde
@@ -1166,7 +1166,7 @@ ajoute("crédit", "la ligne d'attribution de la LICENSE (avec l'adresse du dép�
        credit_textes and credit_fenetre and credit_diag)
 
 # ================================================================== intouchables
-INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v5.fr.md"]
+INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
 sha_base = json.load(open(os.path.join(ici, "sha256_base.json"), encoding="utf-8")) if os.path.exists(os.path.join(ici, "sha256_base.json")) else {}
 src = sorted(f for f in os.listdir(os.path.join(RACINE, "banc", "src")))
 ecarts_i = []
@@ -1176,7 +1176,7 @@ for f in INTOUCHABLES + ["banc/src/" + x for x in src]:
     mesures[f] = h
     if sha_base.get(f) != h:
         ecarts_i.append(f)
-ajoute("intouchables", "readyroom_agent.lua, ReadyRoom_Assistant.cmd, banc/src/*, envoi/*, FORMAT_RRLOG_v5.fr.md identiques à la base (sha256) ; la base 1.1.0 est celle de la tête du lot (les fichiers changés à dessein par le lot ag-envoi-multi-decoupe : agent, sources, envoi, format v5) ; elle se met à jour avec le commit qui les change",
+ajoute("intouchables", "readyroom_agent.lua, ReadyRoom_Assistant.cmd, banc/src/*, envoi/*, FORMAT_RRLOG_v6.fr.md identiques à la base (sha256) ; la base est celle de la tête du lot (les fichiers changés à dessein : agent, sources, envoi, format v6) ; la 1.2.0 ne change dans l'envoi que le numéro de version ; elle se met à jour avec le commit qui les change",
        f"{len(mesures)} fichiers comparés ; écarts : {ecarts_i or 'aucun'}", not ecarts_i and len(sha_base) == len(mesures))
 
 # ================================================================== le design de la fenêtre : portes sur les textes, la marque, la langue, le diagnostic
@@ -1205,7 +1205,7 @@ ajoute("design : clés de textes", "chaque clé utilisée par assistant.ps1 (T, 
        not manque_fr and not manque_en and not nouv_ko and mots_ok and liens_txt_ok and len(cles) > 30)
 
 # -- les trois adresses exactes, vivant une seule fois dans textes.ps1
-ADRESSES = {"github": "https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent", "courriel": "mailto:mirabellebenou@ikmail.com", "discord": "https://discord.gg/8SMcWkYzY"}
+ADRESSES = {"github": "https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent", "courriel": "mailto:mirabellebenou@ikmail.com", "discord": "https://discord.gg/X4h39UFWSp"}
 rc, out = pwsh_json(["-Command", ". '" + CHEMINS["textes.ps1"] + "'; ConvertTo-Json -InputObject (Get-AdressesLiens) -Depth 3"])
 try:
     adr = json.loads(out)
@@ -1370,7 +1370,7 @@ def diag_jumeau(src):
                            cwd=mm.cwd, env=mm.env(), capture_output=True, timeout=300)
         sortie = (p.stdout + p.stderr).decode("utf-8", "replace").replace(mm.racine, "<MONDE>")
         if src == RACINE:
-            sortie = sortie.replace("1.1.0", "1.0.0")     # version 1.1.0 : le numéro de version (assistant, agent du paquet et agent posé) diffère de la base
+            sortie = sortie.replace("1.2.0", "1.0.0")     # version 1.2.0 : le numéro de version (assistant, agent du paquet et agent posé) diffère de la base
         # addendum 2 : l'agent 1.1.0 est un chargeur + un noyau + des réglages ; son état dit en plus le chargeur et les réglages (deux faits, absents de la base)
         # addendum 4 : l'age du dernier enregistrement (« il y a 3 h 00 » / « 3 h 01 ») depend de l'instant ; masque nomme, voir masques_temps.py
         res[lg] = (p.returncode, masques_temps.masquer([l.rstrip() for l in sortie.replace("\r\n", "\n").split("\n")

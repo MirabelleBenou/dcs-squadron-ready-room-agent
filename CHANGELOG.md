@@ -10,7 +10,20 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 - **Minor** (1.**x**.0): a new capability for the administrator or for the Ready Room.
 - **Patch** (1.0.**x**): fixes.
 
-The components of the package carry the version of the release: the hook `readyroom_agent.lua` (written in the first line of every recording), the upload script and its installer in `envoi\`, and the assistant (shown in its diagnostic). In `RRA-V1.1.0` all of them are at 1.1.0. The `.rrlog` format has its own number, currently 5 (`FORMAT_RRLOG_v5.md`), which is the second field of the first line of every recording.
+The components of the package carry the version of the release: the agent core `readyroom_agent_noyau.lua` (written in the first line of every recording), the upload script and its installer in `envoi\`, and the assistant (shown in its diagnostic). In `RRA-V1.2.0` all of them are at 1.2.0; the loader `readyroom_agent.lua`, which almost never changes, keeps its own number (loader 1). The `.rrlog` format has its own number, currently 6 (`FORMAT_RRLOG_v6.md`), which is the second field of the first line of every recording.
+
+## RRA-V1.2.0 — 2026-12-11
+
+**The recording names the scenery it hits, and the height above the ground**
+- A building, a tree or any other map object that an event names gets an `O` line of category `decor` (its type and its name; it is not tracked), before its first `E` of the part. At most `DECOR_MAX` per part (2000 by default).
+- Each `P` line of an aircraft or a helicopter ends with `agl`, its height above the ground in metres.
+
+**An object reborn under a reused id is recorded**
+- DCS sometimes gives the id of a destroyed object to a new one. The agent now records the new object as a new one: a new `O` line, its positions, its `A` lines and its `D`. Until now, everything it did was filed under the destroyed object.
+
+**The Discord invitation is the permanent one**: https://discord.gg/X4h39UFWSp.
+
+The recording format is now version 6 (`FORMAT_RRLOG_v6.md`).
 
 ## RRA-V1.1.0 — 2026-12-08
 

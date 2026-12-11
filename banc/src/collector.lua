@@ -1,11 +1,11 @@
--- Collecteur Ready Room v1.1.0 : environnement de script de la mission.
+-- Collecteur Ready Room v1.2.0 : environnement de script de la mission.
 -- Injecte par le hook via net.dostring_in("mission", "return (...)(a_do_script(...))").
 -- Seules des chaines (et un 0 de bourrage en fin de chunk) traversent a_do_script : jamais une table.
 -- Ce code ne doit contenir aucun crochet fermant suivi de 4 ou 5 signes egal (verifie a la construction).
 if RRAGENT then return RRAGENT.meta(), 0 end
 
 local CFG = RRAGENT_CFG
-local VERSION = "1.1.0"
+local VERSION = "1.2.0"
 local floor, ceil, sqrt, atan2, abs, max, min = math.floor, math.ceil, math.sqrt, math.atan2, math.abs, math.max, math.min
 local fmt, concat = string.format, table.concat
 local pcall, tostring, type, pairs, ipairs = pcall, tostring, type, pairs, ipairs
@@ -30,7 +30,11 @@ local stopped = false           -- gestionnaire d'evenements retire, minuteur ar
 local last_poll = timer.getTime()   -- derniere fois que le hook a parle (injection ou relève)
 local fails = 0                 -- echecs consecutifs du tour de minuteur
 local wlist = {}                -- armes suivies
-local adeb, afin = {}, {}       -- id_ -> true : un aeronef dont la ligne A `debut` (resp. `fin`) est deja ecrite
+local adeb, afin = {}, {}       -- id_ -> true : un aeronef dont la ligne A `debut` (resp. `fin`) est deja ecrite, pour sa vie en cours
+local dseen = {}                -- id_ -> true : un objet du decor dont la ligne O `decor` est ecrite dans la partie en cours (jamais suivi, jamais dans `seen`)
+local ndecor = 0                -- lignes O `decor` ecrites dans la partie en cours
+local decor_full = false        -- DECOR_MAX atteint dans la partie en cours : plus aucune nouvelle O `decor` jusqu'a la partie suivante
+local npart = 1                 -- numero de la partie en cours, du point de vue du collecteur (la reprise le fait avancer)
 local P = {   -- acc demarre a ~1 : la premiere visite d'une liste a lieu des son premier tour
   air = { list = {}, cur = 1, acc = 0.999999, cadence = CFG.CADENCE_AIR },
   sol = { list = {}, cur = 1, acc = 0.999999, cadence = CFG.CADENCE_SOL },
@@ -168,6 +172,7 @@ local function shutdown(cause, free)
     buf, bh, bt = {}, 1, 0
     seen, wlist, warns = {}, {}, {}
     adeb, afin = {}, {}
+    dseen = {}
     for _, p in pairs(P) do p.list = {} end
     rb.on, rb.fresh = false, nil
     ST.q = nil
@@ -210,6 +215,21 @@ local function describe(rec, t)
   end
 end
 
+-- 9e colonne de P (v6), agl : hauteur au-dessus du sol en m, entier (meme arrondi que alt), alt - land.getHeight au point du releve ;
+-- avions et helicopteres seulement, vide pour tout autre objet, ou si land.getHeight manque, echoue ou ne rend pas un nombre fini.
+-- Appelee a l'ecriture du releve seulement (jamais pour un releve a l'arret qui ne sera pas ecrit).
+local function agl_of(air, x, z, alt)
+  if not air then return "" end
+  local ok, h = pcall(function() return land.getHeight({ x = x, y = z }) end)
+  if ok and finite(h) then return int(alt - h) end
+  return ""
+end
+
+-- la ligne P : base (7 champs) + agl
+local function p_line(base, air, x, z, alt)
+  return base .. "\t" .. agl_of(air, x, z, alt)
+end
+
 -- rend "gone", "err", "still" ou "ok"
 local function read(rec, t, always)
   local obj = rec.obj
@@ -230,7 +250,7 @@ local function read(rec, t, always)
     spd = fmt("%.1f", sqrt(v.x * v.x + (v.y or 0) ^ 2 + (v.z or 0) ^ 2))
   end
   local air = (rec.cat == "avion" or rec.cat == "helico")
-  local line = row({ "P", f3(t), rec.id, int(x), int(z), int(alt), cap and fmt("%d", cap) or "", spd })
+  local line = row({ "P", f3(t), rec.id, int(x), int(z), int(alt), cap and fmt("%d", cap) or "", spd })   -- sans agl : ajoute a l'ecriture
   if not always and rec.lx then
     local dx, dz = x - rec.lx, z - rec.lz
     local dc = 0
@@ -244,12 +264,12 @@ local function read(rec, t, always)
       local da = rec.la and abs(alt - rec.la) or 0
       if dist <= CFG.SEUIL_AIR_M and da <= CFG.SEUIL_AIR_M and dc <= CFG.SEUIL_AIR_CAP then
         if rec.wt and t - rec.wt < CFG.GARDE_AIR_S then
-          rec.pend = line      -- dernier releve immobile non ecrit
+          rec.pend = { line, x, z, alt }      -- dernier releve immobile non ecrit (son agl se calcule a son ecriture, de son propre point)
           return "still"
         end
         -- releve de garde : il s'ecrit et devient le dernier P ecrit
       elseif rec.pend then
-        push(rec.pend)         -- l'aeronef repart : son dernier releve a l'arret d'abord
+        push(p_line(rec.pend[1], air, rec.pend[2], rec.pend[3], rec.pend[4]))   -- l'aeronef repart : son dernier releve a l'arret d'abord
       end
     elseif dist <= CFG.SEUIL_M and dc <= CFG.SEUIL_CAP then
       return "still"
@@ -260,7 +280,7 @@ local function read(rec, t, always)
   rec.lx, rec.lz, rec.la = x, z, alt
   if cap then rec.lc = cap end
   rec.wt = t
-  push(line)
+  push(p_line(line, air, x, z, alt))
   return "ok"
 end
 
@@ -273,7 +293,13 @@ local function visit(rec, t, always)
       push(row({ "D", f3(t), rec.id }))
       ntracked = ntracked - 1
     end
-    if rec.cat == "arme" then seen[rec.id] = nil end
+    -- l'objet est mort : son id_ peut renaitre sous un objet neuf (DCS le reutilise parfois). Tout sauf un statique (lu une seule
+    -- fois, jamais suivi) libere son entree de `seen`, et pour un aeronef les marques de ses lignes A : la naissance suivante
+    -- sous cet id_ est un objet neuf (O, P, A debut puis fin, D). Une arme etait deja liberee ainsi.
+    if rec.cat ~= "statique" and seen[rec.id] == rec then
+      seen[rec.id] = nil
+      adeb[rec.id], afin[rec.id] = nil, nil
+    end
   end
 end
 
@@ -309,11 +335,16 @@ local function expand(group, c, fresh)
     if id then
       local rec = seen[id]
       if not rec then
-        gname = gname or m(group, "getName")
-        rec = { obj = u, id = id, cat = c.label, grp = gname }
-        seen[id] = rec
+        -- un objet mort libere son entree de `seen` (l'id_ peut renaitre) : un objet encore liste qui n'existe plus ne doit pas en
+        -- recreer une a chaque reconstitution
+        local okx, ex = pcall(function() return u:isExist() end)
+        if not (okx and ex == false) then
+          gname = gname or m(group, "getName")
+          rec = { obj = u, id = id, cat = c.label, grp = gname }
+          seen[id] = rec
+        end
       end
-      if not rec.dead then
+      if rec and not rec.dead then
         rec.gen = rb.gen
         fresh[#fresh + 1] = rec
       end
@@ -517,6 +548,34 @@ local function shells_left(u)
   return int(n)
 end
 
+-- Objet du decor (arbre, batiment, mur...) rencontre dans un evenement : sa ligne O `decor`, une fois par objet et par partie, juste
+-- avant la ligne E, au meme t. Jamais suivi : ni P, ni D, ni A, ni `seen`, ni le compte des objets suivis. Le decor est l'objet
+-- dont getCategory() (premiere valeur rendue) vaut Object.Category.SCENERY ; tout sous pcall : si Object.Category, SCENERY ou
+-- getCategory manque ou echoue, l'objet n'est pas du decor et rien ne change. Mode `complet` seulement (l'appelant).
+local function scenery_value()
+  local ok, v = pcall(function() return Object.Category.SCENERY end)
+  if ok then return v end
+  return nil
+end
+
+local function decor_O(obj, id, t)
+  if decor_full or not obj or not id or id == "" or seen[id] or dseen[id] then return end
+  local scenery = scenery_value()
+  if scenery == nil then return end
+  local okc, cat = pcall(function() return obj:getCategory() end)
+  if not okc or cat ~= scenery then return end
+  local cap = CFG.DECOR_MAX or 2000
+  if ndecor >= cap then
+    decor_full = true
+    warn("decor_max" .. npart, "[READYROOM] DECOR_MAX (" .. tostring(cap) .. ") atteint : plus de nouvelle ligne O decor pour cette partie, les evenements continuent")
+    return
+  end
+  dseen[id] = true
+  ndecor = ndecor + 1
+  push(row({ "O", f3(t), id, clean(m(obj, "getID")), "decor", clean(m(obj, "getTypeName")), clean(m(obj, "getName")),
+    "", "", "", "", "", "", "" }))
+end
+
 local function on_event(e)
   -- t : temps de mission ; event.time est parfois absolu (marques de carte)
   local now = timer.getTime()
@@ -555,8 +614,17 @@ local function on_event(e)
     end
   end
   local iid = ini and oid(ini) or ""
+  local tid = tgt and oid(tgt) or ""
+  -- decor : l'O de l'initiateur puis celle de la cible, avant la ligne E, au meme t (mode complet seulement)
+  if full then
+    local okD, errD = pcall(function()
+      if ini then decor_O(ini, iid, t) end
+      if tgt then decor_O(tgt, tid, t) end
+    end)
+    if not okD then warn("D" .. clean(tostring(errD)):sub(1, 60), "[READYROOM] ligne O decor en erreur : " .. tostring(errD)) end
+  end
   push(row({ "E", f3(t), tostring(e.id), clean(names[e.id] or ("EVENT_" .. tostring(e.id))),
-    iid, tgt and oid(tgt) or "", wpn and oid(wpn) or "", clean(wtype), clean(place),
+    iid, tid, wpn and oid(wpn) or "", clean(wtype), clean(place),
     pi[1], pi[2], pi[3], pt[1], pt[2], pt[3], pli, plt, ammo, life, life0 }))
   -- carburant et emport de l'aeronef initiateur : la ligne A suit la ligne E, au meme t
   if ini and iid ~= "" and e.id ~= nil then
@@ -638,9 +706,13 @@ end
 
 -- Reprise : le hook ouvre une partie neuve ; chaque objet suivi encore en vie y est redit (O, puis un P force), au meme t,
 -- dans l'ordre ou il a ete annonce, pour que la partie se lise seule. Un objet annonce qui n'existe plus : son O puis son D.
--- Un statique qui n'existe plus n'est pas redit. Les lignes A ne sont pas redites. Rend "#P" et le nombre d'objets.
+-- Un statique qui n'existe plus n'est pas redit, ni un objet du decor (jamais suivi). Les lignes A ne sont pas redites. Rend "#P" et le nombre d'objets.
 function RRAGENT.reprise()
   last_poll = timer.getTime()
+  -- une partie neuve : un objet du decor n'est pas repris en tete (il n'est pas suivi) ; cite de nouveau, il recoit une O neuve
+  -- avant son premier E de la partie, et DECOR_MAX compte par partie
+  dseen, ndecor, decor_full = {}, 0, false
+  npart = npart + 1
   if stopped or CFG.MODE ~= "complet" then return "#P\t0" end
   local t = timer.getTime()
   local recs = {}

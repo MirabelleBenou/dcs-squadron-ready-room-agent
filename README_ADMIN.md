@@ -1,4 +1,4 @@
-# Ready Room server agent — v1.1.0 — administrator's guide
+# Ready Room server agent — v1.2.0 — administrator's guide
 
 *[Version française](README_ADMIN.fr.md)*
 
@@ -70,11 +70,12 @@ The settings are in `Scripts\ReadyRoom\readyroom_agent_reglages.lua` (open it wi
 | `SEUIL_AIR_CAP = 2` | same for its heading, in degrees: leave as is |
 | `GARDE_AIR_S = 60` | seconds between two samples of a motionless aircraft: leave as is |
 | `DECOUPE_H = 4` | a recording is cut into parts of 4 mission hours at most (`0` = never cut on duration) |
+| `DECOR_MAX = 2000` | the most `O` lines of category `decor` (buildings, trees and other map objects that an event names) written per part of a recording; beyond it the agent writes no more for that part and notes it once in `dcs.log`: leave as is |
 | `VIDE_MIN = 15` | when players have been connected and none is left for 15 real minutes, the recording is cut there, so that an idle server does not keep one file open for days (`0` = never cut on emptiness) |
 
 The other lines of the file set the sampling rates; leave them as they are unless the project says otherwise.
 
-A cut closes the file (last line `F`, reason `partie`) and opens the next one at once, which can be read alone; the upload sends a closed part at its next pass, without waiting for the end of the mission. See `FORMAT_RRLOG_v5.md`.
+A cut closes the file (last line `F`, reason `partie`) and opens the next one at once, which can be read alone; the upload sends a closed part at its next pass, without waiting for the end of the mission. See `FORMAT_RRLOG_v6.md`.
 
 If a value is invalid, the agent notes it in `dcs.log` (`configuration invalide`, "invalid configuration") and stays inactive: it never disturbs DCS.
 
@@ -129,6 +130,6 @@ The log names the instance on each line (`Instance\file`). You can install or up
 
 Do not hesitate to tell the project what bothers you, through one of these three channels (the same links are at the foot of the assistant's window):
 
-- the Discord server "L'atelier DCS OS": https://discord.gg/8SMcWkYzY ;
+- the Discord server "L'atelier DCS OS": https://discord.gg/X4h39UFWSp ;
 - email: mirabellebenou@ikmail.com ;
 - the *Issues* of the public repository: https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent/issues.

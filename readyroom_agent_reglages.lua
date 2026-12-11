@@ -20,6 +20,7 @@ return {
   ARMES_MAX    = 200,        -- armes suivies en même temps, au-delà on ignore les nouvelles
   RELEVE_S     = 10,         -- s réelles entre deux relèves du tampon par le hook
   TAMPON_MAX   = 50000,      -- lignes ; au-delà, on jette les plus vieux relevés P, jamais les E, O, D
+  DECOR_MAX    = 2000,       -- objets du décor (arbres, bâtiments…) décrits par une ligne O par partie, au plus ; au-delà, plus de nouvelle O decor dans la partie
   VIDE_MIN     = 15,         -- minutes REELLES : l'enregistrement est coupe quand plus aucun joueur n'est connecte depuis VIDE_MIN minutes (apres au moins une connexion) ; 0 = jamais ; sinon >= 1
   DECOUPE_H    = 4,          -- heures de mission : au-delà, l'enregistrement est coupé en parties (fichiers successifs) ; 0 = jamais ; sinon >= 0,5
 }

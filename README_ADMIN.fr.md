@@ -1,4 +1,4 @@
-# Agent serveur Ready Room — v1.1.0 — notice pour l'administrateur
+# Agent serveur Ready Room — v1.2.0 — notice pour l'administrateur
 
 *[English version](README_ADMIN.md)*
 
@@ -70,11 +70,12 @@ Les réglages sont dans `Scripts\ReadyRoom\readyroom_agent_reglages.lua` (ouvrez
 | `SEUIL_AIR_CAP = 2` | idem pour son cap, en degrés : à laisser tel quel |
 | `GARDE_AIR_S = 60` | secondes entre deux relevés d'un aéronef immobile : à laisser tel quel |
 | `DECOUPE_H = 4` | un enregistrement est coupé en parties de 4 heures de mission au plus (`0` = jamais coupé sur la durée) |
+| `DECOR_MAX = 2000` | le plus de lignes `O` de catégorie `decor` (bâtiments, arbres et autres objets de la carte qu'un évènement nomme) écrites par partie d'un enregistrement ; au-delà, l'agent n'en écrit plus pour cette partie et le note une fois dans `dcs.log` : à laisser tel quel |
 | `VIDE_MIN = 15` | quand des joueurs se sont connectés et qu'il n'en reste aucun depuis 15 minutes réelles, l'enregistrement est coupé là, pour qu'un serveur à l'arrêt ne garde pas un fichier ouvert des jours (`0` = jamais coupé sur le vide) |
 
 Les autres lignes du fichier règlent les cadences de relevé ; laissez-les telles quelles sauf avis contraire du projet.
 
-Une coupure ferme le fichier (dernière ligne `F`, raison `partie`) et ouvre aussitôt le suivant, qui se lit seul ; l'envoi poste une partie fermée à son passage suivant, sans attendre la fin de la mission. Voir `FORMAT_RRLOG_v5.fr.md`.
+Une coupure ferme le fichier (dernière ligne `F`, raison `partie`) et ouvre aussitôt le suivant, qui se lit seul ; l'envoi poste une partie fermée à son passage suivant, sans attendre la fin de la mission. Voir `FORMAT_RRLOG_v6.fr.md`.
 
 Si une valeur est invalide, l'agent le note dans `dcs.log` (`configuration invalide`) et reste inactif : il ne perturbe jamais DCS.
 
@@ -129,6 +130,6 @@ Le journal nomme l'instance sur chaque ligne (`Instance\fichier`). On peut insta
 
 N'hésitez pas à signaler au projet ce qui vous gêne, par l'un de ces trois canaux (les mêmes liens figurent au pied de la fenêtre de l'assistant) :
 
-- le serveur Discord « L'atelier DCS OS » : https://discord.gg/8SMcWkYzY ;
+- le serveur Discord « L'atelier DCS OS » : https://discord.gg/X4h39UFWSp ;
 - le courriel : mirabellebenou@ikmail.com ;
 - les *Issues* du dépôt public : https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent/issues.

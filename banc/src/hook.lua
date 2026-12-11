@@ -2,8 +2,8 @@
 -- ============================================================================
 -- Noyau (environnement GUI du serveur) : ecrit sur disque, mesure, note les joueurs.
 -- ============================================================================
-local RR_VERSION = "1.1.0"
-local RR_FORMAT = "5"                -- version du format .rrlog
+local RR_VERSION = "1.2.0"
+local RR_FORMAT = "6"                -- version du format .rrlog
 local RELEVE_MAX_LIGNES = 1000       -- lignes rendues par appel de relève au plus
 local RELEVE_MAX_APPELS = 4          -- appels par relève, tant que le tampon de la mission n'est pas vide
 local FIN_MAX_APPELS = 60            -- appels de la relève finale (fin de mission)
@@ -54,7 +54,7 @@ local function config_ok()
   if c.MODE ~= "complet" and c.MODE ~= "evenements" and c.MODE ~= "eteint" then
     return false, "MODE inconnu : " .. tostring(c.MODE)
   end
-  for _, k in ipairs({ "CADENCE_AIR", "CADENCE_ARME", "CADENCE_SOL", "CADENCE_MER", "RELEVE_S", "ARMES_MAX", "TAMPON_MAX", "GARDE_AIR_S" }) do
+  for _, k in ipairs({ "CADENCE_AIR", "CADENCE_ARME", "CADENCE_SOL", "CADENCE_MER", "RELEVE_S", "ARMES_MAX", "TAMPON_MAX", "GARDE_AIR_S", "DECOR_MAX" }) do
     if type(c[k]) ~= "number" or c[k] <= 0 then return false, k .. " doit etre un nombre > 0" end
   end
   for _, k in ipairs({ "SEUIL_M", "SEUIL_CAP", "SEUIL_AIR_M", "SEUIL_AIR_CAP" }) do

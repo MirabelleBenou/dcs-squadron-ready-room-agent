@@ -57,7 +57,7 @@ La notice détaillée — installation à la main, réglages, lecture du journal
 
 Un `.rrlog` contient ce qui se passe sur le serveur pendant une mission, **y compris les noms et les identifiants DCS
 des joueurs qui s'y connectent**. Le contenu exact, ligne par ligne, est documenté dans
-[`FORMAT_RRLOG_v5.fr.md`](FORMAT_RRLOG_v5.fr.md).
+[`FORMAT_RRLOG_v6.fr.md`](FORMAT_RRLOG_v6.fr.md).
 
 Les fichiers ne sont envoyés **qu'**à la Ready Room configurée sur votre serveur, en HTTPS avec votre jeton ; l'agent
 n'envoie rien lui-même, et un fichier où aucun joueur ne s'est connecté ne part pas. Rien n'est envoyé ailleurs, aucun
@@ -100,7 +100,7 @@ Une question, un problème, une idée ? Les trois mêmes liens figurent au pied 
 
 - **GitHub** — [ouvrir une *issue*](https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent/issues) sur [dcs-squadron-ready-room-agent](https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent) ;
 - **Courriel** — [mirabellebenou@ikmail.com](mailto:mirabellebenou@ikmail.com) ;
-- **Discord** — [L'atelier DCS OS](https://discord.gg/8SMcWkYzY).
+- **Discord** — [L'atelier DCS OS](https://discord.gg/X4h39UFWSp).
 
 Les changements, version par version : [`CHANGELOG.md`](CHANGELOG.md) (en anglais).
 

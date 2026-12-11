@@ -263,5 +263,77 @@ return function(sim, cb, opts)
     end)
   end
 
-  return { ac = ac, mobile = mobile, still = still }
+  -- ---------------------------------------------------------------- v1.2.0 : le decor (profils decor*, o.decor)
+  -- Trois objets du decor, jamais dans une liste de groupes ni de statiques : un batiment (HIT, KILL, puis DEAD dont il est
+  -- l'initiateur), un arbre sans getID (HIT, puis un second HIT), un objet dont getCategory leve une erreur (HIT).
+  -- o.decor_parties : l'agent coupe la mission en parties (DECOUPE_H = 0,5) ; le batiment et l'arbre sont cites de nouveau dans
+  -- la partie 2 (a 1900 et 1901), plus la cloture a 1902.
+  local decor
+  if opts.decor then
+    local building = sim:obj("scenery", { typ = "Building House", name = "Maison 1", mid = 777, x = 3000, y = 40, z = 4000, t_ref = 0 })
+    local tree = sim:obj("scenery", { typ = "Tree.Pine", name = "Pin\t12", x = 3100, y = 41, z = 4100, t_ref = 0 })
+    local broken = sim:obj("scenery", { typ = "Fence", name = "Cloture 3", mid = 779, x = 3200, y = 42, z = 4200, t_ref = 0, cat_error = true })
+    sim:at(50, function(s) s:fire({ id = EV.S_EVENT_HIT, initiator = ac[1].obj, target = building }) end)
+    sim:at(51, function(s) s:fire({ id = EV.S_EVENT_KILL, initiator = ac[1].obj, target = building }) end)
+    sim:at(52, function(s) s:fire({ id = EV.S_EVENT_DEAD, initiator = building }) end)
+    sim:at(53, function(s) s:fire({ id = EV.S_EVENT_HIT, initiator = ac[2].obj, target = tree }) end)
+    sim:at(54, function(s) s:fire({ id = EV.S_EVENT_HIT, initiator = ac[2].obj, target = broken }) end)
+    sim:at(55, function(s) s:fire({ id = EV.S_EVENT_HIT, initiator = ac[2].obj, target = tree }) end)
+    if opts.decor_parties then
+      sim:at(1900, function(s) s:fire({ id = EV.S_EVENT_HIT, initiator = ac[1].obj, target = building }) end)
+      sim:at(1901, function(s) s:fire({ id = EV.S_EVENT_HIT, initiator = ac[2].obj, target = tree }) end)
+      sim:at(1902, function(s) s:fire({ id = EV.S_EVENT_HIT, initiator = ac[2].obj, target = broken }) end)
+    end
+    decor = { building, tree, broken }
+  end
+
+  -- ---------------------------------------------------------------- v1.2.0 : l'id_ qui renait (profils renait*, o.renait)
+  -- DCS donne parfois l'id_ d'un objet detruit a un objet neuf. Un avion (F-5E-3, vit de 100 a 200 s) disparait ; un autre, d'un autre
+  -- type et d'un autre joueur, naît sous le meme id_ a 300 s, decolle a 310, atterrit a 1700 et disparait a 2000. Un vehicule
+  -- au sol (BTR-80, vit jusqu'a 150 s) disparait, un autre naît sous le meme id_ a 500 s (vu a la reconstitution des listes, avant
+  -- 560 s) et disparait a 1000 s, un troisieme naît a 1200 s et vit jusqu'a la fin. Les groupes perdent l'objet mort au moment
+  -- de sa mort et gagnent l'objet neuf a sa naissance. Une partie coupee a ~1800 s trouve vivants l'avion neuf et le troisieme vehicule.
+  -- Les objets sont crees en dernier : ceux de la base gardent leurs identifiants.
+  local renait
+  if opts.renait then
+    local airgrp_units, solgrp_units = {}, {}
+    local airgrp = sim:group("Renait-Air", BLUE, 0, airgrp_units)
+    local function avion(spec)
+      spec.coal, spec.country, spec.ucat, spec.y, spec.group = BLUE, 2, 0, 3000, airgrp
+      return sim:obj("unit", spec)
+    end
+    local a1 = avion({ typ = "F-5E-3", name = "F-5E-3 #16", x = 5000, z = -30000, vx = 0, vz = 100, t_ref = 100, t0 = 100, t1 = 200 })
+    local a2 = avion({ typ = "F-14B", name = "F-14B #1", player = "Pilote6", x = 6000, z = -30000, vx = 0, vz = 100, t_ref = 300, t0 = 300, t1 = 2000, reuse = a1 })
+    local function veh(spec)
+      spec.coal, spec.country, spec.sol, spec.y, spec.vx, spec.vz = RED, 0, true, 100, 10, 0
+      return sim:obj("unit", spec)
+    end
+    local v1 = veh({ typ = "BTR-80", name = "Renait Sol 1", x = 40000, z = 40000, t_ref = 0, t1 = 150 })
+    local v2 = veh({ typ = "T-72B", name = "Renait Sol 2", x = 41000, z = 41000, t_ref = 500, t0 = 500, t1 = 1000, reuse = v1 })
+    local v3 = veh({ typ = "BMP-2", name = "Renait Sol 3", x = 42000, z = 42000, t_ref = 1200, t0 = 1200, reuse = v1 })
+    local solgrp = sim:group("Renait-Sol", RED, 2, solgrp_units)
+    for _, u in ipairs({ v1, v2, v3 }) do sim:spec(u).group = solgrp end
+    solgrp_units[1] = v1
+    local airport = { getName = function() return "Batumi" end }
+    -- l'avion, premiere vie
+    sim:at(100, function(s) airgrp_units[1] = a1; s:fire({ id = EV.S_EVENT_BIRTH, initiator = a1 }) end)
+    sim:at(110, function(s) s:fire({ id = EV.S_EVENT_TAKEOFF, initiator = a1, place = airport }) end)
+    sim:at(170, function(s) s:fire({ id = EV.S_EVENT_LAND, initiator = a1, place = airport }) end)
+    sim:at(199, function(s) s:fire({ id = EV.S_EVENT_CRASH, initiator = a1 }) end)
+    sim:at(200, function() airgrp_units[1] = nil end)
+    -- l'avion, seconde vie
+    sim:at(300, function(s) airgrp_units[1] = a2; s:fire({ id = EV.S_EVENT_BIRTH, initiator = a2 }) end)
+    sim:at(310, function(s) s:fire({ id = EV.S_EVENT_TAKEOFF, initiator = a2, place = airport }) end)
+    sim:at(1700, function(s) s:fire({ id = EV.S_EVENT_LAND, initiator = a2, place = airport }) end)
+    sim:at(1999, function(s) s:fire({ id = EV.S_EVENT_PLAYER_LEAVE_UNIT, initiator = a2 }) end)
+    sim:at(2000, function() airgrp_units[1] = nil end)
+    -- le vehicule : trois vies
+    sim:at(150, function() solgrp_units[1] = nil end)
+    sim:at(500, function() solgrp_units[1] = v2 end)
+    sim:at(1000, function() solgrp_units[1] = nil end)
+    sim:at(1200, function() solgrp_units[1] = v3 end)
+    renait = { a = { a1, a2 }, v = { v1, v2, v3 } }
+  end
+
+  return { ac = ac, mobile = mobile, still = still, decor = decor, renait = renait }
 end

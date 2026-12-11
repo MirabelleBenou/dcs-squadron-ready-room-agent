@@ -54,6 +54,13 @@ function ALL.getCountry(self) return specs[self].country end
 function ALL.getGroup(self) return specs[self].group end
 function ALL.getPlayerName(self) return specs[self].player end
 function ALL.getID(self) return specs[self].mid end
+-- v1.2.0 : Object.Category rendu par getCategory (unite 1, arme 2, statique 3, decor 5) ; spec.cat_error : l'appel leve une erreur
+local CATEGORIE = { unit = 1, weapon = 2, static = 3, scenery = 5 }
+function ALL.getCategory(self)
+  local s = specs[self]
+  if s.cat_error then error("getCategory en panne (doublure)") end
+  return s.objcat, "sous-categorie"        -- DCS recent : categorie, puis sous-categorie ; l'agent ne garde que la premiere
+end
 -- desc.category : categorie de l'arme (0 obus, 1 missile, 2 roquette, 3 bombe) ou de l'unite (0 avion, 1 helicoptere...)
 -- v0.2.0 : desc.life (vie initiale du type) existe pour toute unite : spec.life0, 1 par defaut ; une arme n'en a pas
 function ALL.getDesc(self)
@@ -113,9 +120,11 @@ local function with(extra)
   return class(t)
 end
 local CLASS = {
-  unit = with({ "getName", "getGroup", "getPlayerName", "getID", "getDesc", "getAmmo", "getFuel", "getLife", "getLife0" }),
-  static = with({ "getName" }),
-  weapon = with({ "getDesc" }),
+  unit = with({ "getName", "getGroup", "getPlayerName", "getID", "getDesc", "getAmmo", "getFuel", "getLife", "getLife0", "getCategory" }),
+  static = with({ "getName", "getCategory" }),
+  weapon = with({ "getDesc", "getCategory" }),
+  -- v1.2.0 : un objet du decor (arbre, batiment) : ni coalition, ni pays, ni groupe, ni joueur ; une position, un type, un nom
+  scenery = class({ "getPoint", "getTypeName", "getName", "getID", "getCategory" }),
 }
 
 -- ------------------------------------------------------------------ monde d'une mission
@@ -124,9 +133,12 @@ Sim.__index = Sim
 
 function Sim:obj(kind, spec)
   self.nid = self.nid + 1
-  local base = ({ unit = 16777472, static = 16800000, weapon = 33554432 })[kind]
+  local base = ({ unit = 16777472, static = 16800000, weapon = 33554432, scenery = 50331648 })[kind]
   local o = { id_ = base + self.nid }
+  -- v1.2.0 : spec.reuse = un objet deja cree : le nouvel objet porte le meme id_ (DCS reutilise l'id_ d'un objet detruit)
+  if spec.reuse then o.id_ = spec.reuse.id_ end
   specs[o] = spec
+  spec.objcat = spec.objcat or CATEGORIE[kind]
   spec.coal = spec.coal or 2
   spec.country = spec.country or 2
   if kind == "unit" then self.nmid = self.nmid + 1; spec.mid = self.nmid end
@@ -222,7 +234,20 @@ local function new_mission_env(sim)
       return lat, 41.0 + v.z / (111194.9 * math.cos(math.rad(lat))), v.y
     end,
   }
+  -- v1.2.0 : land.getHeight({ x, y }) (le y de land est le z de DCS) : un relief simple et deterministe ;
+  -- o.sans_land : pas de `land` dans l'environnement ; o.land_erreur : getHeight leve une erreur
+  if not sim.opts.sans_land then
+    ME.land = { getHeight = function(v)
+      sim.getheight_calls = sim.getheight_calls + 1
+      if sim.opts.land_erreur then error("land.getHeight en panne (doublure)") end
+      return 100 + 0.002 * v.x + 0.001 * v.y
+    end }
+  end
   ME.Unit, ME.Group, ME.Weapon, ME.StaticObject = { Category = {} }, { Category = {} }, { Category = {} }, { Category = {} }
+  -- v1.2.0 : Object.Category (valeurs de DCS) ; o.sans_object : l'environnement n'a pas Object (profil decor_sans_object)
+  if not sim.opts.sans_object then
+    ME.Object = { Category = { UNIT = 1, WEAPON = 2, STATIC = 3, BASE = 4, SCENERY = 5, CARGO = 6 } }
+  end
 
   -- l'etat « mission » : a_do_script execute le code dans ME ; rien d'autre de la mission n'y est visible
   local MS = {}
@@ -256,7 +281,7 @@ function M.new_mission(o)
     duration = o.duration or 3600, opts = o,
     bridge_fail_from = o.bridge_fail_from, stall = o.stall, pont = o.pont or "decale",
     -- compteurs du banc
-    last_read_t = 0, last_handler_t = 0, last_bridge_ok_t = 0, life0_nil_sol = 0, desc_life_sol = 0,
+    last_read_t = 0, last_handler_t = 0, last_bridge_ok_t = 0, life0_nil_sol = 0, desc_life_sol = 0, getheight_calls = 0,
     parties_reel = {}, releve_calls = 0, releve_max_lines = 0, releve_full = 0, bridge_calls = 0,
   }, Sim)
   sim.ME, sim.MS = new_mission_env(sim)
