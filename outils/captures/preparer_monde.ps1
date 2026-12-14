@@ -54,6 +54,13 @@ for ($k = 1; $k -le 45; $k++) {
 # 4. la configuration de l'envoi (le jeton ne s'affiche jamais), l'extinction, la tache
 $cfg = @{ adresse = $adresse; jeton = 'JETON-FICTIF-DES-CAPTURES'; dossier = $rr }
 [System.IO.File]::WriteAllText((Join-Path $Paquet 'envoi\readyroom_envoi.json'), (ConvertTo-Json -InputObject $cfg), $utf8)
+# 1.3.0 : le 7e voyant (mise a jour) lit maj\etat.json : un appel recent qui dit « a jour » (rien de reel n'est appele)
+$majDossier = Join-Path $Paquet 'maj'
+New-Item -ItemType Directory -Force -Path $majDossier | Out-Null
+$majVersion = [string](ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $Paquet 'maj.json'), $utf8))).version
+$majEtat = [ordered]@{ etat = 'a-jour'; code = ''; detail = ''; heure = ''; dernier_appel = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture)
+    appel = 'ok'; designee_version = $majVersion; designee_sha256 = ''; designee_mode = ''; designee_maintenant = $false; chargeur_en_attente = $false; heure_install = '' }
+[System.IO.File]::WriteAllText((Join-Path $majDossier 'etat.json'), (ConvertTo-Json -InputObject $majEtat -Compress), $utf8)
 $ctrl = Join-Path $Monde 'ctrl'
 New-Item -ItemType Directory -Force -Path (Join-Path $ctrl 'GroupPolicy') | Out-Null
 $ini = Join-Path $ctrl 'GroupPolicy\psscripts.ini'

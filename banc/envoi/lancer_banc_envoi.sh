@@ -7,4 +7,8 @@ ICI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PWSH="${PWSH:-pwsh}"
 command -v "$PWSH" >/dev/null 2>&1 || [ -x "$PWSH" ] || { echo "pwsh introuvable (PWSH=/chemin/de/pwsh)"; exit 2; }
 export PWSH
-exec python3 -B "$ICI/portes_envoi.py"
+rc=0
+python3 -B "$ICI/portes_envoi.py" || rc=1
+echo
+python3 -B "$ICI/portes_maj.py" || rc=1
+exit $rc

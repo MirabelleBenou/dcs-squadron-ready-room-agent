@@ -6,6 +6,7 @@ Lancer (depuis la racine du depot) : python3 -B -m unittest discover -s tools/te
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -87,9 +88,22 @@ class FausseApi:
         return [(a[0], a[1]) for a in self.appels]
 
 
-def deps_de(dossier, api, changelog=CHANGELOG):
+def ecrire_paquet_minimal(dossier, tag=TAG, tache=1, chargeur='1', noyau=None, revision_installateur=None, revision_chargeur=None):
+    """Les quatre fichiers que controle maj.json, concordants (ou non, selon les arguments)."""
+    d = Path(dossier)
+    (d / 'envoi').mkdir(exist_ok=True)
+    version = noyau or tag.replace('RRA-V', '')
+    (d / 'maj.json').write_text(json.dumps({'version': tag, 'tache': tache, 'chargeur': chargeur, 'noyau': version}), encoding='utf-8')
+    (d / 'envoi' / 'installer_envoi.ps1').write_text(f'$RevisionTache = {revision_installateur or tache}      # la revision\n', encoding='utf-8')
+    (d / 'readyroom_agent.lua').write_text(f'local RR_CHARGEUR = "{revision_chargeur or chargeur}"\n', encoding='utf-8')
+    (d / 'readyroom_agent_noyau.lua').write_text(f'local RR_VERSION = "{version}"\n', encoding='utf-8')
+
+
+def deps_de(dossier, api, changelog=CHANGELOG, paquet=True):
     if changelog is not None:
         (Path(dossier) / 'CHANGELOG.md').write_text(changelog, encoding='utf-8')
+    if paquet:
+        ecrire_paquet_minimal(dossier)
     return release.Deps(FauxGit(dossier), api, 'o/r', 'sekret')
 
 
@@ -131,6 +145,36 @@ class Controles(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn('FAILED at 2', sortie)
                 self.assertEqual(api.appels, [])
+
+    def test_manifeste_qui_differe_du_code_refuse(self):
+        cas = {
+            'maj.json absent': dict(paquet=False),
+            'version du manifeste autre que la branche': dict(tag='RRA-V1.0.1', noyau='1.0.1'),
+            'revision de la tache autre que l\'installateur': dict(tache=2, revision_installateur=1),
+            'revision du chargeur autre que le chargeur': dict(chargeur='2', revision_chargeur='1'),
+            'version du noyau autre que le manifeste': dict(noyau='1.0.5'),
+        }
+        for nom, kw in cas.items():
+            with self.subTest(cas=nom):
+                d = tempfile.TemporaryDirectory()
+                self.addCleanup(d.cleanup)
+                api = FausseApi()
+                paquet = kw.pop('paquet', True)
+                deps = deps_de(d.name, api, paquet=False)
+                if paquet:
+                    ecrire_paquet_minimal(d.name, **kw)
+                rc, sortie = jouer(deps, BRANCHE)
+                self.assertEqual(rc, 1)
+                self.assertIn('FAILED at 2 bis', sortie)
+                self.assertEqual(api.appels, [])        # rien n'est cree ni meme demande
+                self.assertEqual(deps.git.appels, [])
+
+    def test_manifeste_qui_concorde_passe_le_controle(self):
+        api = FausseApi(tag_existe=True)         # le tag existe : l'echec vient du controle 3, donc 2 et 2 bis sont passes
+        rc, sortie = jouer(deps_de(self.tmp.name, api), BRANCHE)
+        self.assertEqual(rc, 1)
+        self.assertIn('2 bis. OK', sortie)
+        self.assertIn('FAILED at 3', sortie)
 
     def test_tag_existant_refuse(self):
         api = FausseApi(tag_existe=True)

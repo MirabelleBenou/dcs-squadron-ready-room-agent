@@ -32,7 +32,7 @@ jobs:
       - name: Agent bench
         run: bash banc/lancer_banc.sh
 
-      - name: Upload bench
+      - name: Upload bench (upload script, then its agent update)
         run: bash banc/envoi/lancer_banc_envoi.sh
 
       - name: Assistant bench
@@ -41,5 +41,5 @@ jobs:
       - name: Tools tests (branch cleanup)
         run: python3 -B -m unittest discover -s outils/tests -v
 
-      - name: Tools tests (release)
+      - name: Tools tests (release, and maj.json against the code)
         run: python3 -B -m unittest discover -s tools/tests -v

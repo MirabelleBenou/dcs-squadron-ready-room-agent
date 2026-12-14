@@ -41,6 +41,12 @@ try {
             'tester' { $r = Convert-Resultat (Invoke-TestLiaison -Ctx $ctx) }
             'sonde' { $r = Invoke-Sonde -Ctx $ctx -Adresse ([string]$op.adresse) -Jeton ([string]$op.jeton) }
             'diagnostic' { $t = Get-Diagnostic -Ctx $ctx -Instance $inst; $r = @{ texte = $t; fichier = (Save-Diagnostic -Ctx $ctx -Texte $t) } }
+            'maj_etat' { $r = Get-EtatMaj -Ctx $ctx }
+            'maj_reglages_lire' { $x = Get-ReglagesMaj -Ctx $ctx; $r = @{ Mode = $x.Mode; Pilotage = $x.Pilotage } }
+            'maj_reglages_ecrire' { $r = Convert-Resultat (Save-ReglagesMaj -Ctx $ctx -Mode ([string]$op.mode) -Pilotage ([bool]$op.pilotage)) }
+            'mettre_a_jour' { $r = Convert-Resultat (Invoke-MiseAJour -Ctx $ctx) }
+            'revenir' { $r = Convert-Resultat (Invoke-RetourPrecedente -Ctx $ctx) }
+            'precedente' { $r = @{ Existe = (Test-PrecedenteExiste -Ctx $ctx) } }
             'ecriture' { $r = Test-EcritureDossier -Dossier ([string]$op.dossier) }
             default { throw ('operation inconnue : ' + [string]$op.op) }
         }

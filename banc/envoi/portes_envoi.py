@@ -800,7 +800,8 @@ ajoute("installateur : -Desinstaller (hors cadrage)", "retire la tâche « Ready
        f"tâche présente : {len(unreg)} retrait, code {code}, fichiers touchés {chg or 'aucun'} ; tâche absente : code {code_b}, retraits {len([a for a in appels_b if a['f'] == 'Unregister-ScheduledTask'])}", ok_u)
 
 # ================================================================== interdits (extra) : liste blanche des commandes
-OK_MAIN = {"Set-StrictMode", "Split-Path", "Join-Path", "Add-Type", "New-Object", "ConvertFrom-Json", "Where-Object", "Sort-Object", "Write-Host"} | set(A_MAIN["fonctions"])
+OK_MAIN = {"Set-StrictMode", "Split-Path", "Join-Path", "Add-Type", "New-Object", "ConvertFrom-Json", "Where-Object", "Sort-Object", "Write-Host",
+           "Invoke-MajSurPasse", "<dynamique>"} | set(A_MAIN["fonctions"])   # la mise a jour : le point-source du module commun (porte « maj : l'envoi » de portes_maj.py)
 OK_INST = {"Set-StrictMode", "Split-Path", "Join-Path", "New-Object", "ConvertFrom-Json", "Write-Host", "Get-ScheduledTask", "Unregister-ScheduledTask",
            "New-ScheduledTaskAction", "New-ScheduledTaskPrincipal", "New-ScheduledTaskSettingsSet", "New-ScheduledTaskTrigger",
            "Register-ScheduledTask", "New-TimeSpan", "Get-Date"} | set(A_INST["fonctions"])

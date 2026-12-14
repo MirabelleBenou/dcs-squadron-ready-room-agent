@@ -17,7 +17,9 @@
   own folder, `Logs\ReadyRoom\`.
 - **Upload to a Ready Room** — an optional, separate script, run by a Windows scheduled task, posts each finished
   `.rrlog` to your [Squadron Ready Room](https://github.com/MirabelleBenou/dcs-squadron-ready-room), compressed, over
-  HTTPS, with a token specific to your server. The Ready Room builds the mission debriefings from it.
+  HTTPS, with a token specific to your server. The Ready Room builds the mission debriefings from it. Since 1.3.0 the
+  same script can also keep the agent up to date, only if the administrator allows it (off by default: see
+  `README_ADMIN.md`, §8); every update is checked (SHA-256) and can be undone.
 - **The administrator's assistant** — a small Windows window (`ReadyRoom_Assistant.cmd`) that shows the state of each
   piece with a green, orange, red or grey light, and does the work for you: install or update, test the link with the
   Ready Room, run an upload pass now, save a diagnostic, uninstall. It speaks English and French: an FR / EN switch in
@@ -25,7 +27,7 @@
 
 ## What you need
 
-- a dedicated DCS World server on **Windows 10 or 11**, with **Windows PowerShell 5.1** (included with Windows);
+- a dedicated DCS World server on **Windows 10 or 11**, with **Windows PowerShell 5.1** (included with Windows) and **.NET Framework 4.7.2 or later** (included with current Windows 10 and 11; the update refuses to open an archive without it);
 - a **Ready Room** and the **agent token** its administrator gives you for your server;
 - the Windows account that runs DCS, and administrator rights once, to register the scheduled task.
 

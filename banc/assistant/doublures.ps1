@@ -100,3 +100,10 @@ function Get-InfosMachine {
 function Wait-Court {
     param([int]$Ms)
 }
+
+function Get-ReleaseDotNet {
+    # la doublure de la lecture du registre : la valeur du monde (dotnet_release), 528040 (4.8) par defaut
+    $p = (Get-BancMonde).PSObject.Properties['dotnet_release']
+    if (($null -eq $p) -or ($null -eq $p.Value)) { return 528040 }
+    return [int]$p.Value
+}

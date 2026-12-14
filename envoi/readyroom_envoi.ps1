@@ -1,5 +1,5 @@
 <#
-readyroom_envoi.ps1 -- v1.2.0 -- 11 decembre 2026
+readyroom_envoi.ps1 -- v1.3.0 -- 13 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :
@@ -10,6 +10,10 @@ Ce que fait ce script, et rien d'autre :
   - pose, a cote de chaque .rrlog traite, un petit marqueur (.envoye, .sansjoueur ou .refuse) ;
   - supprime, apres "purge_jours" jours, les .rrlog dont le marqueur est vieux, et ces marqueurs.
 Il n'ecrit ailleurs que son journal et son verrou (a cote de lui). Aucun autre appel reseau, aucun code telecharge.
+Version 1.3.0 : a la fin d'une passe (au plus une fois par heure, et apres toute passe qui a poste un .rrlog), il demande a la Ready Room
+quelle version de l'agent est designee ; il ne telecharge et n'installe qu'une release officielle (adresse construite par le code, SHA-256
+donne par la Ready Room), selon les reglages locaux maj_mode et maj_pilotage : tout cela est dans readyroom_maj.ps1 (voir la notice).
+Il n'ecrit alors aussi que sous <paquet>\maj\ et les fichiers de l'agent.
 
 Usage : powershell.exe -NoProfile -ExecutionPolicy Bypass -File readyroom_envoi.ps1 [-Config <chemin>] [-Mode periodique|extinction]
 Codes de sortie : 0 passe faite (meme si des envois ont echoue, ou si une autre passe tient le verrou) ; 2 configuration refusee ;
@@ -33,6 +37,9 @@ $script:Jeton = ''
 $script:CodeSortie = 1
 $script:DerniereErreur = ''
 $script:JournalEnPanne = $false
+$script:Envoyes = 0
+$script:MajDispo = $false
+$script:MajErreurChargement = ''
 $script:DossierScript = $PSScriptRoot
 if ([string]::IsNullOrEmpty($script:DossierScript)) { $script:DossierScript = Split-Path -Parent $MyInvocation.MyCommand.Path }
 if ([string]::IsNullOrEmpty($Config)) { $Config = Join-Path $script:DossierScript 'readyroom_envoi.json' }
@@ -114,6 +121,14 @@ function Get-ConfigurationEnvoi {
         if (-not [System.IO.Directory]::Exists($s)) { throw 'configuration refusee : saved_games : dossier absent' }
         $sg = $s
     }
+    # maj_mode et maj_pilotage (facultatifs, version 1.3.0) : les reglages locaux de la mise a jour ; une valeur hors forme vaut le defaut
+    # (prevenir, sans pilotage) : la mise a jour ne bloque jamais l'envoi
+    $majMode = 'prevenir'
+    $p = $c.PSObject.Properties['maj_mode']
+    if (($null -ne $p) -and ($p.Value -is [string]) -and (($p.Value -ceq 'prevenir') -or ($p.Value -ceq 'automatique'))) { $majMode = [string]$p.Value }
+    $majPilotage = $false
+    $p = $c.PSObject.Properties['maj_pilotage']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
     return [pscustomobject]@{
         Adresse     = $a
         Jeton       = $res['jeton']
@@ -122,6 +137,8 @@ function Get-ConfigurationEnvoi {
         PurgeJours  = $nombres['purge_jours']
         StableMin   = $nombres['stable_min']
         BorneS      = $nombres['borne_extinction_s']
+        MajMode     = $majMode
+        MajPilotage = $majPilotage
     }
 }
 
@@ -523,7 +540,28 @@ function Invoke-Passe {
         }
     }
     finally { if ($null -ne $client) { $client.Dispose() } }
+    $script:Envoyes = $n.envoye
     Write-Journal '-' ('passe : fin, envoyes ' + $n.envoye + ', sans joueur ' + $n.sansjoueur + ', refuses ' + $n.refuse + ', echecs ' + $n.echec + ', en cours ' + $n.attente)
+}
+
+function Invoke-EtapeMaj {
+    param($Cfg)
+    # la mise a jour de l'agent, apres la passe : jamais une erreur ici n'arrete l'envoi
+    try {
+        $paquet = Split-Path -Parent $script:DossierScript
+        $maj = [System.IO.Path]::Combine($paquet, 'maj.json')
+        if (-not [System.IO.File]::Exists($maj)) { return }
+        if (-not $script:MajDispo) {
+            Write-Journal 'maj' ('mise a jour indisponible : readyroom_maj.ps1 ne se charge pas (' + $script:MajErreurChargement + ')')
+            return
+        }
+        $c = [pscustomobject]@{
+            Adresse = $Cfg.Adresse; Jeton = $Cfg.Jeton; Dossier = $Cfg.Dossier; MajMode = $Cfg.MajMode; MajPilotage = $Cfg.MajPilotage
+            RacineSavedGames = (Get-RacineSavedGames -Cfg $Cfg)
+        }
+        Invoke-MajSurPasse -Cfg $c -Paquet $paquet -ApresEnvoi ($script:Envoyes -gt 0)
+    }
+    catch { Write-Journal 'maj' ('erreur : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ', rien n est change') }
 }
 
 function Invoke-Envoi {
@@ -555,10 +593,19 @@ function Invoke-Envoi {
             return
         }
         Invoke-Passe -Cfg $cfg
+        if ($script:Mode -eq 'periodique') { Invoke-EtapeMaj -Cfg $cfg }
         $script:CodeSortie = 0
     }
     finally { $verrou.Dispose() }
 }
+
+# la mise a jour (version 1.3.0) : son code est a cote, dans readyroom_maj.ps1 ; s'il ne se charge pas, l'envoi continue sans elle
+try {
+    . (Join-Path $script:DossierScript 'readyroom_maj.ps1')
+    $script:MajJournal = { param($t) Write-Journal 'maj' $t }
+    $script:MajDispo = $true
+}
+catch { $script:MajErreurChargement = (Get-ErreurInterne -Ex $_.Exception).GetType().Name }
 
 try { Invoke-Envoi }
 catch {

@@ -6,6 +6,8 @@
 Les controles, dans l'ordre (le premier defaut arrete tout, rien n'est cree) :
   1. la branche s'appelle release/RRA-V<x.y.z> ;
   2. CHANGELOG.md a la section « ## RRA-V<x.y.z> — AAAA-MM-JJ » ;
+  2 bis. maj.json (le manifeste du paquet : version, revision de la tache, revision du chargeur) egale les constantes du code
+     (installer_envoi.ps1, readyroom_agent.lua, readyroom_agent_noyau.lua) et la version de la branche ;
   3. aucun tag RRA-V<x.y.z> n'existe, aucune release (meme brouillon) ne le porte.
 Puis : l'archive ReadyRoom-Agent-RRA-V<x.y.z>.zip est fabriquee par `git archive --prefix=ReadyRoom-Agent-RRA-V<x.y.z>/`
 sur la tete de la branche (les export-ignore de .gitattributes s'appliquent : l'archive est ce que recoit l'administrateur,
@@ -167,6 +169,70 @@ def section_changelog(deps, tag):
     return corps
 
 
+RE_VERSION_RELEASE = re.compile(r'RRA-V(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})')
+
+
+def verifier_manifeste(racine, tag=None):
+    """Controle 2 bis (et test de tools/tests/test_manifeste.py) : la liste des ecarts entre maj.json et le code ; vide si tout concorde.
+    tag : la version que la branche annonce (la release) ; sans tag, celle de maj.json suffit (le CHANGELOG peut alors n'avoir pas de date)."""
+    racine = Path(racine)
+    f = racine / 'maj.json'
+    if not f.is_file():
+        return ['maj.json not found at the root']
+    try:
+        m = json.loads(f.read_text(encoding='utf-8'))
+    except ValueError:
+        return ['maj.json is not valid JSON']
+    if not isinstance(m, dict):
+        return ['maj.json is not a JSON object']
+    ecarts = []
+    version, tache, chargeur = m.get('version'), m.get('tache'), m.get('chargeur')
+    if not isinstance(version, str) or not RE_VERSION_RELEASE.fullmatch(version):
+        return ['maj.json "version" is not RRA-V<x.y.z>']
+    if isinstance(tache, bool) or not isinstance(tache, int) or tache < 1:
+        ecarts.append('maj.json "tache" is not an integer >= 1')
+    if not isinstance(chargeur, str) or not chargeur:
+        ecarts.append('maj.json "chargeur" is not a non-empty string')
+    if tag is not None and version != tag:
+        ecarts.append(f'maj.json version {version} differs from the release {tag}')
+
+    def lire(chemin):
+        try:
+            return (racine / chemin).read_text(encoding='utf-8-sig', errors='replace')
+        except OSError:
+            return None
+    inst = lire('envoi/installer_envoi.ps1')
+    mi = re.search(r'(?m)^\$RevisionTache\s*=\s*(\d+)\b', inst) if inst is not None else None
+    if mi is None:
+        ecarts.append('envoi/installer_envoi.ps1 has no $RevisionTache')
+    elif isinstance(tache, int) and int(mi.group(1)) != tache:
+        ecarts.append(f'task revision: maj.json says {tache}, installer_envoi.ps1 says {mi.group(1)}')
+    ldr = lire('readyroom_agent.lua')
+    ml = re.search(r'(?m)^local RR_CHARGEUR = "([^"]*)"', ldr) if ldr is not None else None
+    if ml is None:
+        ecarts.append('readyroom_agent.lua has no RR_CHARGEUR')
+    elif ml.group(1) != chargeur:
+        ecarts.append(f'loader revision: maj.json says {chargeur!r}, readyroom_agent.lua says {ml.group(1)!r}')
+    noy = lire('readyroom_agent_noyau.lua')
+    mn = re.search(r'(?m)^local RR_VERSION = "([^"]*)"', noy) if noy is not None else None
+    if mn is None:
+        ecarts.append('readyroom_agent_noyau.lua has no RR_VERSION')
+    elif 'RRA-V' + mn.group(1) != version:
+        ecarts.append(f'version: maj.json says {version}, the agent core says {mn.group(1)}')
+    if 'noyau' in m and (mn is None or m.get('noyau') != mn.group(1)):
+        ecarts.append('maj.json "noyau" differs from RR_VERSION of the agent core')
+    ch = lire('CHANGELOG.md')
+    if ch is None or not re.search(r'(?m)^## ' + re.escape(version) + r'(?: — \d{4}-\d{2}-\d{2})?\s*$', ch):
+        ecarts.append(f'CHANGELOG.md has no section "## {version}"')
+    return ecarts
+
+
+def controle_manifeste(deps, tag):
+    ecarts = verifier_manifeste(deps.root, tag)
+    if ecarts:
+        raise Echec('2 bis', 'maj.json does not match the code: ' + '; '.join(ecarts))
+
+
 def controle_tag(deps, tag):
     """Controle 3 : ni tag, ni release (meme brouillon) de ce nom."""
     repo = deps.repo
@@ -258,6 +324,8 @@ def run(deps, branche):
         deps.log(f'1. OK - branch {branche}, tag {tag}')
         section = section_changelog(deps, tag)
         deps.log(f'2. OK - CHANGELOG section of {tag} found')
+        controle_manifeste(deps, tag)
+        deps.log(f'2 bis. OK - maj.json matches the code ({tag})')
         controle_tag(deps, tag)
         deps.log(f'3. OK - tag {tag} is free')
         commit = deps.git.run('rev-parse', 'HEAD').stdout.strip()

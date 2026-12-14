@@ -1,10 +1,14 @@
-﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.2.0 -- 11 décembre 2026
+﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.3.0 -- 13 décembre 2026
 # Toute la logique de l'assistant (detection, etats, installation, desinstallation, sonde, passe, diagnostic), SANS WinForms.
 # Charge par '.' (dot-source) par assistant.ps1 (la fenetre, une couche mince) et par le banc (banc/assistant/).
 # Windows PowerShell 5.1 et PowerShell 7, sans module. Fichier en UTF-8 avec BOM (les textes accentues sont dans textes.ps1).
 # Ce que ce fichier ne fait jamais : evaluer du texte comme du code, telecharger quoi que ce soit, changer la strategie
 # d'execution, ecrire au registre, a la strategie de groupe ou au pare-feu. Le planificateur ne s'atteint que par
 # installer_envoi.ps1 (sauf le lancement de la tache et les lectures).
+
+# Les outils qui posent les fichiers de l'agent (Get-AgentInstance, Write-OctetsAtomique, Invoke-PoseAgent, la mise a jour...) sont dans
+# envoi\readyroom_maj.ps1 : le meme texte sert l'envoi (tache planifiee) et cet assistant. Il a besoin de Get-ErreurInterne (ci-dessous).
+. ([System.IO.Path]::Combine($PSScriptRoot, '..', 'envoi', 'readyroom_maj.ps1'))
 
 # ====================================================================================================================
 # PLATEFORME (debut) : les seuls appels propres a Windows. Le banc remplace cette zone, de la ligne PLATEFORME (debut) a la
@@ -39,6 +43,20 @@ function Get-ProfilDuCompte {
     }
     catch { }
     return $null
+}
+
+function Get-ReleaseDotNet {
+    # le numero " Release " de .NET Framework 4.x installe (registre, lecture seule), ou $null s'il ne se lit pas ; 461808 = 4.7.2
+    $cle = $null
+    try {
+        $cle = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full', $false)
+        if ($null -eq $cle) { return $null }
+        $v = $cle.GetValue('Release', $null)
+        if ($null -eq $v) { return $null }
+        return [int]$v
+    }
+    catch { return $null }
+    finally { if ($null -ne $cle) { $cle.Dispose() } }
 }
 
 function Get-SavedGamesRegistre {
@@ -242,7 +260,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.2.0'
+        Version  = '1.3.0'
     }
 }
 
@@ -329,6 +347,14 @@ function Get-ConfigurationEnvoi {
         if (-not [System.IO.Directory]::Exists($s)) { throw 'configuration refusee : saved_games : dossier absent' }
         $sg = $s
     }
+    # maj_mode et maj_pilotage (facultatifs, version 1.3.0) : les reglages locaux de la mise a jour ; une valeur hors forme vaut le defaut
+    # (prevenir, sans pilotage) : la mise a jour ne bloque jamais l'envoi
+    $majMode = 'prevenir'
+    $p = $c.PSObject.Properties['maj_mode']
+    if (($null -ne $p) -and ($p.Value -is [string]) -and (($p.Value -ceq 'prevenir') -or ($p.Value -ceq 'automatique'))) { $majMode = [string]$p.Value }
+    $majPilotage = $false
+    $p = $c.PSObject.Properties['maj_pilotage']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
     return [pscustomobject]@{
         Adresse     = $a
         Jeton       = $res['jeton']
@@ -337,6 +363,8 @@ function Get-ConfigurationEnvoi {
         PurgeJours  = $nombres['purge_jours']
         StableMin   = $nombres['stable_min']
         BorneS      = $nombres['borne_extinction_s']
+        MajMode     = $majMode
+        MajPilotage = $majPilotage
     }
 }
 
@@ -360,30 +388,6 @@ function Format-Age {
     elseif ($Duree.TotalHours -lt 48) { $v = [string][int][Math]::Floor($Duree.TotalHours) + ' ' + (Get-Texte $Ctx 'u_h') + ' ' + ([int]$Duree.Minutes).ToString('00') }
     else { $v = [string][int][Math]::Floor($Duree.TotalDays) + ' ' + (Get-Texte $Ctx 'u_j') }
     return (Get-Texte $Ctx 'age' @($v))
-}
-
-function Read-OctetsPartages {
-    param([string]$Chemin)
-    # lecture entiere en partageant lecture, ecriture et suppression ; $null si le fichier ne se lit pas
-    $fs = $null
-    try {
-        $fs = New-Object System.IO.FileStream($Chemin, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
-        $ms = New-Object System.IO.MemoryStream
-        $fs.CopyTo($ms)
-        $res = $ms.ToArray()
-        $ms.Dispose()
-        return , $res
-    }
-    catch { return $null }
-    finally { if ($null -ne $fs) { $fs.Dispose() } }
-}
-
-function Read-TexteLatin1 {
-    param([string]$Chemin)
-    # un octet = un caractere : le texte relu puis reecrit en Latin-1 redonne les memes octets
-    $b = Read-OctetsPartages -Chemin $Chemin
-    if ($null -eq $b) { return $null }
-    return [System.Text.Encoding]::GetEncoding(28591).GetString([byte[]]$b)
 }
 
 function Get-FinDeFichier {
@@ -592,6 +596,28 @@ function Test-EcritureDossier {
     catch { return $false }
 }
 
+function New-TexteConfiguration {
+    param([string]$Adresse, [string]$Jeton, [string]$Dossier, [string]$SavedGames, $Nombres, $Brute)
+    # le texte de readyroom_envoi.json (mise en forme de l'assistant). Les reglages de la mise a jour (maj_mode, maj_pilotage) ne s'ecrivent que
+    # s'ils etaient deja dans la configuration lue : une configuration de la 1.2.0 garde sa forme, au caractere pres.
+    $t = "{`r`n" +
+    '  "adresse": ' + (ConvertTo-ChaineJson $Adresse) + ",`r`n" +
+    '  "jeton": ' + (ConvertTo-ChaineJson $Jeton) + ",`r`n" +
+    '  "dossier": ' + (ConvertTo-ChaineJson $Dossier) + ",`r`n" +
+    $(if ($SavedGames.Length -gt 0) { '  "saved_games": ' + (ConvertTo-ChaineJson $SavedGames) + ",`r`n" } else { '' }) +
+    '  "purge_jours": ' + (ConvertTo-NombreJson $Nombres['purge_jours']) + ",`r`n" +
+    '  "stable_min": ' + (ConvertTo-NombreJson $Nombres['stable_min']) + ",`r`n" +
+    '  "borne_extinction_s": ' + (ConvertTo-NombreJson $Nombres['borne_extinction_s'])
+    if (($null -ne $Brute) -and ($Brute.ContainsKey('maj_mode') -or $Brute.ContainsKey('maj_pilotage'))) {
+        $mode = 'prevenir'
+        if ($Brute.ContainsKey('maj_mode') -and (($Brute['maj_mode'] -ceq 'prevenir') -or ($Brute['maj_mode'] -ceq 'automatique'))) { $mode = [string]$Brute['maj_mode'] }
+        $pil = 'false'
+        if ($Brute.ContainsKey('maj_pilotage') -and ($Brute['maj_pilotage'] -is [bool]) -and $Brute['maj_pilotage']) { $pil = 'true' }
+        $t += ",`r`n" + '  "maj_mode": ' + (ConvertTo-ChaineJson $mode) + ",`r`n" + '  "maj_pilotage": ' + $pil
+    }
+    return ($t + "`r`n}`r`n")
+}
+
 function ConvertTo-AdresseRoute {
     param($Ctx, [string]$Saisie)
     # rend @{ Ok; Adresse; Motif } : l'adresse de la route, ou le motif du refus (texte dans la langue de la fenetre)
@@ -616,7 +642,7 @@ function Read-ConfigurationBrute {
         $c = ConvertFrom-Json -InputObject $texte
         if (($null -eq $c) -or ($c -isnot [System.Management.Automation.PSCustomObject])) { return $null }
         $res = @{}
-        foreach ($cle in 'adresse', 'jeton', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s') {
+        foreach ($cle in 'adresse', 'jeton', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s', 'maj_mode', 'maj_pilotage') {
             $p = $c.PSObject.Properties[$cle]
             if ($null -ne $p) { $res[$cle] = $p.Value }
         }
@@ -797,130 +823,6 @@ function Get-VersionEnCours {
     }
     catch { }
     return $null
-}
-
-function Get-CheminHook {
-    param($Instance)
-    return [System.IO.Path]::Combine($Instance.Chemin, 'Scripts', 'Hooks', 'readyroom_agent.lua')
-}
-
-function Get-VersionHook {
-    param([string]$Chemin)
-    $t = Read-TexteLatin1 -Chemin $Chemin
-    if ($null -eq $t) { return $null }
-    $m = [regex]::Match($t, '(?m)^local RR_VERSION = "([^"]+)"')
-    if ($m.Success) { return $m.Groups[1].Value }
-    return $null
-}
-
-function Get-ModeHook {
-    param([string]$Chemin)
-    $t = Read-TexteLatin1 -Chemin $Chemin
-    if ($null -eq $t) { return $null }
-    $m = [regex]::Match($t, '(?m)^\s*MODE\s*=\s*"([A-Za-z]+)"')
-    if ($m.Success) { return $m.Groups[1].Value }
-    return $null
-}
-
-function Get-CheminNoyau {
-    param($Instance)
-    return [System.IO.Path]::Combine($Instance.Chemin, 'Scripts', 'ReadyRoom', 'readyroom_agent_noyau.lua')
-}
-
-function Get-CheminReglages {
-    param($Instance)
-    return [System.IO.Path]::Combine($Instance.Chemin, 'Scripts', 'ReadyRoom', 'readyroom_agent_reglages.lua')
-}
-
-function Get-VersionChargeur {
-    param([string]$Chemin)
-    $t = Read-TexteLatin1 -Chemin $Chemin
-    if ($null -eq $t) { return $null }
-    $m = [regex]::Match($t, '(?m)^local RR_CHARGEUR = "([^"]+)"')
-    if ($m.Success) { return $m.Groups[1].Value }
-    return $null
-}
-
-function Get-AgentInstance {
-    param($Instance)
-    # L'agent d'une instance : le fichier de Scripts\Hooks (le chargeur de la 1.1.0, ou l'agent monolithique 1.0.0), le noyau et les
-    # reglages de Scripts\ReadyRoom. Version = celle du noyau (chargeur) ou celle du fichier (monolithique) ; mode = celui des reglages
-    # (chargeur ; absent = complet) ou celui du fichier (monolithique).
-    $hook = Get-CheminHook -Instance $Instance
-    $noyau = Get-CheminNoyau -Instance $Instance
-    $reglages = Get-CheminReglages -Instance $Instance
-    $existe = [System.IO.File]::Exists($hook)
-    $noyauExiste = [System.IO.File]::Exists($noyau)
-    $reglagesExiste = [System.IO.File]::Exists($reglages)
-    $chargeur = $null
-    $version = $null
-    $mode = $null
-    if ($existe) {
-        $chargeur = Get-VersionChargeur -Chemin $hook
-        if ($null -eq $chargeur) {
-            $version = Get-VersionHook -Chemin $hook
-            $mode = Get-ModeHook -Chemin $hook
-        }
-        else {
-            if ($noyauExiste) { $version = Get-VersionHook -Chemin $noyau }
-            if ($reglagesExiste) { $mode = Get-ModeHook -Chemin $reglages }
-            if ($null -eq $mode) { $mode = 'complet' }
-        }
-    }
-    return [pscustomobject]@{
-        Hook = $hook; Existe = $existe; Chargeur = $chargeur; Noyau = $noyau; NoyauExiste = $noyauExiste
-        Reglages = $reglages; ReglagesExiste = $reglagesExiste; Version = $version; Mode = $mode
-    }
-}
-
-function Write-OctetsAtomique {
-    param([string]$Chemin, [byte[]]$Octets)
-    # ecrit a cote puis remplace : un lecteur (DCS qui relit le noyau) ne voit jamais un fichier a moitie ecrit
-    $tmp = $Chemin + '.tmp'
-    try {
-        [System.IO.File]::WriteAllBytes($tmp, $Octets)
-        if ([System.IO.File]::Exists($Chemin)) { [System.IO.File]::Replace($tmp, $Chemin, [NullString]::Value) }
-        else { [System.IO.File]::Move($tmp, $Chemin) }
-    }
-    catch {
-        try { if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) } } catch { }
-        throw
-    }
-}
-
-function Get-ReglagesDepuisHook {
-    param([string]$Chemin)
-    # le bloc RR_CONFIG = { ... } d'un agent monolithique 1.0.0 : { cle = texte de la valeur }
-    $res = [ordered]@{}
-    $t = Read-TexteLatin1 -Chemin $Chemin
-    if ($null -eq $t) { return $res }
-    $i = $t.IndexOf('RR_CONFIG = {')
-    if ($i -lt 0) { return $res }
-    $j = $t.IndexOf("`n}", $i)
-    if ($j -lt 0) { return $res }
-    foreach ($m in [regex]::Matches($t.Substring($i, $j - $i), '(?m)^[ \t]*([A-Z][A-Z_]*)[ \t]*=[ \t]*("[^"]*"|-?[0-9][0-9.eE+-]*)[ \t]*,')) {
-        $res[$m.Groups[1].Value] = $m.Groups[2].Value
-    }
-    return $res
-}
-
-function New-TexteReglages {
-    param([byte[]]$Modele, $Anciens)
-    # le fichier de reglages du paquet, dont les valeurs sont remplacees par celles de l'ancien agent (cle par cle, seulement
-    # si elles different) ; rend les octets et la liste des cles reprises
-    $latin1 = [System.Text.Encoding]::GetEncoding(28591)
-    $texte = $latin1.GetString($Modele)
-    $reprises = New-Object System.Collections.ArrayList
-    if ($null -ne $Anciens) {
-        foreach ($cle in @($Anciens.Keys)) {
-            $re = New-Object System.Text.RegularExpressions.Regex('(?m)^([ \t]*' + [regex]::Escape([string]$cle) + '[ \t]*=[ \t]*)("[^"]*"|-?[0-9][0-9.eE+-]*)([ \t]*,)')
-            $m = $re.Match($texte)
-            if ((-not $m.Success) -or ($m.Groups[2].Value -eq [string]$Anciens[$cle])) { continue }
-            $texte = $texte.Substring(0, $m.Index) + $m.Groups[1].Value + [string]$Anciens[$cle] + $m.Groups[3].Value + $texte.Substring($m.Index + $m.Length)
-            $null = $reprises.Add([string]$cle)
-        }
-    }
-    return [pscustomobject]@{ Octets = $latin1.GetBytes($texte); Reprises = @($reprises) }
 }
 
 function Compare-Versions {
@@ -1231,6 +1133,47 @@ function Get-EtatExtinction {
     return (New-Etat 'extinction' 'orange' (Get-Texte $Ctx 'ext_autre') (Get-Texte $Ctx 'script_autre' @($cibles[0])) @((Get-Texte $Ctx 'fait_script' @($cibles[0]))))
 }
 
+function Get-EtatMaj {
+    param($Ctx)
+    # le voyant "Mise a jour", lu de <paquet>\maj\ (aucun appel reseau) : vert a jour ; orange disponible, ou installee tant que DCS n'a pas
+    # redemarre si le chargeur a change ; rouge echec ou manuelle ; gris si la Ready Room ne designe rien ou ne connait pas l'appel
+    $man = Read-MajManifeste -Chemin ([System.IO.Path]::Combine($Ctx.Paquet, 'maj.json'))
+    if ($null -eq $man) { return (New-Etat 'maj' 'gris' (Get-Texte $Ctx 'maj_sans_manifeste') (Get-Texte $Ctx 'maj_sans_manifeste_detail') @()) }
+    $reg = Get-ReglagesMaj -Ctx $Ctx
+    $pilTxt = Get-Texte $Ctx 'non'
+    if ($reg.Pilotage) { $pilTxt = Get-Texte $Ctx 'oui' }
+    $faits = @((Get-Texte $Ctx 'fait_maj_installee' @($man.Version)), (Get-Texte $Ctx 'fait_maj_reglages' @($reg.Mode, $pilTxt)))
+    $release = Get-ReleaseDotNet
+    if (($null -ne $release) -and ($release -lt 461808)) { return (New-Etat 'maj' 'rouge' (Get-Texte $Ctx 'maj_dotnet') (Get-Texte $Ctx 'maj_dotnet_detail') $faits) }
+    if ([System.IO.File]::Exists([System.IO.Path]::Combine($Ctx.Paquet, 'maj', 'encours'))) { return (New-Etat 'maj' 'rouge' (Get-Texte $Ctx 'maj_interrompue') (Get-Texte $Ctx 'maj_interrompue_detail') $faits) }
+    $e = Read-MajEtat -Paquet $Ctx.Paquet
+    if (($null -eq $e) -or ($e.dernier_appel.Length -eq 0)) { return (New-Etat 'maj' 'gris' (Get-Texte $Ctx 'maj_jamais') (Get-Texte $Ctx 'maj_jamais_detail') $faits) }
+    $t = [DateTime]::MinValue
+    if ([DateTime]::TryParse($e.dernier_appel, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal -bor [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$t)) {
+        $faits += (Get-Texte $Ctx 'fait_maj_appel' @((Format-DateLocale $t)))
+    }
+    if ($e.designee_version.Length -gt 0) { $faits += (Get-Texte $Ctx 'fait_maj_designee' @($e.designee_version)) }
+    $raison = $e.detail
+    if ($e.code.Length -gt 0) {
+        $cle = 'maj_code_' + $e.code
+        if ($Ctx.Textes.ContainsKey($cle)) { $raison = (Get-Texte $Ctx $cle) }
+    }
+    if ($e.etat -eq 'echec') { return (New-Etat 'maj' 'rouge' (Get-Texte $Ctx 'maj_echec' @($e.designee_version)) $raison $faits) }
+    if ($e.etat -eq 'manuelle') { return (New-Etat 'maj' 'rouge' (Get-Texte $Ctx 'maj_manuelle' @($e.designee_version)) (Get-Texte $Ctx 'maj_manuelle_detail') $faits) }
+    if ($e.appel -eq '404') { return (New-Etat 'maj' 'gris' (Get-Texte $Ctx 'maj_rr_ignore') (Get-Texte $Ctx 'maj_rr_ignore_detail') $faits) }
+    if ($e.designee_version.Length -eq 0) { return (New-Etat 'maj' 'gris' (Get-Texte $Ctx 'maj_rien') (Get-Texte $Ctx 'maj_rien_detail') $faits) }
+    if ($e.etat -eq 'disponible') { return (New-Etat 'maj' 'orange' (Get-Texte $Ctx 'maj_disponible' @($e.designee_version)) (Get-Texte $Ctx 'maj_disponible_detail' @($man.Version)) $faits) }
+    if ($e.chargeur_en_attente -and ($e.heure_install.Length -gt 0)) {
+        $ti = [DateTime]::MinValue
+        if ([DateTime]::TryParse($e.heure_install, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal -bor [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$ti)) {
+            foreach ($p in @(Get-ProcessusDcs)) {
+                if (($null -ne $p.DebutUtc) -and ($p.DebutUtc -lt $ti)) { return (New-Etat 'maj' 'orange' (Get-Texte $Ctx 'maj_installee' @($man.Version)) (Get-Texte $Ctx 'maj_installee_detail') $faits) }
+            }
+        }
+    }
+    return (New-Etat 'maj' 'vert' (Get-Texte $Ctx 'maj_a_jour') (Get-Texte $Ctx 'maj_a_jour_detail' @($man.Version)) $faits)
+}
+
 function Get-EtatSecurise {
     param($Ctx, [string]$Cle, [scriptblock]$Bloc)
     # une erreur imprevue dans le calcul d'une ligne ne fait pas tomber la fenetre : la ligne devient grise
@@ -1240,7 +1183,7 @@ function Get-EtatSecurise {
 
 function Get-Etats {
     param($Ctx, $Instance)
-    # les six lignes, dans l'ordre de la fenetre ; aucun appel reseau
+    # les sept lignes, dans l'ordre de la fenetre ; aucun appel reseau
     $tache = Get-TacheEnvoi -Nom $Ctx.NomTache
     $rep = Get-Reperes -Ctx $Ctx -Tache $tache
     Get-EtatSecurise -Ctx $Ctx -Cle 'agent' -Bloc { Get-EtatAgent -Ctx $Ctx -Instance $Instance }
@@ -1249,6 +1192,7 @@ function Get-Etats {
     Get-EtatSecurise -Ctx $Ctx -Cle 'rr' -Bloc { Get-EtatReadyRoom -Ctx $Ctx }
     Get-EtatSecurise -Ctx $Ctx -Cle 'envois' -Bloc { Get-EtatEnvois -Ctx $Ctx -Instance $Instance -Reperes $rep }
     Get-EtatSecurise -Ctx $Ctx -Cle 'extinction' -Bloc { Get-EtatExtinction -Ctx $Ctx -Reperes $rep }
+    Get-EtatSecurise -Ctx $Ctx -Cle 'maj' -Bloc { Get-EtatMaj -Ctx $Ctx }
 }
 
 function Get-Situation {
@@ -1595,66 +1539,54 @@ function Invoke-Installation {
     }
 
     # ---- 2. l'agent : le noyau et les reglages (relus a chaque debut de mission), puis le chargeur (lu au demarrage de DCS, seulement s'il manque ou change)
+    # Les fichiers sont poses par Invoke-PoseAgent (envoi\readyroom_maj.ps1) : le meme chemin que la mise a jour par l'envoi.
     $enMarche = @(Get-ProcessusDcs).Count -gt 0
     if ($AvecAgent) {
         $cibles = @($Instance)
         if ($ToutesInstances) { $cibles = @(Get-InstancesPourAgent -Ctx $Ctx -Instance $Instance) }
-        $echecAgent = $false
-        $vChargeurPaquet = Get-VersionChargeur -Chemin $srcHook
         $vNouvelle = Get-VersionHook -Chemin $srcNoyau
         if ($null -eq $vNouvelle) { $vNouvelle = '?' }
+        # ce que les lignes disent de l'etat d'avant : la version en place, et si le chargeur en place est deja en memoire de DCS
+        $avantParInstance = @{}
         foreach ($cible in $cibles) {
-            try {
-                $ag = Get-AgentInstance -Instance $cible
-                $versionAvant = $ag.Version
-                if ($null -eq $versionAvant) { $versionAvant = '?' }
-                $dest = $ag.Hook
-                $dossierAgent = [System.IO.Path]::GetDirectoryName($ag.Noyau)
-                $null = [System.IO.Directory]::CreateDirectory($dossierAgent)
-                $null = [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($dest))
-                # 1. le noyau
-                Write-OctetsAtomique -Chemin $ag.Noyau -Octets ([System.IO.File]::ReadAllBytes($srcNoyau))
-                $null = $L.Add((Get-Texte $Ctx 'inst_noyau_ok' @($ag.Noyau)))
-                # 2. les reglages : ceux en place ne sont jamais touches ; sinon ceux du paquet, repris de l'agent 1.0.0 s'il y en avait un
-                if ($ag.ReglagesExiste) { $null = $L.Add((Get-Texte $Ctx 'inst_reglages_gardes' @($ag.Reglages))) }
-                else {
-                    $anciens = $null
-                    if (($ag.Existe) -and ($null -eq $ag.Chargeur)) { $anciens = Get-ReglagesDepuisHook -Chemin $dest }
-                    $nr = New-TexteReglages -Modele ([System.IO.File]::ReadAllBytes($srcReglages)) -Anciens $anciens
-                    Write-OctetsAtomique -Chemin $ag.Reglages -Octets ([byte[]]$nr.Octets)
-                    $null = $L.Add((Get-Texte $Ctx 'inst_reglages_ok' @($ag.Reglages)))
-                    if ($nr.Reprises.Count -gt 0) { $null = $L.Add((Get-Texte $Ctx 'inst_reglages_repris' @(($nr.Reprises -join ', ')))) }
-                }
-                $modeApres = Get-ModeHook -Chemin $ag.Reglages
-                if (($modeApres -eq 'evenements') -or ($modeApres -eq 'eteint')) { $null = $L.Add((Get-Texte $Ctx 'inst_agent_mode' @($modeApres))) }
-                # 3. le chargeur
-                $ecrire = (-not $ag.Existe) -or ($null -eq $ag.Chargeur) -or ($ag.Chargeur -ne $vChargeurPaquet)
-                $enMemoire = $false
-                if (($ag.Existe) -and ($null -ne $ag.Chargeur)) {
-                    $enMemoire = $true
-                    $pose = Get-HeurePoseFichier -Chemin $dest
-                    foreach ($p in @(Get-ProcessusDcs)) { if (($null -ne $p.DebutUtc) -and ($p.DebutUtc -lt $pose)) { $enMemoire = $false } }
-                }
-                if ($ecrire) {
-                    Write-OctetsAtomique -Chemin $dest -Octets ([System.IO.File]::ReadAllBytes($srcHook))
-                    $null = $L.Add((Get-Texte $Ctx 'inst_agent_ok' @($dest)))
-                }
-                else { $null = $L.Add((Get-Texte $Ctx 'inst_chargeur_inchange' @($ag.Chargeur))) }
-                if ($enMarche) {
-                    if ($ecrire -or (-not $enMemoire)) {
-                        if ($ag.Existe) { $null = $L.Add((Get-Texte $Ctx 'inst_agent_prochain' @($vNouvelle, $versionAvant))) }
-                        else { $null = $L.Add((Get-Texte $Ctx 'redemarrer_dcs')) }
-                        $null = $L.Add((Get-Texte $Ctx 'inst_chargeur_dernier'))
-                    }
-                    else { $null = $L.Add((Get-Texte $Ctx 'inst_noyau_prochain' @($vNouvelle, $versionAvant))) }
-                }
+            $ag0 = Get-AgentInstance -Instance $cible
+            $versionAvant = $ag0.Version
+            if ($null -eq $versionAvant) { $versionAvant = '?' }
+            $enMemoire = $false
+            if (($ag0.Existe) -and ($null -ne $ag0.Chargeur)) {
+                $enMemoire = $true
+                $pose0 = Get-HeurePoseFichier -Chemin $ag0.Hook
+                foreach ($p in @(Get-ProcessusDcs)) { if (($null -ne $p.DebutUtc) -and ($p.DebutUtc -lt $pose0)) { $enMemoire = $false } }
             }
-            catch {
-                $null = $L.Add((Get-Texte $Ctx 'inst_agent_echec' @((Get-ErreurInterne -Ex $_.Exception).GetType().Name)))
-                $echecAgent = $true
+            $avantParInstance[[string]$cible.Chemin] = @{ VersionAvant = $versionAvant; EnMemoire = $enMemoire }
+        }
+        $pose = Invoke-PoseAgent -Paquet $Ctx.Paquet -Source $Ctx.Paquet -Instances @($cibles | ForEach-Object { [string]$_.Chemin }) -RemplacerPaquet $false -ApresPose $null -VersionAvant ''
+        if (-not $pose.Ok) {
+            $null = $L.Add((Get-Texte $Ctx 'inst_agent_echec' @($pose.Code)))
+            return $res
+        }
+        foreach ($fait in @($pose.Instances)) {
+            $null = $L.Add((Get-Texte $Ctx 'inst_noyau_ok' @($fait.Noyau)))
+            if ($fait.ReglagesGardes) { $null = $L.Add((Get-Texte $Ctx 'inst_reglages_gardes' @($fait.Reglages))) }
+            else {
+                $null = $L.Add((Get-Texte $Ctx 'inst_reglages_ok' @($fait.Reglages)))
+                if (@($fait.Reprises).Count -gt 0) { $null = $L.Add((Get-Texte $Ctx 'inst_reglages_repris' @((@($fait.Reprises) -join ', ')))) }
+            }
+            $modeApres = Get-ModeHook -Chemin $fait.Reglages
+            if (($modeApres -eq 'evenements') -or ($modeApres -eq 'eteint')) { $null = $L.Add((Get-Texte $Ctx 'inst_agent_mode' @($modeApres))) }
+            $ecrire = [bool]$fait.ChargeurEcrit
+            if ($ecrire) { $null = $L.Add((Get-Texte $Ctx 'inst_agent_ok' @($fait.Hook))) }
+            else { $null = $L.Add((Get-Texte $Ctx 'inst_chargeur_inchange' @($fait.ChargeurAvant))) }
+            $av = $avantParInstance[[string]$fait.Chemin]
+            if ($enMarche) {
+                if ($ecrire -or (-not $av.EnMemoire)) {
+                    if ($fait.HookExistait) { $null = $L.Add((Get-Texte $Ctx 'inst_agent_prochain' @($vNouvelle, $av.VersionAvant))) }
+                    else { $null = $L.Add((Get-Texte $Ctx 'redemarrer_dcs')) }
+                    $null = $L.Add((Get-Texte $Ctx 'inst_chargeur_dernier'))
+                }
+                else { $null = $L.Add((Get-Texte $Ctx 'inst_noyau_prochain' @($vNouvelle, $av.VersionAvant))) }
             }
         }
-        if ($echecAgent) { return $res }
     }
 
     # ---- 3. l'envoi
@@ -1671,14 +1603,7 @@ function Invoke-Installation {
                     if ((($x -is [int]) -or ($x -is [long]) -or ($x -is [double]) -or ($x -is [decimal])) -and ($x -gt 0)) { $nombres[$cle] = [double]$x }
                 }
             }
-            $json = "{`r`n" +
-            '  "adresse": ' + (ConvertTo-ChaineJson $adr.Adresse) + ",`r`n" +
-            '  "jeton": ' + (ConvertTo-ChaineJson $jetonUtile) + ",`r`n" +
-            '  "dossier": ' + (ConvertTo-ChaineJson $dossierRr) + ",`r`n" +
-            '  "saved_games": ' + (ConvertTo-ChaineJson ([System.IO.Path]::GetDirectoryName($Instance.Chemin))) + ",`r`n" +
-            '  "purge_jours": ' + (ConvertTo-NombreJson $nombres['purge_jours']) + ",`r`n" +
-            '  "stable_min": ' + (ConvertTo-NombreJson $nombres['stable_min']) + ",`r`n" +
-            '  "borne_extinction_s": ' + (ConvertTo-NombreJson $nombres['borne_extinction_s']) + "`r`n}`r`n"
+            $json = New-TexteConfiguration -Adresse $adr.Adresse -Jeton $jetonUtile -Dossier $dossierRr -SavedGames ([System.IO.Path]::GetDirectoryName($Instance.Chemin)) -Nombres $nombres -Brute $brute
             Write-FichierUtf8 -Chemin $cfgPaquet -Texte $json -AvecBom $false
         }
         catch {
@@ -1710,6 +1635,218 @@ function Invoke-Installation {
         $res.Sonde = $sonde
         foreach ($ligne in (Get-LignesSonde -Ctx $Ctx -Sonde $sonde)) { $null = $L.Add($ligne) }
     }
+    $res.Ok = $true
+    return $res
+}
+
+# ------------------------------------------------------------------ la mise a jour de l'agent : les reglages locaux, les deux boutons
+function Get-ReglagesMaj {
+    param($Ctx)
+    # les reglages locaux de la mise a jour, lus de la configuration en place : { Mode ; Pilotage ; Config ; Brute }. Sans ces cles : prevenir, sans pilotage.
+    $tache = Get-TacheEnvoi -Nom $Ctx.NomTache
+    $rep = Get-Reperes -Ctx $Ctx -Tache $tache
+    $brute = Read-ConfigurationBrute -Chemin $rep.Config
+    $mode = 'prevenir'
+    $pil = $false
+    if ($null -ne $brute) {
+        if ($brute.ContainsKey('maj_mode') -and (($brute['maj_mode'] -ceq 'prevenir') -or ($brute['maj_mode'] -ceq 'automatique'))) { $mode = [string]$brute['maj_mode'] }
+        if ($brute.ContainsKey('maj_pilotage') -and ($brute['maj_pilotage'] -is [bool])) { $pil = [bool]$brute['maj_pilotage'] }
+    }
+    return @{ Mode = $mode; Pilotage = $pil; Config = $rep.Config; Brute = $brute }
+}
+
+function Set-ValeurJsonTexte {
+    param([string]$Texte, [string]$Cle, [string]$ValeurJson)
+    # remplace la valeur de la cle, ou l'ajoute avant l'accolade finale : le reste du texte (les autres champs) n'est ni relu ni reformate. $null si ce n'est pas un objet.
+    $m = [regex]::Match($Texte, '"' + [regex]::Escape($Cle) + '"\s*:\s*("(?:[^"\\]|\\.)*"|[^,}\s]+)')
+    if ($m.Success) {
+        $g = $m.Groups[1]
+        return ($Texte.Substring(0, $g.Index) + $ValeurJson + $Texte.Substring($g.Index + $g.Length))
+    }
+    $fin = $Texte.LastIndexOf('}')
+    if ($fin -lt 0) { return $null }
+    $avant = $Texte.Substring(0, $fin).TrimEnd()
+    $nl = "`n"
+    if ($Texte.Contains("`r`n")) { $nl = "`r`n" }
+    $virgule = ','
+    if ($avant.EndsWith('{')) { $virgule = '' }
+    return ($avant + $virgule + $nl + '  "' + $Cle + '": ' + $ValeurJson + $nl + $Texte.Substring($fin))
+}
+
+function Save-ReglagesMaj {
+    param($Ctx, [string]$Mode, [bool]$Pilotage)
+    # ecrit maj_mode et maj_pilotage dans readyroom_envoi.json sans toucher au reste du texte (aucun champ n'est reformate) : le nouveau texte est ecrit
+    # a cote (readyroom_envoi.json.tmp), valide par Get-ConfigurationEnvoi, puis seulement remplace. Rien n'est ecrit si la configuration d'origine ne se lit pas.
+    $res = New-Resultat
+    $L = $res.Lignes
+    if (($Mode -ne 'prevenir') -and ($Mode -ne 'automatique')) { $null = $L.Add((Get-Texte $Ctx 'maj_reglages_refus')); return $res }
+    $r = Get-ReglagesMaj -Ctx $Ctx
+    $b = $r.Brute
+    foreach ($cle in 'adresse', 'jeton', 'dossier') {
+        if (($null -eq $b) -or (-not $b.ContainsKey($cle)) -or ($b[$cle] -isnot [string]) -or (([string]$b[$cle]).Trim().Length -eq 0)) {
+            $null = $L.Add((Get-Texte $Ctx 'maj_reglages_sans_config'))
+            return $res
+        }
+    }
+    $octets = Read-OctetsPartages -Chemin $r.Config
+    if ($null -eq $octets) { $null = $L.Add((Get-Texte $Ctx 'maj_reglages_illisible')); return $res }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $texte = Set-ValeurJsonTexte -Texte $utf8.GetString([byte[]]$octets) -Cle 'maj_mode' -ValeurJson ('"' + $Mode + '"')
+    if ($null -ne $texte) { $pilJson = 'false'; if ($Pilotage) { $pilJson = 'true' }; $texte = Set-ValeurJsonTexte -Texte $texte -Cle 'maj_pilotage' -ValeurJson $pilJson }
+    if ($null -eq $texte) { $null = $L.Add((Get-Texte $Ctx 'maj_reglages_illisible')); return $res }
+    $tmp = $r.Config + '.tmp'
+    try {
+        [System.IO.File]::WriteAllBytes($tmp, $utf8.GetBytes($texte))
+        $null = Get-ConfigurationEnvoi -Chemin $tmp
+        $b2 = Read-ConfigurationBrute -Chemin $tmp
+        if (($null -eq $b2) -or ($b2['maj_mode'] -cne $Mode) -or ($b2['maj_pilotage'] -ne $Pilotage)) { throw 'configuration refusee : relecture differente' }
+        foreach ($cle in 'adresse', 'jeton', 'dossier') { if ($b2[$cle] -cne $b[$cle]) { throw 'configuration refusee : un champ a change' } }
+        [System.IO.File]::Replace($tmp, $r.Config, [NullString]::Value)
+    }
+    catch {
+        $m = [string]$_.Exception.Message
+        try { if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) } } catch { }
+        $null = $L.Add((Get-Texte $Ctx 'inst_config_refusee' @((ConvertTo-MotifLisible $Ctx $m))))
+        return $res
+    }
+    $pilTxt = Get-Texte $Ctx 'non'
+    if ($Pilotage) { $pilTxt = Get-Texte $Ctx 'oui' }
+    $null = $L.Add((Get-Texte $Ctx 'maj_reglages_ok' @($Mode, $pilTxt, $r.Config)))
+    $res.Ok = $true
+    return $res
+}
+
+function Test-PrecedenteExiste {
+    param($Ctx)
+    return [System.IO.File]::Exists([System.IO.Path]::Combine($Ctx.Paquet, 'maj', 'precedente', 'manifeste.json'))
+}
+
+function Get-InstancesMaj {
+    param($Ctx)
+    # les dossiers d'instance ou l'agent est pose, sous le dossier Saved Games du compte
+    $sg = Get-DossierSavedGames -Ctx $Ctx
+    if ($null -eq $sg) { return @() }
+    return @(Get-InstancesAvecAgent -Racine $sg.Chemin -DossierEnregistrements '' | ForEach-Object { [string]$_.Chemin })
+}
+
+function Get-RacinesMaj {
+    param($Ctx)
+    # les dossiers Saved Games que l'assistant reconnait lui-meme (ceux sous lesquels un retour en arriere peut ecrire)
+    $sg = Get-DossierSavedGames -Ctx $Ctx
+    if ($null -eq $sg) { return @() }
+    return @([string]$sg.Chemin)
+}
+
+function Invoke-RepriseMaj {
+    param($Ctx, $Lignes)
+    # une pose interrompue (marqueur maj\encours) : tout est rendu depuis la precedente, etat echec
+    $r = Invoke-MajReprise -Paquet $Ctx.Paquet -Racines (Get-RacinesMaj -Ctx $Ctx)
+    if ($null -eq $r) { return }
+    Save-MajEtat -Paquet $Ctx.Paquet -Changes @{ etat = 'echec'; code = $r.Code; detail = $r.Detail; heure = (Get-MajHeure) }
+    $null = $Lignes.Add((Get-Texte $Ctx 'maj_reprise'))
+}
+
+function Invoke-TacheSiChange {
+    param($Ctx, [int]$RevisionAvant)
+    # l'assistant a les droits d'administrateur : si la revision de la tache a change (maj.json du paquet, deja pose), il la reenregistre comme "Installer"
+    $m = Read-MajManifeste -Chemin ([System.IO.Path]::Combine($Ctx.Paquet, 'maj.json'))
+    if (($null -eq $m) -or ($m.Tache -eq $RevisionAvant)) { return $false }
+    $installeur = [System.IO.Path]::Combine($Ctx.Paquet, 'envoi', 'installer_envoi.ps1')
+    $s = Invoke-ScriptEnvoi -Script $installeur -Parametres @{ Compte = $Ctx.Compte }
+    if ($s.Code -ne 0) { throw (New-Object System.InvalidOperationException('tache')) }
+    return $true
+}
+
+function Invoke-MiseAJour {
+    param($Ctx)
+    # "Mettre a jour" : la meme installation que celle de l'envoi (telechargement, SHA-256, ouverture, pose, retour arriere) sur la version
+    # designee par le dernier appel ; si la tache change, elle est reenregistree.
+    $res = New-Resultat
+    $L = $res.Lignes
+    $rien = Get-Texte $Ctx 'refus_rien_ecrit'
+    $motif = Test-DossierPaquetAdmis -Dossier $Ctx.Paquet
+    if ($null -ne $motif) { return (Set-Refus $res ((Get-Texte $Ctx $motif @($Ctx.Paquet)) + ' ' + $rien)) }
+    $man = Read-MajManifeste -Chemin ([System.IO.Path]::Combine($Ctx.Paquet, 'maj.json'))
+    if ($null -eq $man) { return (Set-Refus $res ((Get-Texte $Ctx 'maj_sans_manifeste_detail') + ' ' + $rien)) }
+    Invoke-RepriseMaj -Ctx $Ctx -Lignes $L
+    $e = Read-MajEtat -Paquet $Ctx.Paquet
+    if (($null -eq $e) -or ($e.designee_version.Length -eq 0) -or ($e.designee_sha256.Length -eq 0)) { return (Set-Refus $res ((Get-Texte $Ctx 'maj_refus_rien') + ' ' + $rien)) }
+    $dv = ConvertFrom-VersionRelease -Texte $e.designee_version
+    if (($null -eq $dv) -or ($e.designee_sha256 -cnotmatch '\A[0-9a-f]{64}\z')) { return (Set-Refus $res ((Get-Texte $Ctx 'maj_refus_rien') + ' ' + $rien)) }
+    if ($dv.CompareTo($man.Objet) -le 0) { $null = $L.Add((Get-Texte $Ctx 'maj_deja' @($man.Version))); $res.Ok = $true; return $res }
+    $journal = New-Object System.Collections.ArrayList
+    $script:MajJournal = { param($t) $null = $journal.Add($t) }.GetNewClosure()
+    $revAvant = $man.Tache
+    try {
+        $null = $L.Add((Get-Texte $Ctx 'maj_debut' @($e.designee_version)))
+        $apres = { $null = Invoke-TacheSiChange -Ctx $Ctx -RevisionAvant $revAvant }.GetNewClosure()
+        $inst = Invoke-MajInstallation -Paquet $Ctx.Paquet -Version $e.designee_version -Sha256 $e.designee_sha256 -Instances @(Get-InstancesMaj -Ctx $Ctx) -AutoriserTache $true -ApresPose $apres
+    }
+    finally { $script:MajJournal = $null }
+    $maintenant = Get-MajHeure
+    if ($inst.Etat -eq 'installee') {
+        $nouveau = Read-MajManifeste -Chemin ([System.IO.Path]::Combine($Ctx.Paquet, 'maj.json'))
+        Save-MajEtat -Paquet $Ctx.Paquet -Changes @{ etat = 'installee'; code = ''; detail = ''; heure = $maintenant; heure_install = $maintenant; chargeur_en_attente = [bool]$inst.ChargeurChange }
+        $null = $L.Add((Get-Texte $Ctx 'maj_ok' @($e.designee_version)))
+        if ($inst.ChargeurChange) { $null = $L.Add((Get-Texte $Ctx 'maj_ligne_chargeur')) } else { $null = $L.Add((Get-Texte $Ctx 'maj_ligne_noyau')) }
+        if (($null -ne $nouveau) -and ($nouveau.Tache -ne $revAvant)) { $null = $L.Add((Get-Texte $Ctx 'maj_ligne_tache')) }
+        $res.Ok = $true
+        return $res
+    }
+    if ($inst.Etat -eq 'ignoree') {
+        $null = $L.Add((Get-Texte $Ctx 'maj_ligne_verrou'))
+        return $res
+    }
+    $raison = $inst.Detail
+    $cle = 'maj_code_' + $inst.Code
+    if ($Ctx.Textes.ContainsKey($cle)) { $raison = (Get-Texte $Ctx $cle) }
+    Save-MajEtat -Paquet $Ctx.Paquet -Changes @{ etat = 'echec'; code = $inst.Code; detail = $inst.Detail; heure = $maintenant }
+    $null = $L.Add((Get-Texte $Ctx 'maj_ligne_echec' @($raison)))
+    return $res
+}
+
+function Invoke-RetourPrecedente {
+    param($Ctx)
+    # "Revenir a la version precedente" : rend maj\precedente\ (jamais les reglages), memes garde-fous
+    $res = New-Resultat
+    $L = $res.Lignes
+    $rien = Get-Texte $Ctx 'refus_rien_ecrit'
+    $motif = Test-DossierPaquetAdmis -Dossier $Ctx.Paquet
+    if ($null -ne $motif) { return (Set-Refus $res ((Get-Texte $Ctx $motif @($Ctx.Paquet)) + ' ' + $rien)) }
+    Invoke-RepriseMaj -Ctx $Ctx -Lignes $L
+    if (-not (Test-PrecedenteExiste -Ctx $Ctx)) { return (Set-Refus $res ((Get-Texte $Ctx 'retour_aucune') + ' ' + $rien)) }
+    $avant = Read-MajManifeste -Chemin ([System.IO.Path]::Combine($Ctx.Paquet, 'maj.json'))
+    $revAvant = 0
+    if ($null -ne $avant) { $revAvant = $avant.Tache }
+    $journal = New-Object System.Collections.ArrayList
+    $script:MajJournal = { param($t) $null = $journal.Add($t) }.GetNewClosure()
+    try {
+        $apres = { $null = Invoke-TacheSiChange -Ctx $Ctx -RevisionAvant $revAvant }.GetNewClosure()
+        $r = Invoke-MajRetour -Paquet $Ctx.Paquet -ApresPose $apres -Racines (Get-RacinesMaj -Ctx $Ctx)
+    }
+    finally { $script:MajJournal = $null }
+    if ($r.Verrou) { $null = $L.Add((Get-Texte $Ctx 'maj_ligne_verrou')); return $res }
+    if (-not $r.Ok) {
+        $raison = $r.Detail
+        $cle = 'maj_code_' + $r.Code
+        if ($Ctx.Textes.ContainsKey($cle)) { $raison = (Get-Texte $Ctx $cle) }
+        Save-MajEtat -Paquet $Ctx.Paquet -Changes @{ etat = 'echec'; code = $r.Code; detail = $r.Detail; heure = (Get-MajHeure) }
+        $null = $L.Add((Get-Texte $Ctx 'maj_ligne_echec' @($raison)))
+        return $res
+    }
+    $apresMan = Read-MajManifeste -Chemin ([System.IO.Path]::Combine($Ctx.Paquet, 'maj.json'))
+    $v = '?'
+    if ($null -ne $apresMan) { $v = $apresMan.Version }
+    # la version quittee reste designee : "disponible", jamais reinstallee d'elle-meme apres un retour voulu
+    $e = Read-MajEtat -Paquet $Ctx.Paquet
+    $maintenant = Get-MajHeure
+    $ch = @{ etat = 'a-jour'; code = ''; detail = ''; heure = $maintenant; chargeur_en_attente = $false }
+    if (($null -ne $e) -and ($e.designee_version.Length -gt 0) -and ($null -ne $apresMan)) {
+        $dv = ConvertFrom-VersionRelease -Texte $e.designee_version
+        if (($null -ne $dv) -and ($dv.CompareTo($apresMan.Objet) -gt 0)) { $ch['etat'] = 'disponible'; $ch['code'] = 'retour' }
+    }
+    Save-MajEtat -Paquet $Ctx.Paquet -Changes $ch
+    $null = $L.Add((Get-Texte $Ctx 'retour_ok' @($v)))
     $res.Ok = $true
     return $res
 }

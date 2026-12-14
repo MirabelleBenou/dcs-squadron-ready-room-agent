@@ -17,7 +17,9 @@ fichier `.rrlog` et l'envoie à une Ready Room.
   `MissionScripting.lua` et n'écrit que dans son propre dossier, `Logs\ReadyRoom\`.
 - **L'envoi à une Ready Room** — un script facultatif, à part, lancé par une tâche planifiée Windows, poste chaque
   `.rrlog` fini à votre [Squadron Ready Room](https://github.com/MirabelleBenou/dcs-squadron-ready-room), compressé, en
-  HTTPS, avec un jeton propre à votre serveur. La Ready Room en tire les débriefings de mission.
+  HTTPS, avec un jeton propre à votre serveur. La Ready Room en tire les débriefings de mission. Depuis la 1.3.0, le
+  même script peut aussi tenir l'agent à jour, seulement si l'administrateur l'autorise (éteint par défaut : voir
+  `README_ADMIN.fr.md`, §8) ; chaque mise à jour est vérifiée (SHA-256) et peut être annulée.
 - **L'assistant de l'administrateur** — une petite fenêtre Windows (`ReadyRoom_Assistant.cmd`) qui montre l'état de
   chaque pièce par un voyant vert, orange, rouge ou gris, et fait les gestes à votre place : installer ou mettre à jour,
   tester la liaison avec la Ready Room, lancer une passe d'envoi, enregistrer un diagnostic, désinstaller. Elle parle
@@ -25,7 +27,7 @@ fichier `.rrlog` et l'envoie à une Ready Room.
 
 ## Ce qu'il faut
 
-- un serveur dédié DCS World sous **Windows 10 ou 11**, avec **Windows PowerShell 5.1** (fourni avec Windows) ;
+- un serveur dédié DCS World sous **Windows 10 ou 11**, avec **Windows PowerShell 5.1** (fourni avec Windows) et **.NET Framework 4.7.2 ou plus** (fourni avec Windows 10 et 11 à jour ; la mise à jour refuse d'ouvrir une archive sans lui) ;
 - une **Ready Room** et le **jeton d'agent** que son administrateur remet pour votre serveur ;
 - le compte Windows qui fait tourner DCS, et une fois les droits d'administrateur, pour enregistrer la tâche planifiée.
 

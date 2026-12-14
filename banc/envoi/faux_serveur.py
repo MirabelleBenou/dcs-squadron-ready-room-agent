@@ -6,12 +6,16 @@ Il tient le contrat de l'envoi (version 0.2.0) au mot pres :
   X-RR-Fichier (nom encode en pourcent) ; X-RR-Sha256 (sha256 du fichier non compresse, 64 hexa minuscules).
   201 recu ; 200 deja recu (meme sha256) ; 401 jeton absent ou refuse ; 413 trop gros ; 422 illisible
   (gzip invalide, sha256 qui ne correspond pas, en-tete manquant).
+Version 1.3.0 : il tient aussi la route de la version (GET /api/agent/version, meme jeton, JSON du contrat, reglable : statut force, JSON,
+corps brut, retard, connexion coupee) et fait « depot de releases » : GET <chemin> sert une archive posee par servir(), avec option de
+redirection, de retard, de reponse sans Content-Length. Chaque requete (en-tetes compris) est gardee.
 Il garde ce qu'il recoit (en-tetes, corps decompresse) pour les portes. Reglable : statut force (500...), connexion
 coupee, reponse retardee de n s, taille maximale ; et il peut s'arreter (ne plus ecouter) puis repartir sur le meme port.
 """
 import gzip
 import hashlib
 import http.server
+import json
 import re
 import socket
 import threading
@@ -22,6 +26,8 @@ class FauxServeur:
     def __init__(self, jeton="JETON-DU-BANC", port=0):
         self.jeton = jeton
         self.reglages = {"statut": None, "coupe": False, "retard": 0.0, "max_octets": None}
+        self.version = {"statut": 200, "json": None, "brut": None, "retard": 0.0, "coupe": False}
+        self.depot = {}          # chemin -> reglages d'une reponse du depot de releases (voir servir)
         self.recus = []          # un dict par requete recue, dans l'ordre d'arrivee
         self.vus = set()         # sha256 deja recus (201 la premiere fois, 200 ensuite)
         self.verrou = threading.Lock()
@@ -40,6 +46,22 @@ class FauxServeur:
 
     def regler(self, **kw):
         self.reglages.update(kw)
+
+    @property
+    def racine(self):
+        return f"http://127.0.0.1:{self.port}"
+
+    def regler_version(self, **kw):
+        """statut (force), json (le corps du contrat), brut (octets), retard (s), coupe."""
+        self.version.update(kw)
+
+    def servir(self, chemin, corps=b"", code=200, location=None, retard=0.0, sans_longueur=False, annonce=None):
+        """Pose une reponse du depot : GET <chemin> rend `code` et `corps` ; location : en-tete Location (redirection) ; sans_longueur : pas de
+        Content-Length (connexion fermee a la fin) ; annonce : un Content-Length annonce (different de la taille reelle)."""
+        self.depot[chemin] = {"corps": corps, "code": code, "location": location, "retard": retard, "sans_longueur": sans_longueur, "annonce": annonce}
+
+    def requetes(self, methode=None, chemin=None):
+        return [r for r in self.recus if (methode is None or r["methode"] == methode) and (chemin is None or r["chemin"].split("?")[0] == chemin)]
 
     def demarrer(self):
         srv = self
@@ -139,7 +161,60 @@ class FauxServeur:
                 rec = self._enregistrer(self.command, b"")
                 rec["code"] = self._repondre(405)
 
-            do_GET = do_PUT = do_DELETE = do_HEAD = do_PATCH = do_OPTIONS = _autre
+            def do_GET(self):
+                rec = self._enregistrer("GET", b"")
+                p = self.path.split("?")[0]
+                if p == "/api/agent/version":
+                    v = srv.version
+                    if v["retard"]:
+                        time.sleep(v["retard"])
+                    if v["coupe"]:
+                        rec["code"] = "coupe"
+                        self.close_connection = True
+                        try:
+                            self.connection.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        return
+                    if v["statut"] != 200:
+                        rec["code"] = self._repondre(v["statut"])
+                        return
+                    if self.headers.get("Authorization", "") != "Bearer " + srv.jeton:
+                        rec["code"] = self._repondre(401)
+                        return
+                    corps = v["brut"] if v["brut"] is not None else json.dumps(v["json"]).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(corps)))
+                    self.end_headers()
+                    try:
+                        self.wfile.write(corps)
+                    except OSError:
+                        pass
+                    rec["code"] = 200
+                    return
+                d = srv.depot.get(p)
+                if d is None:
+                    rec["code"] = self._repondre(404)
+                    return
+                if d["retard"]:
+                    time.sleep(d["retard"])
+                self.send_response(d["code"])
+                if d["location"]:
+                    self.send_header("Location", d["location"])
+                if d["sans_longueur"]:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                else:
+                    self.send_header("Content-Length", str(d["annonce"] if d["annonce"] is not None else len(d["corps"])))
+                self.end_headers()
+                try:
+                    self.wfile.write(d["corps"])
+                except OSError:
+                    pass
+                rec["code"] = d["code"]
+
+            do_PUT = do_DELETE = do_HEAD = do_PATCH = do_OPTIONS = _autre
 
         class S(http.server.ThreadingHTTPServer):
             allow_reuse_address = True

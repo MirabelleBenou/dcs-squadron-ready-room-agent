@@ -1,5 +1,5 @@
 <#
-installer_envoi.ps1 -- v1.2.0 -- 11 decembre 2026
+installer_envoi.ps1 -- v1.3.0 -- 13 decembre 2026
 Enregistre (ou retire) la tache planifiee Windows "ReadyRoom - envoi", qui lance readyroom_envoi.ps1 au demarrage de
 Windows puis toutes les 5 minutes. A lancer UNE FOIS, dans un PowerShell ouvert EN ADMINISTRATEUR, depuis le dossier ou
 vous avez pose envoi\ :
@@ -28,6 +28,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $NomTache = 'ReadyRoom - envoi'
+$RevisionTache = 1      # la revision de la tache enregistree par ce script : maj.json (cle tache) la porte aussi ; elle change quand la tache change
 $DossierEnvoi = $PSScriptRoot
 if ([string]::IsNullOrEmpty($DossierEnvoi)) { $DossierEnvoi = Split-Path -Parent $MyInvocation.MyCommand.Path }
 $ScriptEnvoi = Join-Path $DossierEnvoi 'readyroom_envoi.ps1'
@@ -100,6 +101,14 @@ function Get-ConfigurationEnvoi {
         if (-not [System.IO.Directory]::Exists($s)) { throw 'configuration refusee : saved_games : dossier absent' }
         $sg = $s
     }
+    # maj_mode et maj_pilotage (facultatifs, version 1.3.0) : les reglages locaux de la mise a jour ; une valeur hors forme vaut le defaut
+    # (prevenir, sans pilotage) : la mise a jour ne bloque jamais l'envoi
+    $majMode = 'prevenir'
+    $p = $c.PSObject.Properties['maj_mode']
+    if (($null -ne $p) -and ($p.Value -is [string]) -and (($p.Value -ceq 'prevenir') -or ($p.Value -ceq 'automatique'))) { $majMode = [string]$p.Value }
+    $majPilotage = $false
+    $p = $c.PSObject.Properties['maj_pilotage']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
     return [pscustomobject]@{
         Adresse     = $a
         Jeton       = $res['jeton']
@@ -108,6 +117,8 @@ function Get-ConfigurationEnvoi {
         PurgeJours  = $nombres['purge_jours']
         StableMin   = $nombres['stable_min']
         BorneS      = $nombres['borne_extinction_s']
+        MajMode     = $majMode
+        MajPilotage = $majPilotage
     }
 }
 

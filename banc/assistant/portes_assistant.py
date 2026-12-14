@@ -159,7 +159,7 @@ class Monde:
     def _copie_paquet(self, dest):
         os.makedirs(os.path.join(dest, "envoi"), exist_ok=True)
         os.makedirs(os.path.join(dest, "assistant"), exist_ok=True)
-        for f in ("readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua"):
+        for f in ("readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "maj.json"):
             if os.path.exists(os.path.join(self.src, f)):       # la base 1.0.0 (diagnostic jumeau) n'a que le hook monolithique
                 shutil.copy(os.path.join(self.src, f), dest)
         for f in os.listdir(os.path.join(self.src, "envoi")):
@@ -234,7 +234,7 @@ class Monde:
 
     # ---- les fichiers du monde
     def hook_en_place(self, nom="DCS.server", version=None, mode=None):
-        """L'agent en place dans une instance. Sans version (ou 1.2.0) : celui du paquet, au format 1.2.0 (le chargeur dans Scripts\\Hooks,
+        """L'agent en place dans une instance. Sans version (ou 1.3.0) : celui du paquet, au format 1.3.0 (le chargeur dans Scripts\\Hooks,
         le noyau et les reglages dans Scripts\\ReadyRoom). Avec une autre version : l'agent MONOLITHIQUE 1.0.0 (banc/assistant/hook_1.0.0.lua),
         sa ligne de version changee. mode : le reglage MODE (dans les reglages, ou dans le fichier monolithique). Rend le chemin du hook."""
         inst = self.inst_chemin(nom)
@@ -242,7 +242,7 @@ class Monde:
         os.makedirs(d, exist_ok=True)
         p = os.path.join(d, "readyroom_agent.lua")
         regle_mode = lambda t_: re.sub(r'(?m)^(\s*MODE\s*=\s*)"[a-z]+"', lambda m: m.group(1) + '"%s"' % mode, t_, count=1) if mode else t_
-        if version and version != "1.2.0":
+        if version and version != "1.3.0":
             t = lire(os.path.join(ici, "hook_1.0.0.lua")).decode("latin-1")
             t = t.replace('local RR_VERSION = "1.0.0"', 'local RR_VERSION = "%s"' % version)
             with open(p, "wb") as f:
@@ -301,11 +301,15 @@ class Monde:
         """Ce que l'assistant peut creer ou modifier (§3.11) : la configuration et les diagnostics du paquet, le hook et ses
         dossiers, le dossier Logs\\ReadyRoom ; et le journal de l'envoi, que seule la doublure de la tache ecrit."""
         p = re.escape(rel(self.paquet, self.racine))
+        if getattr(self, "maj_libre", False):
+            # « Mettre a jour » / « Revenir » remplacent le paquet et l'agent des instances, par conception (§2 du cadrage 1.3.0)
+            return [p + r"/.*", re.escape(rel(self.sg, self.racine)) + r"/.*"]
         i = re.escape(rel(self.sg, self.racine))      # sous le dossier Saved Games choisi, ou qu'il soit : jamais sous le seul profil
         return [p + r"/envoi/readyroom_envoi\.json", p + r"/diagnostic_\d{8}-\d{6}\.txt", p + r"/envoi/readyroom_envoi\.log",
                 i + r"/[^/]+/Scripts", i + r"/[^/]+/Scripts/Hooks", i + r"/[^/]+/Scripts/Hooks/readyroom_agent\.lua",
                 i + r"/[^/]+/Scripts/ReadyRoom", i + r"/[^/]+/Scripts/ReadyRoom/readyroom_agent_noyau\.lua", i + r"/[^/]+/Scripts/ReadyRoom/readyroom_agent_reglages\.lua",
                 p + r"/corbeille", p + r"/corbeille/readyroom_agent_reglages\.[^/]+\.lua",
+                p + r"/maj(/.*)?", p + r"/maj\.json", p + r"/envoi/readyroom_maj\.ps1", p + r"/envoi/readyroom_envoi\.json",   # 1.3.0 : le suivi de la mise a jour et ses reglages
                 i + r"/[^/]+/Logs/ReadyRoom"]
 
     def jouer(self, ops, supprimables=(), exiger_inchange=False, timeout=300):
@@ -325,6 +329,8 @@ class Monde:
         brut = (p.stdout + p.stderr).decode("utf-8", "replace")
         diff = differences(avant, apres)
         ok_re = [re.compile("^" + x + "$") for x in self.autorises()]
+        if getattr(self, "maj_libre", False):      # la reprise d'une pose interrompue et les echanges de precedente\ retirent des fichiers de maj\
+            supprimables = list(supprimables) + [re.escape(rel(self.paquet, self.racine)) + r"/maj(/.*)?"]
         sup_re = [re.compile("^" + x + "$") for x in supprimables]
         for k, etat in diff.items():
             if etat == "supprime":
@@ -806,10 +812,10 @@ for lg, attendu in (("fr", "sera chargé au prochain démarrage de DCS"), ("en",
     s2, _ = mm.op([{"op": "installer", "instance": "DCS.a", "adresse": "", "jeton": "", "agent": True, "envoi": False, "toutes": True}])
     r2 = s2["sorties"][0]["r"] if s2["ok"] else {"Ok": False, "Lignes": [s2.get("erreur", "")]}
     texte2 = "\n".join(r2["Lignes"])
-    ok_ = (s2["ok"] and r2["Ok"] and attendu in texte2 and "1.0.0" in texte2 and "1.2.0" in texte2 and texte2.count(attendu) == 2
+    ok_ = (s2["ok"] and r2["Ok"] and attendu in texte2 and "1.0.0" in texte2 and "1.3.0" in texte2 and texte2.count(attendu) == 2
            and lire(hook_de(mm, "DCS.b")) == paquet_hook)
     ok = ok and ok_
-    det.append(f"{lg} : Ok {r2['Ok']}, la ligne « {attendu} » {texte2.count(attendu)} fois (une par instance), versions dites {'1.0.0' in texte2 and '1.2.0' in texte2}" + ("" if ok_ else " ; RÉSULTAT : " + texte2[:600].replace("\n", " / ")))
+    det.append(f"{lg} : Ok {r2['Ok']}, la ligne « {attendu} » {texte2.count(attendu)} fois (une par instance), versions dites {'1.0.0' in texte2 and '1.3.0' in texte2}" + ("" if ok_ else " ; RÉSULTAT : " + texte2[:600].replace("\n", " / ")))
 ajoute("toutes les instances : DCS en marche", "DCS_server tourne (démarré il y a 2 h), agent 1.0.0 en place dans DCS.a et DCS.b : la pose réussit (rien ne la refuse ni ne la bloque), le RÉSULTAT dit, pour chaque instance et dans la langue de la fenêtre, que l'agent 1.1.0 sera chargé au prochain démarrage de DCS et que la mission en cours garde l'agent 1.0.0",
        " ; ".join(det), ok)
 
@@ -844,7 +850,7 @@ ok = (ok_i and len(pkt) == len(rg) and len(dif) == 2 and b'MODE' in rg[dif[0]] a
 ajoute("chargeur : migration depuis 1.0.0", "agent 1.0.0 monolithique en place (MODE = evenements, CADENCE_SOL = 45) : le chargeur, le noyau et les réglages sont posés ; les réglages du paquet ne diffèrent que par ces deux lignes, repris de l'ancien agent, dites au RÉSULTAT",
        f"Ok {ok_i} ; lignes différentes {len(dif)} ; MODE evenements {b'evenements' in (rg[dif[0]] if dif else b'')} ; RÉSULTAT dit « MODE, CADENCE_SOL » : {'MODE, CADENCE_SOL' in txt}", ok)
 
-# mise à jour 1.2.0 -> 1.2.1 : le noyau est remplacé, le chargeur et les réglages ne sont pas réécrits ; quand ça prend effet
+# mise à jour 1.3.0 -> 1.3.1 : le noyau est remplacé, le chargeur et les réglages ne sont pas réécrits ; quand ça prend effet
 det, ok = [], True
 for lg, avant_dcs, attendu in (("fr", 1800, "sera chargé au prochain démarrage de mission"), ("en", 1800, "at the start of the next mission"),
                               ("fr", 2 * H, "sera chargé au prochain démarrage de DCS"), ("en", 2 * H, "at the next start of DCS")):
@@ -852,17 +858,17 @@ for lg, avant_dcs, attendu in (("fr", 1800, "sera chargé au prochain démarrage
     mm.processus(("DCS_server", avant_dcs))      # le chargeur est posé il y a 1 h : DCS démarré il y a 30 min l'a lu, démarré il y a 2 h non
     hh, nn, rr_ = fichiers_agent(mm)
     mm.hook_en_place(mode="evenements")
-    tn = lire(os.path.join(mm.paquet, "readyroom_agent_noyau.lua")).decode("latin-1").replace('local RR_VERSION = "1.2.0"', 'local RR_VERSION = "1.2.1"')
+    tn = lire(os.path.join(mm.paquet, "readyroom_agent_noyau.lua")).decode("latin-1").replace('local RR_VERSION = "1.3.0"', 'local RR_VERSION = "1.3.1"')
     open(os.path.join(mm.paquet, "readyroom_agent_noyau.lua"), "wb").write(tn.encode("latin-1"))
     h_av, r_av, m_h, m_r = lire(hh), lire(rr_), os.stat(hh).st_mtime, os.stat(rr_).st_mtime
     ok_i, txt = installer_agent(mm)
     ok_ = (ok_i and lire(nn) == tn.encode("latin-1") and lire(hh) == h_av and os.stat(hh).st_mtime == m_h and lire(rr_) == r_av and os.stat(rr_).st_mtime == m_r
-           and attendu in txt and "1.2.1" in txt and "1.2.0" in txt and not os.path.exists(nn + ".tmp"))
+           and attendu in txt and "1.3.1" in txt and "1.3.0" in txt and not os.path.exists(nn + ".tmp"))
     if avant_dcs == 1800:
         ok_ = ok_ and "dernier redémarrage" not in txt and "last restart" not in txt
     ok = ok and ok_
     det.append(f"{lg}/{avant_dcs // 60} min : Ok {ok_i}, noyau remplacé {lire(nn) == tn.encode('latin-1')}, chargeur non réécrit {lire(hh) == h_av and os.stat(hh).st_mtime == m_h}, réglages non touchés {lire(rr_) == r_av and os.stat(rr_).st_mtime == m_r}, « {attendu} » {attendu in txt}")
-ajoute("chargeur : mise à jour sans réécrire le chargeur", "agent 1.2.0 en place (réglages en MODE evenements), paquet en 1.2.1, DCS en marche : le noyau est remplacé (fichier temporaire puis remplacement, aucun .tmp ne reste), le chargeur et les réglages ne sont ni réécrits ni touchés ; le RÉSULTAT dit que le noyau sera chargé au prochain démarrage de mission si DCS a lu le chargeur (démarré après sa pose), sinon au prochain démarrage de DCS ; en français et en anglais",
+ajoute("chargeur : mise à jour sans réécrire le chargeur", "agent 1.3.0 en place (réglages en MODE evenements), paquet en 1.3.1, DCS en marche : le noyau est remplacé (fichier temporaire puis remplacement, aucun .tmp ne reste), le chargeur et les réglages ne sont ni réécrits ni touchés ; le RÉSULTAT dit que le noyau sera chargé au prochain démarrage de mission si DCS a lu le chargeur (démarré après sa pose), sinon au prochain démarrage de DCS ; en français et en anglais",
        " ; ".join(det), ok)
 
 # l'état : chargeur sans noyau, et le chargeur posé après le démarrage de DCS
@@ -881,7 +887,7 @@ m.processus(("DCS_server", 1800))
 s_, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
 e3 = etat(s_, 0, "agent")
 ok = (e1["Couleur"] == "orange" and "Noyau" in e1["Titre"] and e2["Couleur"] == "orange" and "edémarrez" in e2["Titre"] and e3["Couleur"] == "vert"
-      and any("Chargeur 1" in f and "1.2.0" in f for f in e3["Faits"]) and any("Réglages" in f for f in e3["Faits"]))
+      and any("Chargeur 1" in f and "1.3.0" in f for f in e3["Faits"]) and any("Réglages" in f for f in e3["Faits"]))
 ajoute("chargeur : états", "chargeur sans noyau : orange « Noyau de l'agent absent » ; chargeur posé après le démarrage de DCS : orange « Redémarrez DCS » ; agent complet, DCS démarré après la pose : vert, avec les faits « Chargeur 1 ; noyau 1.1.0 » et « Réglages »",
        f"sans noyau : {e1['Couleur']} ({e1['Titre']}) ; DCS avant : {e2['Couleur']} ({e2['Titre']}) ; complet : {e3['Couleur']} ; faits {e3['Faits'][:4]}", ok)
 
@@ -900,12 +906,12 @@ s3, _ = m.op([{"op": "etats", "instance": "DCS.a"}, {"op": "diagnostic", "instan
 ag3, en3 = etat(s3, 0, "agent"), etat(s3, 0, "envois")
 fa, fe = " | ".join(ag3["Faits"]), en3["Faits"]
 diag3 = s3["sorties"][1]["r"]["texte"] if s3["ok"] else ""
-ok = (s3["ok"] and "2 instance(s) sur 3 : DCS.a 1.2.0, DCS.b 1.0.0" in fa and "Pas à la version du paquet (1.2.0) : DCS.b 1.0.0" in fa
+ok = (s3["ok"] and "2 instance(s) sur 3 : DCS.a 1.3.0, DCS.b 1.0.0" in fa and "Pas à la version du paquet (1.3.0) : DCS.b 1.0.0" in fa
       and ag3["Couleur"] == "orange" and ("d'autres instances" in ag3["Titre"] or "Redémarrez DCS" in ag3["Titre"]) and "version qui tourne (dernier enregistrement) : 0.2.0" in fa
       and any(x.startswith("DCS.a : 1 envoyé(s), 1 écarté(s) sans joueur, 0 refusé(s), 0 en attente") for x in fe)
       and any(x.startswith("DCS.b : 1 envoyé(s), 0 écarté(s) sans joueur, 0 refusé(s), 1 en attente") for x in fe)
       and "DCS.b : 1 envoyé(s)" in diag3 and "Agent présent dans 2 instance(s) sur 3" in diag3)
-ajoute("toutes les instances : diagnostic", "trois instances, agent 1.2.0 dans DCS.a et 1.0.0 dans DCS.b, DCS démarré il y a 5 h, le dernier enregistrement de DCS.a (ouvert depuis) dit 0.2.0 ; DCS.a et DCS.b relevées : l'état « Agent (hook) » dit 2 instances sur 3 avec leurs versions, nomme DCS.b (pas à la version du paquet) et passe à l'orange ; il dit aussi la version posée et celle qui tourne ; « Derniers envois » donne une ligne de totaux par instance relevée ; tout cela figure dans le diagnostic",
+ajoute("toutes les instances : diagnostic", "trois instances, agent 1.3.0 dans DCS.a et 1.0.0 dans DCS.b, DCS démarré il y a 5 h, le dernier enregistrement de DCS.a (ouvert depuis) dit 0.2.0 ; DCS.a et DCS.b relevées : l'état « Agent (hook) » dit 2 instances sur 3 avec leurs versions, nomme DCS.b (pas à la version du paquet) et passe à l'orange ; il dit aussi la version posée et celle qui tourne ; « Derniers envois » donne une ligne de totaux par instance relevée ; tout cela figure dans le diagnostic",
        f"agent : {ag3['Couleur']} « {ag3['Titre']} » ; faits agent {fa[-400:]} ; faits envois {[x for x in fe if x.startswith('DCS.')]}", ok)
 
 # ================================================================== sonde
@@ -1117,6 +1123,363 @@ ajoute("diagnostic", "-Diagnostic sur une installation complète, jeton JETON-DU
 
 srv.arreter()
 
+# ================================================================== version 1.3.0 : la mise à jour de l'agent (voyant, réglages, « Mettre à jour », « Revenir »)
+from fixtures_maj import module_banc, fichiers_release, zip_release, Release, maj_json  # noqa: E402
+from fixtures_maj import sha as sha_hex  # noqa: E402
+
+V_INST, V_NOUV = "RRA-V1.3.0", "RRA-V1.3.1"
+
+
+def iso(delta_s=0):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + delta_s))
+
+
+def ecrire_etat_maj(mm, **kw):
+    e = {"etat": "", "code": "", "detail": "", "heure": "", "dernier_appel": iso(-600), "appel": "ok", "designee_version": "", "designee_sha256": "",
+         "designee_mode": "", "designee_maintenant": False, "chargeur_en_attente": False, "heure_install": ""}
+    e.update(kw)
+    d = os.path.join(mm.paquet, "maj")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "etat.json"), "w", encoding="utf-8") as f:
+        json.dump(e, f)
+
+
+def monde_maj(langue="fr", **kw):
+    mm = Monde(langue=langue)
+    mm.hook_en_place()
+    os.makedirs(os.path.join(mm.inst_chemin(), "Logs", "ReadyRoom"), exist_ok=True)      # le dossier des enregistrements de la configuration existe
+    mm.config_paquet(**kw)
+    mm.tache()
+    mm.processus(("DCS_server", 2 * H))
+    return mm
+
+
+def voyant(langue, processus=None, **etat):
+    mm = monde_maj(langue)
+    if processus is not None:
+        mm.processus(*processus)
+    if etat is not None and etat != {"aucun": True}:
+        ecrire_etat_maj(mm, **etat)
+    s_, _ = mm.op([{"op": "maj_etat"}])
+    e = s_["sorties"][0]["r"]
+    return (e["Couleur"], e["Titre"], e["Detail"], e["Faits"])
+
+
+cas = []
+for nom, kw, att in (
+        ("a jour", dict(etat="a-jour", designee_version=V_INST), "vert"),
+        ("disponible", dict(etat="disponible", designee_version=V_NOUV, designee_sha256="a" * 64), "orange"),
+        ("echec", dict(etat="echec", code="sha", detail="archive refusee", designee_version=V_NOUV), "rouge"),
+        ("manuelle", dict(etat="manuelle", code="tache", detail="la tache change", designee_version=V_NOUV), "rouge"),
+        ("rien designe", dict(etat="a-jour", designee_version=""), "gris"),
+        ("la Ready Room ne connait pas l'appel", dict(etat="a-jour", appel="404"), "gris"),
+        ("installee, noyau seul", dict(etat="installee", designee_version=V_NOUV, heure_install=iso(-300), chargeur_en_attente=False), "vert"),
+        ("installee, chargeur change, DCS demarre avant", dict(etat="installee", designee_version=V_NOUV, heure_install=iso(-300), chargeur_en_attente=True), "orange"),
+):
+    r_fr = voyant("fr", **kw)
+    r_en = voyant("en", **kw)
+    ok_ = r_fr[0] == att and r_en[0] == att and r_fr[1] and r_en[1] and r_fr[1] != r_en[1]
+    cas.append((nom, ok_, f"{r_fr[0]} « {r_fr[1]} » / {r_en[0]} « {r_en[1]} »"))
+# DCS demarre APRES la pose du chargeur : vert
+r_ = voyant("fr", processus=[("DCS_server", 60)], etat="installee", designee_version=V_NOUV, heure_install=iso(-300), chargeur_en_attente=True)
+cas.append(("installee, chargeur change, DCS demarre apres", r_[0] == "vert", f"{r_[0]} « {r_[1]} »"))
+# jamais appele : gris, avec les deux faits (version installee, reglages)
+mm = monde_maj()
+s_, _ = mm.op([{"op": "maj_etat"}])
+e_ = s_["sorties"][0]["r"]
+cas.append(("jamais appele", e_["Couleur"] == "gris" and any(V_INST in f for f in e_["Faits"]) and any("prevenir" in f or "prévenir" in f for f in e_["Faits"]), f"{e_['Couleur']} {e_['Faits']}"))
+# paquet sans maj.json : gris
+mm = monde_maj()
+os.remove(os.path.join(mm.paquet, "maj.json"))
+s_, _ = mm.op([{"op": "maj_etat"}])
+cas.append(("sans maj.json", s_["sorties"][0]["r"]["Couleur"] == "gris", s_["sorties"][0]["r"]["Titre"]))
+# aucun appel reseau : la sonde du banc n'a rien recu (aucun serveur lance, une adresse morte) ; le 7e voyant est dans la liste des etats
+mm = monde_maj()
+ecrire_etat_maj(mm, etat="a-jour", designee_version=V_INST)
+s_, _ = mm.op([{"op": "etats", "instance": "DCS.server"}])
+cles = [e["Cle"] for e in s_["sorties"][0]["r"]]
+cas.append(("sept voyants, « maj » en dernier", cles == ["agent", "envoi", "tache", "rr", "envois", "extinction", "maj"], str(cles)))
+ajoute("mise à jour : voyant", "le voyant « Mise à jour » (7e ligne), lu de maj\\ sans appel réseau : vert à jour, orange disponible (ou installée avec un chargeur changé tant que DCS n'a pas redémarré), rouge échec ou manuelle, gris si la Ready Room ne désigne rien ou ne connaît pas l'appel, jamais appelé ou paquet sans maj.json ; titres différents en français et en anglais",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- les réglages : maj_mode et maj_pilotage, sans toucher au reste de la configuration
+mm = monde_maj(saved_games=None, purge_jours=45)
+cfg0 = json.load(open(os.path.join(mm.paquet, "envoi", "readyroom_envoi.json"), encoding="utf-8"))
+s_, d_ = mm.op([{"op": "maj_reglages_lire"}, {"op": "maj_reglages_ecrire", "mode": "automatique", "pilotage": True}, {"op": "maj_reglages_lire"},
+                {"op": "maj_reglages_ecrire", "mode": "toujours", "pilotage": False}, {"op": "maj_reglages_lire"},
+                {"op": "maj_reglages_ecrire", "mode": "prevenir", "pilotage": False}, {"op": "maj_reglages_lire"}])
+cfg1 = json.load(open(os.path.join(mm.paquet, "envoi", "readyroom_envoi.json"), encoding="utf-8"))
+r_ = [x["r"] for x in s_["sorties"]]
+garde = all(cfg1.get(k) == cfg0.get(k) for k in ("adresse", "jeton", "dossier", "purge_jours"))
+ok = (s_["ok"] and r_[0] == {"Mode": "prevenir", "Pilotage": False} and r_[1]["Ok"] and r_[2] == {"Mode": "automatique", "Pilotage": True}
+      and not r_[3]["Ok"] and r_[4] == {"Mode": "automatique", "Pilotage": True} and r_[5]["Ok"] and r_[6] == {"Mode": "prevenir", "Pilotage": False}
+      and garde and cfg1.get("maj_mode") == "prevenir" and cfg1.get("maj_pilotage") is False)
+# sans configuration : refus clair, aucun fichier cree
+mm2 = monde_maj()
+os.remove(os.path.join(mm2.paquet, "envoi", "readyroom_envoi.json"))
+s2, d2 = mm2.op([{"op": "maj_reglages_ecrire", "mode": "automatique", "pilotage": True}])
+ok_sans = (not s2["sorties"][0]["r"]["Ok"]) and not os.path.exists(os.path.join(mm2.paquet, "envoi", "readyroom_envoi.json"))
+ajoute("mise à jour : réglages", "maj_mode (prevenir | automatique) et maj_pilotage s'écrivent dans readyroom_envoi.json, le reste de la configuration (adresse, jeton, dossier, purge) reste ; sans ces clés : prevenir et pilotage non ; un mode inconnu est refusé, sans configuration le refus est clair et rien n'est créé",
+       f"lire/écrire/relire : {[x for x in r_]} ; reste de la configuration gardé : {garde} ; sans configuration refusé : {ok_sans}", ok and ok_sans)
+
+
+# ---- « Mettre à jour » et « Revenir à la version précédente »
+def monde_release(langue="fr", rel_kw=None, designation=True, sha_faux=False, **cfg):
+    s_ = serveur()
+    mm = monde_maj(langue, **cfg)
+    mm.maj_libre = True
+    mm.env_extra = {}
+    rel = Release(V_NOUV, s_.port, **(rel_kw or {}))
+    s_.servir(rel.chemin, rel.zip)
+    with open(os.path.join(mm.paquet, "envoi", "readyroom_maj.ps1"), "wb") as f:
+        f.write(module_banc(s_.port, "https", ("127.0.0.1",)))
+    if designation:
+        ecrire_etat_maj(mm, etat="disponible", designee_version=V_NOUV, designee_sha256=("0" * 64 if sha_faux else rel.sha), designee_mode="prevenir")
+    return mm, s_, rel
+
+
+mm, s_, rlz = monde_release()
+mm.hook_en_place()
+noyau0 = lire(os.path.join(mm.inst_chemin(), "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua"))
+reg_p = os.path.join(mm.inst_chemin(), "Scripts", "ReadyRoom", "readyroom_agent_reglages.lua")
+with open(reg_p, "ab") as f:
+    f.write(b"\n-- reglage de l'administrateur\n")
+reg0 = lire(reg_p)
+hook0 = lire(os.path.join(mm.inst_chemin(), "Scripts", "Hooks", "readyroom_agent.lua"))
+cfg0 = lire(os.path.join(mm.paquet, "envoi", "readyroom_envoi.json"))
+mj0 = lire(os.path.join(mm.paquet, "maj.json"))
+snap0 = instantane(mm.racine)
+sortie_, diff_, brut_ = mm.jouer([{"op": "mettre_a_jour"}, {"op": "maj_etat"}, {"op": "precedente"}, {"op": "revenir"}, {"op": "maj_etat"}, {"op": "precedente"}])
+r_ = [x["r"] for x in sortie_["sorties"]] if sortie_["ok"] else []
+noyau_inst = os.path.join(mm.inst_chemin(), "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua")
+# l'etat intermediaire (apres l'installation, avant le retour) est relu d'un second jeu : on le rejoue pour le mesurer
+mm_b, s_b, rlz_b = monde_release()
+mm_b.hook_en_place()
+reg_pb = os.path.join(mm_b.inst_chemin(), "Scripts", "ReadyRoom", "readyroom_agent_reglages.lua")
+with open(reg_pb, "ab") as f:
+    f.write(b"\n-- reglage de l'administrateur\n")
+reg0b = lire(reg_pb)
+cfg0b = lire(os.path.join(mm_b.paquet, "envoi", "readyroom_envoi.json"))
+sortie_b, _, _ = mm_b.jouer([{"op": "mettre_a_jour"}, {"op": "maj_etat"}, {"op": "precedente"}])
+rb = [x["r"] for x in sortie_b["sorties"]] if sortie_b["ok"] else []
+noyau_b = lire(os.path.join(mm_b.inst_chemin(), "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua"))
+ok_inst = (rb and rb[0]["Ok"] and noyau_b == rlz_b.fichiers["readyroom_agent_noyau.lua"]
+           and lire(os.path.join(mm_b.paquet, "maj.json")) == rlz_b.fichiers["maj.json"]
+           and rb[2]["Existe"] and rb[1]["Couleur"] in ("vert", "orange")
+           and lire(reg_pb) == reg0b and lire(os.path.join(mm_b.paquet, "envoi", "readyroom_envoi.json")) == cfg0b
+           and not [k for k in instantane(mm_b.racine) if k.endswith(".tmp")])
+ok_ret = bool(r_) and r_[0]["Ok"] and r_[3]["Ok"]
+retour_octets = (lire(noyau_inst) == noyau0 and lire(reg_p) == reg0 and lire(os.path.join(mm.inst_chemin(), "Scripts", "Hooks", "readyroom_agent.lua")) == hook0
+                 and lire(os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")) == cfg0 and lire(os.path.join(mm.paquet, "maj.json")) == mj0)
+etat_fin = r_[4] if len(r_) > 4 else {}
+ok_fin = etat_fin.get("Couleur") == "orange"       # la version quittee reste designee : « disponible », jamais reinstallee d'elle-meme
+ajoute("mise à jour : Mettre à jour", "« Mettre à jour » installe la version désignée (SHA-256, ouverture, pose) : le noyau de l'instance et le paquet sont remplacés, les réglages et readyroom_envoi.json intacts à l'octet, maj\\precedente\\ existe, aucun .tmp ne reste, le voyant n'est plus orange « disponible »",
+       f"Ok {rb and rb[0]['Ok']} ; noyau de l'instance remplacé : {noyau_b == rlz_b.fichiers['readyroom_agent_noyau.lua']} ; lignes : {rb and rb[0]['Lignes'][:3]} ; voyant {rb and rb[1]['Couleur']} ; précédente {rb and rb[2]['Existe']}" + ("" if sortie_b["ok"] else " ; ERREUR " + sortie_b.get("erreur", "")), bool(ok_inst))
+ajoute("mise à jour : Revenir", "« Revenir à la version précédente » rend à l'octet le noyau de l'instance, le chargeur, maj.json et les fichiers du paquet (jamais les réglages, ni readyroom_envoi.json) ; la version quittée reste désignée : le voyant devient orange « disponible », sans réinstallation d'elle-même",
+       f"installer puis revenir : Ok {ok_ret} ; noyau, réglages, chargeur, configuration, maj.json identiques à l'octet : {retour_octets} ; voyant final {etat_fin.get('Couleur')} « {etat_fin.get('Titre')} » ; lignes {r_[3]['Lignes'][:2] if len(r_) > 3 else None}", bool(ok_ret and retour_octets and ok_fin))
+s_.arreter()
+s_b.arreter()
+
+# ---- refus et échecs : SHA-256 faux, rien de désigné, déjà à jour, aucune précédente ; la tâche qui change
+cas = []
+mm, s_, rlz = monde_release(sha_faux=True)
+mm.hook_en_place()
+snap = {k: v for k, v in instantane(mm.racine).items() if "/maj/" not in k}
+s_o, d_o, _ = mm.jouer([{"op": "mettre_a_jour"}, {"op": "maj_etat"}])
+r_ = [x["r"] for x in s_o["sorties"]]
+snap_a = {k: v for k, v in instantane(mm.racine).items() if "/maj/" not in k}
+cas.append(("SHA-256 faux", s_o["ok"] and not r_[0]["Ok"] and snap == snap_a and r_[1]["Couleur"] == "rouge", f"Ok {r_[0]['Ok']} ; rien remplacé {snap == snap_a} ; voyant {r_[1]['Couleur']} ; {r_[0]['Lignes'][-1:]}"))
+s_.arreter()
+mm = monde_maj()
+mm.maj_libre = True
+s_o, _, _ = mm.jouer([{"op": "mettre_a_jour"}, {"op": "revenir"}])
+r_ = [x["r"] for x in s_o["sorties"]]
+cas.append(("rien de désigné, aucune précédente", s_o["ok"] and r_[0]["Refus"] and r_[1]["Refus"], f"refus {r_[0]['Refus']}, {r_[1]['Refus']}"))
+mm = monde_maj()
+mm.maj_libre = True
+ecrire_etat_maj(mm, etat="a-jour", designee_version=V_INST, designee_sha256="b" * 64)
+s_o, d_o, _ = mm.jouer([{"op": "mettre_a_jour"}])
+r_ = [x["r"] for x in s_o["sorties"]]
+cas.append(("déjà à la version désignée", s_o["ok"] and r_[0]["Ok"] and not [k for k in d_o if "/maj/precedente" in k], f"Ok {r_[0]['Ok']} ; {r_[0]['Lignes'][:1]}"))
+# la tache change : l'assistant la reenregistre (le chargeur d'installer_envoi.ps1 passe par les doublures du planificateur)
+mm, s_, rlz = monde_release(rel_kw={"tache": 2})
+mm.hook_en_place()
+s_o, _, brut_t = mm.jouer([{"op": "mettre_a_jour"}, {"op": "maj_etat"}])
+r_ = [x["r"] for x in s_o["sorties"]] if s_o["ok"] else []
+reg_t = [a for a in mm.appels() if a["f"] == "Register-ScheduledTask"]
+cas.append(("la tâche change : réenregistrée", bool(r_) and r_[0]["Ok"] and len(reg_t) >= 1 and rlz.fichiers["maj.json"] == lire(os.path.join(mm.paquet, "maj.json")),
+            f"Ok {r_ and r_[0]['Ok']} ; Register-ScheduledTask {len(reg_t)} ; lignes {r_ and r_[0]['Lignes'][-2:]}" + ("" if s_o["ok"] else " ; ERREUR " + s_o.get("erreur", ""))))
+s_.arreter()
+# en anglais : les lignes du résultat sont en anglais
+mm, s_, rlz = monde_release(langue="en", sha_faux=True)
+mm.hook_en_place()
+s_o, _, _ = mm.jouer([{"op": "mettre_a_jour"}])
+t_en = " ".join(s_o["sorties"][0]["r"]["Lignes"]) if s_o["ok"] else ""
+cas.append(("résultat en anglais", bool(t_en) and not re.search(r"[éèàù]|Mise à jour|installation impossible", t_en), t_en[:160]))
+s_.arreter()
+ajoute("mise à jour : refus et échecs", "SHA-256 faux : rien n'est remplacé, voyant rouge ; rien de désigné ou aucune précédente : refus clair sans rien écrire ; déjà à la version désignée : rien à faire ; la révision de la tâche change : l'assistant la réenregistre ; le résultat est en anglais quand la fenêtre l'est",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ================================================================== étape 3 : les constats de la relecture, côté assistant
+def ecrire(chemin, octets):
+    os.makedirs(os.path.dirname(chemin), exist_ok=True)
+    with open(chemin, "wb") as f:
+        f.write(octets)
+
+
+def poser_precedente(mm, ancien=b"-- ancien noyau\n", cible=None, sauv="f/0001", rel_paquet=None, marqueur=False):
+    """Une maj\\precedente\\ ecrite a la main (un noyau d'instance, et si on le demande un fichier du paquet) ; un marqueur encours si on le demande."""
+    d = os.path.join(mm.paquet, "maj", "precedente")
+    os.makedirs(os.path.join(d, "f"), exist_ok=True)
+    cible = cible or os.path.join(mm.inst_chemin(), "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua")
+    entrees = [{"zone": "instance", "role": "noyau", "rel": "", "cible": cible, "ecrit": True, "sauvegarde": sauv}]
+    with open(os.path.join(d, "f", "0001"), "wb") as f:
+        f.write(ancien)
+    if rel_paquet:
+        entrees.append({"zone": "paquet", "role": "paquet", "rel": rel_paquet, "cible": "", "ecrit": True, "sauvegarde": "f/0002"})
+        with open(os.path.join(d, "f", "0002"), "wb") as f:
+            f.write(b"ancien contenu\n")
+    with open(os.path.join(d, "manifeste.json"), "w", encoding="utf-8") as f:
+        json.dump({"version_avant": "RRA-V1.2.0", "date": "2026-12-01T00:00:00Z", "entrees": entrees}, f)
+    if marqueur:
+        with open(os.path.join(mm.paquet, "maj", "encours"), "w", encoding="utf-8") as f:
+            json.dump({"dossier": "precedente", "heure": "2026-12-13T20:00:00Z"}, f)
+
+
+# ---- constat 1 : « Revenir » refuse un manifeste hors forme (tout, sans rien ecrire), l'etat devient echec
+cas = []
+for nom, kw in (("cible hors des Saved Games", {"cible": "@HORS@"}), ("sauvegarde ../", {"sauv": "../../x"}), ("fichier du paquet ..", {"rel_paquet": "../evil.txt"}),
+                ("fichier protégé du paquet", {"rel_paquet": "envoi/readyroom_envoi.json"}), ("cible : un autre fichier", {"cible": "@AUTRE@"})):
+    mm = monde_maj()
+    mm.maj_libre = True
+    kw = dict(kw)
+    if kw.get("cible") == "@HORS@":
+        kw["cible"] = os.path.join(mm.racine, "ailleurs", "DCS.x", "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua")
+    if kw.get("cible") == "@AUTRE@":
+        kw["cible"] = os.path.join(mm.inst_chemin(), "Scripts", "ReadyRoom", "autre.lua")
+    poser_precedente(mm, **kw)
+    ecrire_etat_maj(mm, etat="a-jour", designee_version=V_INST)
+    noyau_p = os.path.join(mm.inst_chemin(), "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua")
+    avant = {k: v for k, v in instantane(mm.racine).items() if "/maj/" not in k}
+    s_o, d_o, _ = mm.jouer([{"op": "revenir"}, {"op": "maj_etat"}])
+    r_ = [x["r"] for x in s_o["sorties"]] if s_o["ok"] else []
+    apres = {k: v for k, v in instantane(mm.racine).items() if "/maj/" not in k}
+    e_ = json.load(open(os.path.join(mm.paquet, "maj", "etat.json"), encoding="utf-8")) if os.path.exists(os.path.join(mm.paquet, "maj", "etat.json")) else {}
+    cas.append((nom, bool(r_) and not r_[0]["Ok"] and avant == apres and e_.get("etat") == "echec" and e_.get("code") == "precedente" and r_[1]["Couleur"] == "rouge"
+                and not os.path.exists(os.path.join(mm.paquet, "maj", "encours")), f"Ok {r_ and r_[0]['Ok']} ; voyant {r_ and r_[1].get('Couleur')} ; encours {os.path.exists(os.path.join(mm.paquet, 'maj', 'encours'))} ; rien d'écrit {avant == apres} ; état {e_.get('etat')}/{e_.get('code')}"))
+mm = monde_maj()
+mm.maj_libre = True
+poser_precedente(mm, ancien=b"-- le noyau d'avant\n")
+s_o, d_o, _ = mm.jouer([{"op": "revenir"}])
+r_ = [x["r"] for x in s_o["sorties"]] if s_o["ok"] else []
+cas.append(("témoin : manifeste valide", bool(r_) and r_[0]["Ok"] and lire(os.path.join(mm.inst_chemin(), "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua")) == b"-- le noyau d'avant\n", f"Ok {r_ and r_[0]['Ok']}"))
+ajoute("mise à jour : Revenir, manifeste hors forme (constat 1)", "« Revenir à la version précédente » refuse tout un manifeste de maj\\precedente\\ dont une entrée est hors forme (cible hors des dossiers Saved Games que l'assistant reconnaît, sauvegarde ../, fichier du paquet en .. ou protégé, autre fichier que le noyau ou le chargeur) : rien n'est écrit, l'état devient echec (« precedente ») et le voyant est rouge ; un manifeste valide se rend",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- constat 3 : les reglages s'ecrivent sans reformater le reste du texte
+cas = []
+mm = monde_maj()
+inst_log = os.path.join(mm.inst_chemin(), "Logs", "ReadyRoom")
+os.makedirs(inst_log, exist_ok=True)
+orig = ('{\r\n  "adresse":   %s,\r\n\t"jeton"  :%s ,\r\n  "dossier": %s,\r\n  "saved_games": %s,\r\n  "purge_jours" : 45.0,\r\n  "stable_min":15\r\n}\r\n'
+        % (json.dumps("http://127.0.0.1:9/api/agent/rrlog"), json.dumps(JETON), json.dumps(inst_log).replace("/", "\\/"), json.dumps(mm.sg))).encode("utf-8")
+orig = b"\xef\xbb\xbf" + orig
+cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+ecrire_octets = open(cfg_p, "wb")
+ecrire_octets.write(orig)
+ecrire_octets.close()
+s_o, _, _ = mm.jouer([{"op": "maj_reglages_ecrire", "mode": "automatique", "pilotage": True}])
+r_ = s_o["sorties"][0]["r"] if s_o["ok"] else {"Ok": False}
+res1 = lire(cfg_p)
+base = orig.decode("utf-8").rstrip()
+attendu1 = (base[:-1].rstrip() + ',\r\n  "maj_mode": "automatique",\r\n  "maj_pilotage": true\r\n}\r\n').encode("utf-8")
+cas.append(("ajout des deux clés : le reste à l'octet", r_["Ok"] and res1 == attendu1, f"Ok {r_['Ok']} ; différence au {next((i for i, (a, b) in enumerate(zip(res1, attendu1)) if a != b), None)}e octet ; tailles {len(res1)}/{len(attendu1)}"))
+s_o, _, _ = mm.jouer([{"op": "maj_reglages_ecrire", "mode": "prevenir", "pilotage": False}])
+r_ = s_o["sorties"][0]["r"] if s_o["ok"] else {"Ok": False}
+res2 = lire(cfg_p)
+attendu2 = attendu1.replace(b'"automatique"', b'"prevenir"').replace(b": true", b": false")
+cas.append(("remplacement des valeurs en place", r_["Ok"] and res2 == attendu2, f"Ok {r_['Ok']} ; tailles {len(res2)}/{len(attendu2)}"))
+cas.append(("aucun fichier temporaire ne reste", not os.path.exists(cfg_p + ".tmp"), ""))
+# une configuration qui ne se valide pas apres l'ecriture (le dossier n'existe plus) : l'original reste, rien de temporaire
+shutil.rmtree(inst_log)
+avant_b = lire(cfg_p)
+s_o, _, _ = mm.jouer([{"op": "maj_reglages_ecrire", "mode": "automatique", "pilotage": True}])
+r_ = s_o["sorties"][0]["r"] if s_o["ok"] else {"Ok": True}
+cas.append(("configuration invalide : refusée, l'original intact", not r_["Ok"] and lire(cfg_p) == avant_b and not os.path.exists(cfg_p + ".tmp"), f"Ok {r_['Ok']} ; {r_.get('Lignes', [''])[-1:]}"))
+# un JSON d'origine qui ne se lit pas : rien n'est ecrit
+ecrire(cfg_p, b"{pas du json")
+s_o, _, _ = mm.jouer([{"op": "maj_reglages_ecrire", "mode": "automatique", "pilotage": True}])
+r_ = s_o["sorties"][0]["r"] if s_o["ok"] else {"Ok": True}
+cas.append(("original illisible : rien d'écrit", not r_["Ok"] and lire(cfg_p) == b"{pas du json" and not os.path.exists(cfg_p + ".tmp"), f"Ok {r_['Ok']}"))
+ajoute("mise à jour : réglages sans reformater (constat 3)", "maj_mode et maj_pilotage s'écrivent par insertion ou remplacement de leur seule valeur dans le texte de readyroom_envoi.json (BOM, fins de ligne CRLF, espacement, chemins échappés, nombres : tout le reste est identique à l'octet) ; le nouveau texte est écrit à côté (.json.tmp), validé par Get-ConfigurationEnvoi, puis seulement remplacé ; une configuration invalide ou un original illisible : rien n'est écrit, aucun .tmp ne reste",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- constat 4 : le voyant dit la version minimale de .NET ; constat 7 : une pose interrompue se voit
+cas = []
+for rel_dn, att in ((461000, "rouge"), (394802, "rouge"), (461808, "vert"), (528040, "vert")):
+    mm = monde_maj()
+    ecrire_etat_maj(mm, etat="a-jour", designee_version=V_INST)
+    mm.monde["dotnet_release"] = rel_dn
+    mm.ecrire_monde()
+    for lg in ("fr", "en"):
+        mm.langue = lg
+        s_o, _, _ = mm.jouer([{"op": "maj_etat"}])
+        e_ = s_o["sorties"][0]["r"]
+        cas.append((f".NET release {rel_dn} ({lg})", e_["Couleur"] == att and ((".NET Framework 4.7.2" in e_["Titre"]) == (att == "rouge")), f"{e_['Couleur']} « {e_['Titre']} »"))
+mm = monde_maj()
+ecrire_etat_maj(mm, etat="a-jour", designee_version=V_INST)
+ecrire(os.path.join(mm.paquet, "maj", "encours"), b"{}")
+s_o, _, _ = mm.jouer([{"op": "maj_etat"}])
+e_ = s_o["sorties"][0]["r"]
+cas.append(("pose interrompue : voyant rouge", e_["Couleur"] == "rouge" and "nterrompue" in e_["Titre"], f"{e_['Couleur']} « {e_['Titre']} »"))
+ajoute("mise à jour : voyant .NET et pose interrompue (constats 4 et 7)", "si le registre dit un .NET Framework antérieur à 4.7.2 (Release < 461808), le voyant « Mise à jour » est rouge et dit « .NET Framework 4.7.2 ou plus requis » (fr et en) ; à partir de 4.7.2 rien ne change ; un marqueur maj\\encours qui subsiste rend le voyant rouge « Pose interrompue »",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- constat 7 par l'assistant : la reprise se fait avant « Revenir » / « Mettre a jour »
+mm = monde_maj()
+mm.maj_libre = True
+poser_precedente(mm, ancien=b"-- noyau d'avant la pose\n", marqueur=True)
+noyau_p = os.path.join(mm.inst_chemin(), "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua")
+with open(noyau_p, "wb") as f:
+    f.write(b"-- a moitie pose\n")
+s_o, _, _ = mm.jouer([{"op": "revenir"}, {"op": "maj_etat"}])
+r_ = [x["r"] for x in s_o["sorties"]] if s_o["ok"] else []
+e_ = json.load(open(os.path.join(mm.paquet, "maj", "etat.json"), encoding="utf-8")) if os.path.exists(os.path.join(mm.paquet, "maj", "etat.json")) else {}
+ok = (bool(r_) and lire(noyau_p) == b"-- noyau d'avant la pose\n" and not os.path.exists(os.path.join(mm.paquet, "maj", "encours")) and e_.get("etat") == "echec" and e_.get("code") == "interrompue"
+      and any("interrompue" in l for l in r_[0]["Lignes"]))
+ajoute("mise à jour : reprise par l'assistant (constat 7)", "« Revenir » (comme « Mettre à jour ») commence par rendre une pose interrompue depuis precedente\\ (le noyau à moitié posé revient à l'octet, le marqueur est retiré), dit la ligne de reprise et note l'état echec « interrompue »",
+       f"noyau rendu {lire(noyau_p) == b'-- noyau d' + chr(39).encode() + b'avant la pose' + bytes([10])} ; état {e_.get('etat')}/{e_.get('code')} ; lignes {r_ and r_[0]['Lignes'][:2]}", ok)
+
+# ---- constat 6 : « Installer ou mettre a jour » ne touche pas a precedente\ ; sans precedente, elle garde aussi les fichiers du paquet
+cas = []
+s_ = serveur()
+mm = monde_maj()
+mm.maj_libre = True
+poser_precedente(mm, ancien=b"-- noyau du temps d'avant\n", rel_paquet="README.md")
+prec0 = instantane(os.path.join(mm.paquet, "maj", "precedente"))
+noyau_p = os.path.join(mm.inst_chemin(), "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua")
+with open(noyau_p, "wb") as f:
+    f.write(b"-- noyau abime\n")
+s_o, _, _ = mm.jouer([{"op": "installer", "instance": "DCS.server", "adresse": s_.adresse, "jeton": JETON, "agent": True, "envoi": False, "toutes": False}])
+r_ = s_o["sorties"][0]["r"] if s_o["ok"] else {"Ok": False}
+cas.append(("la précédente existe : intacte", r_["Ok"] and instantane(os.path.join(mm.paquet, "maj", "precedente")) == prec0 and lire(noyau_p) == lire(os.path.join(mm.paquet, "readyroom_agent_noyau.lua"))
+            and not os.path.exists(os.path.join(mm.paquet, "maj", "reprise")) and not os.path.exists(os.path.join(mm.paquet, "maj", "encours")), f"Ok {r_['Ok']} ; précédente modifiée {differences(prec0, instantane(os.path.join(mm.paquet, 'maj', 'precedente'))) or 'non'}"))
+mm = monde_maj()
+mm.maj_libre = True
+with open(os.path.join(mm.inst_chemin(), "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua"), "wb") as f:
+    f.write(b"-- noyau abime\n")
+paquet_avant = {k: v for k, v in instantane(mm.paquet).items() if not k.startswith("maj")}
+s_o, _, _ = mm.jouer([{"op": "installer", "instance": "DCS.server", "adresse": s_.adresse, "jeton": JETON, "agent": True, "envoi": False, "toutes": False}])
+r_ = s_o["sorties"][0]["r"] if s_o["ok"] else {"Ok": False}
+fm_ = os.path.join(mm.paquet, "maj", "precedente", "manifeste.json")
+man_ = json.load(open(fm_, encoding="utf-8")) if os.path.exists(fm_) else {"entrees": []}
+n_p = [e for e in man_["entrees"] if e["zone"] == "paquet"]
+cas.append(("sans précédente : elle en crée une avec les fichiers du paquet", r_["Ok"] and len(n_p) >= 5 and all(not e["ecrit"] for e in n_p)
+            and paquet_avant == {k: v for k, v in instantane(mm.paquet).items() if not k.startswith("maj")}, f"Ok {r_['Ok']} ; entrées du paquet {len(n_p)}"))
+s_.arreter()
+ajoute("mise à jour : installer sans remplacer le paquet (constat 6)", "« Installer ou mettre à jour » ne touche pas à maj\\precedente\\ si elle existe (identique à l'octet, ni reprise ni marqueur ne restent) ; sinon il en crée une qui garde aussi les fichiers du paquet (copie seule, le paquet est intact)",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
 # ================================================================== ce qu'il touche (les contrôles de jeton sur tout le banc sont plus bas)
 ajoute("ce qu'il touche", "toutes les passes du banc : aucun fichier créé, modifié ou supprimé hors du §3.11 ; aucune requête autre que la sonde ; le jeton ne figure dans aucune sortie du banc",
        "", True)      # complétée après les dernières portes
@@ -1136,6 +1499,8 @@ OK_CMD = {"Set-StrictMode", "Join-Path", "Split-Path", "Add-Type", "New-Object",
 fonctions = set()
 for f in FICHIERS_ASSISTANT:
     fonctions |= set(ASTS[f]["fonctions"])
+MODULE_MAJ = os.path.join(RACINE, "envoi", "readyroom_maj.ps1")      # 1.3.0 : le module commun a l'envoi et a l'assistant ; ses propres interdits : banc/envoi/portes_maj.py
+fonctions |= set(ast(MODULE_MAJ)["fonctions"]) | {"Get-ErreurInterne"}
 hors = sorted({c for f in FICHIERS_ASSISTANT for c in ASTS[f]["commandes"] if c not in OK_CMD and c not in fonctions and c != "<dynamique>"})
 dyn = sorted({f for f in FICHIERS_ASSISTANT if "<dynamique>" in ASTS[f]["commandes"]})
 ok_i = not trouve and not hors
@@ -1166,7 +1531,7 @@ ajoute("crédit", "la ligne d'attribution de la LICENSE (avec l'adresse du dép�
        credit_textes and credit_fenetre and credit_diag)
 
 # ================================================================== intouchables
-INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
+INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/readyroom_maj.ps1", "maj.json", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
 sha_base = json.load(open(os.path.join(ici, "sha256_base.json"), encoding="utf-8")) if os.path.exists(os.path.join(ici, "sha256_base.json")) else {}
 src = sorted(f for f in os.listdir(os.path.join(RACINE, "banc", "src")))
 ecarts_i = []
@@ -1176,7 +1541,7 @@ for f in INTOUCHABLES + ["banc/src/" + x for x in src]:
     mesures[f] = h
     if sha_base.get(f) != h:
         ecarts_i.append(f)
-ajoute("intouchables", "readyroom_agent.lua, ReadyRoom_Assistant.cmd, banc/src/*, envoi/*, FORMAT_RRLOG_v6.fr.md identiques à la base (sha256) ; la base est celle de la tête du lot (les fichiers changés à dessein : agent, sources, envoi, format v6) ; la 1.2.0 ne change dans l'envoi que le numéro de version ; elle se met à jour avec le commit qui les change",
+ajoute("intouchables", "readyroom_agent.lua, ReadyRoom_Assistant.cmd, banc/src/*, envoi/*, FORMAT_RRLOG_v6.fr.md identiques à la base (sha256) ; la base est celle de la tête du lot (les fichiers changés à dessein : agent, sources, envoi, format v6) ; la 1.3.0 ne change dans l'envoi que le numéro de version ; elle se met à jour avec le commit qui les change",
        f"{len(mesures)} fichiers comparés ; écarts : {ecarts_i or 'aucun'}", not ecarts_i and len(sha_base) == len(mesures))
 
 # ================================================================== le design de la fenêtre : portes sur les textes, la marque, la langue, le diagnostic
@@ -1370,11 +1735,24 @@ def diag_jumeau(src):
                            cwd=mm.cwd, env=mm.env(), capture_output=True, timeout=300)
         sortie = (p.stdout + p.stderr).decode("utf-8", "replace").replace(mm.racine, "<MONDE>")
         if src == RACINE:
-            sortie = sortie.replace("1.2.0", "1.0.0")     # version 1.2.0 : le numéro de version (assistant, agent du paquet et agent posé) diffère de la base
+            sortie = sortie.replace("1.3.0", "1.0.0")     # version 1.3.0 : le numéro de version (assistant, agent du paquet et agent posé) diffère de la base
         # addendum 2 : l'agent 1.1.0 est un chargeur + un noyau + des réglages ; son état dit en plus le chargeur et les réglages (deux faits, absents de la base)
         # addendum 4 : l'age du dernier enregistrement (« il y a 3 h 00 » / « 3 h 01 ») depend de l'instant ; masque nomme, voir masques_temps.py
-        res[lg] = (p.returncode, masques_temps.masquer([l.rstrip() for l in sortie.replace("\r\n", "\n").split("\n")
-                                                        if not l.startswith("Date (UTC)") and not (src == RACINE and re.search(r"Chargeur 1 ; noyau|Loader 1; core|R[ée]glages : |Settings: ", l))]))
+        lignes_d = [l.rstrip() for l in sortie.replace("\r\n", "\n").split("\n")
+                    if not l.startswith("Date (UTC)") and not (src == RACINE and re.search(r"Chargeur 1 ; noyau|Loader 1; core|R[ée]glages : |Settings: ", l))]
+        if src == RACINE:
+            # 1.3.0 : le 7e etat, « Mise a jour » (avec ses faits en retrait), n'existe pas dans la base : le seul bloc ecarte ; il est joue par ses propres portes
+            garde, dedans = [], False
+            for l in lignes_d:
+                if re.match(r"\[[A-Z]+\] (Mise à jour|Update|Updates) :", l):
+                    dedans = True
+                    continue
+                if dedans and l.startswith("    "):
+                    continue
+                dedans = False
+                garde.append(l)
+            lignes_d = garde
+        res[lg] = (p.returncode, masques_temps.masquer(lignes_d))
     return res
 
 
@@ -1383,6 +1761,9 @@ if base:
     avant_d = diag_jumeau(base)
     apres_d = diag_jumeau(RACINE)
     ident = {lg: avant_d[lg] == apres_d[lg] for lg in ("fr", "en")}
+    if os.environ.get("RR_DEBUG_DIFF"):
+        import difflib
+        print("\n".join(difflib.unified_diff(avant_d["fr"][1], apres_d["fr"][1], lineterm="")), file=sys.stderr)
     h_ = {lg: hashlib.sha256("\n".join(apres_d[lg][1]).encode("utf-8")).hexdigest()[:12] for lg in ("fr", "en")}
     masque_vu = {lg: (sum(masques_temps.JETON_AGE in l for l in avant_d[lg][1]), sum(masques_temps.JETON_AGE in l for l in apres_d[lg][1])) for lg in ("fr", "en")}
     ajoute("diagnostic : identique à la base", f"-Diagnostic (fr et en) sur deux mondes jumeaux, l'un copié de la base (arbre {BASE_ARBRE[:7]}), l'autre de l'arbre éprouvé : même code de sortie, mêmes lignes (hors date ; le numéro de version 1.1.0 lu comme 1.0.0, et les deux faits « Chargeur… » et « Réglages… » de l'agent 1.1.0 écartés : les seules différences admises de la version 1.1.0), crédit en 2e ligne ; l'âge du dernier enregistrement (3 h 00 à 3 h 05) masqué : le seul fragment qui dépend de l'instant (addendum 4), masque présent dans chaque sortie",

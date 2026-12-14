@@ -1,5 +1,5 @@
 ﻿<#
-assistant.ps1 -- assistant de l'agent Ready Room -- v1.2.0 -- 11 décembre 2026
+assistant.ps1 -- assistant de l'agent Ready Room -- v1.3.0 -- 13 décembre 2026
 La fenetre (WinForms de Windows PowerShell 5.1) : une COUCHE MINCE. Aucune regle de detection, d'etat, d'installation, de
 sonde, de passe, de desinstallation ni de diagnostic n'est ecrite ici : tout est dans noyau.ps1, que ce fichier charge et dont
 il affiche ce qu'il rend. Les textes sont dans textes.ps1.
@@ -113,7 +113,7 @@ function New-Bouton {
     # Invoke-DessinBouton (active ou non) ; sa position et sa largeur, par Set-PositionBoutons, sur le texte de la langue courante.
     param([string]$Cle, [bool]$Gras)
     $b = New-Object System.Windows.Forms.Button
-    $b.Location = New-Object System.Drawing.Point(16, 562)
+    $b.Location = New-Object System.Drawing.Point(16, 684)
     $b.Size = New-Object System.Drawing.Size(120, 32)
     $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $b.UseVisualStyleBackColor = $false
@@ -229,6 +229,73 @@ function Set-PositionBoutons {
     }
 }
 
+function New-BoutonMaj {
+    # un bouton de la rangee « mise a jour » (version 1.3.0), dessine comme les autres boutons d'action ; Set-PositionBoutonsMaj le place
+    param([string]$Cle)
+    $b = New-Object System.Windows.Forms.Button
+    $b.Location = New-Object System.Drawing.Point(16, 644)
+    $b.Size = New-Object System.Drawing.Size(120, 32)
+    $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $b.UseVisualStyleBackColor = $false
+    $b.FlatAppearance.BorderSize = 0
+    $b.Tag = @{ Principal = $false; Survol = $false }
+    $b.Add_Paint({ param($s, $e) Invoke-DessinBouton $s $e })
+    $b.Add_MouseEnter({ param($s, $e) $s.Tag.Survol = $true; $s.Invalidate() })
+    $b.Add_MouseLeave({ param($s, $e) $s.Tag.Survol = $false; $s.Invalidate() })
+    $b.Add_GotFocus({ param($s, $e) $s.Invalidate() })
+    $b.Add_LostFocus({ param($s, $e) $s.Invalidate() })
+    $script:Form.Controls.Add($b)
+    Set-CleTexte $b $Cle
+    $script:BoutonsMaj += $b
+    return $b
+}
+
+function Set-PositionBoutonsMaj {
+    # les deux boutons de la mise a jour, cote a cote : le texte mesure, plus 24 px de marge (au moins 74 px), 6 px d'ecart
+    $x = 16
+    foreach ($b in $script:BoutonsMaj) {
+        $w = [System.Windows.Forms.TextRenderer]::MeasureText($b.Text, $b.Font).Width + 24
+        if ($w -lt 74) { $w = 74 }
+        $b.Left = $x
+        $b.Width = $w
+        $b.Invalidate()
+        $x += $w + 6
+    }
+}
+
+function Set-EtatBoutonsMaj {
+    # « Mettre a jour » : toujours (il dit pourquoi s'il n'y a rien) ; « Revenir » : seulement s'il y a une version precedente gardee
+    $libre = (-not $script:EnGeste)
+    $script:BtnMettreAJour.Enabled = $libre
+    $script:BtnRetour.Enabled = ($libre -and (Test-PrecedenteExiste -Ctx $script:Ctx))
+}
+
+function Update-ReglagesMajFenetre {
+    # le choix local et la case, relus de la configuration (sans declencher leur enregistrement)
+    $r = Get-ReglagesMaj -Ctx $script:Ctx
+    $script:EnMajReglages = $true
+    try {
+        $script:ListeMaj.Items.Clear()
+        [void]$script:ListeMaj.Items.Add((T 'maj_mode_prevenir'))
+        [void]$script:ListeMaj.Items.Add((T 'maj_mode_automatique'))
+        if ($r.Mode -eq 'automatique') { $script:ListeMaj.SelectedIndex = 1 } else { $script:ListeMaj.SelectedIndex = 0 }
+        $script:CaseMajPilotage.Checked = [bool]$r.Pilotage
+    }
+    finally { $script:EnMajReglages = $false }
+}
+
+function Save-ReglagesDepuisFenetre {
+    if ($script:EnMajReglages -or $script:EnGeste) { return }
+    $mode = 'prevenir'
+    if ($script:ListeMaj.SelectedIndex -eq 1) { $mode = 'automatique' }
+    $pil = [bool]$script:CaseMajPilotage.Checked
+    Invoke-Geste {
+        $r = Save-ReglagesMaj -Ctx $script:Ctx -Mode $mode -Pilotage $pil
+        [void](Update-Fenetre)
+        Show-Lignes $r.Lignes
+    }
+}
+
 function New-BoutonLangue {
     # un des deux boutons a bascule FR / EN du bandeau ; Update-Selecteur lui donne son aspect (actif : or plein)
     param([string]$Cle, [int]$X)
@@ -301,6 +368,7 @@ function Update-Textes {
     $script:Info.SetToolTip($script:BtnLangueEn, (T 'langue_aide'))
     Set-PositionLiens
     Set-PositionBoutons
+    Set-PositionBoutonsMaj
     Update-Credit
     Update-Selecteur
 }
@@ -321,7 +389,7 @@ function Update-Credit {
     $script:Credit.Height = $lignes * $hauteur
     $pied = 52 + (($lignes - 1) * $hauteur)
     $script:Pied.Height = $pied
-    $script:Form.ClientSize = New-Object System.Drawing.Size(800, (744 + $pied))
+    $script:Form.ClientSize = New-Object System.Drawing.Size(800, (868 + $pied))
 }
 
 # ------------------------------------------------------------------ la marque : police, insigne (fichiers a cote du script)
@@ -411,7 +479,7 @@ function Invoke-DessinPastille {
 }
 
 function Invoke-DessinCadre {
-    # le cadre des etats : trait fin, liseré or de 4 px a gauche, filets pointilles entre les six lignes
+    # le cadre des etats : trait fin, liseré or de 4 px a gauche, filets pointilles entre les sept lignes
     param($Ctl, $E)
     $c = $script:Charte
     $g = $E.Graphics
@@ -420,7 +488,7 @@ function Invoke-DessinCadre {
     $trait = New-Object System.Drawing.Pen($c.Trait, [single]1)
     $g.DrawRectangle($trait, 0, 0, ($l - 1), ($h - 1))
     $trait.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dot
-    for ($i = 1; $i -lt 6; $i++) {
+    for ($i = 1; $i -lt 7; $i++) {
         $y = 3 + ($i * 42)
         $g.DrawLine($trait, 16, $y, ($l - 14), $y)
     }
@@ -489,7 +557,7 @@ function Update-Fenetre {
     foreach ($b in @($script:BtnInstaller, $script:BtnTester, $script:BtnPasse, $script:BtnDesinstaller)) { $b.Enabled = ((-not $aucune) -and (-not $script:EnGeste)) }
 
     $etats = @(Get-Etats -Ctx $script:Ctx -Instance $script:Instance)
-    for ($k = 0; $k -lt 6; $k++) {
+    for ($k = 0; $k -lt 7; $k++) {
         $e = $etats[$k]
         $couleur = [string]$e.Couleur
         if (-not $script:Couleurs.ContainsKey($couleur)) { $couleur = 'gris' }
@@ -502,6 +570,8 @@ function Update-Fenetre {
         $script:Info.SetToolTip($script:TitresEtat[$k], ($e.Detail + "`r`n" + (@($e.Faits) -join "`r`n")))
     }
     if ($script:ChampAdresse.Text.Length -eq 0) { $script:ChampAdresse.Text = (Get-AdresseEnPlace -Ctx $script:Ctx) }
+    Update-ReglagesMajFenetre
+    Set-EtatBoutonsMaj
     return $sit
 }
 
@@ -517,6 +587,7 @@ function Invoke-Geste {
     if ($script:EnGeste) { return }
     $script:EnGeste = $true
     foreach ($b in $script:Boutons) { $b.Enabled = $false }
+    foreach ($b in $script:BoutonsMaj) { $b.Enabled = $false }
     $script:Form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
     $script:Resultat.Text = (T 'ui_attente')
     $script:Form.Refresh()
@@ -527,6 +598,7 @@ function Invoke-Geste {
         $script:Form.Cursor = [System.Windows.Forms.Cursors]::Default
         foreach ($b in $script:Boutons) { $b.Enabled = $true }
         if ($null -eq $script:Instance) { foreach ($b in @($script:BtnInstaller, $script:BtnTester, $script:BtnPasse, $script:BtnDesinstaller)) { $b.Enabled = $false } }
+        Set-EtatBoutonsMaj
     }
 }
 
@@ -617,6 +689,8 @@ function Show-Fenetre {
     $script:Instances = @()
     $script:Instance = $null
     $script:Boutons = @()
+    $script:BoutonsMaj = @()
+    $script:EnMajReglages = $false
     $script:Textuels = @()
     $script:EnGeste = $false
     $script:EnMajListe = $false
@@ -631,7 +705,7 @@ function Show-Fenetre {
     $script:Form.Font = [System.Drawing.SystemFonts]::MessageBoxFont
     $script:Form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
     $script:Form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Dpi
-    $script:Form.ClientSize = New-Object System.Drawing.Size(800, 796)
+    $script:Form.ClientSize = New-Object System.Drawing.Size(800, 920)
     $script:Form.AutoScroll = $true
     $script:Form.BackColor = $c.Papier
     $script:Form.ForeColor = $c.Texte
@@ -693,7 +767,7 @@ function Show-Fenetre {
     # ---- le cadre des etats : fond carte, lisere or a gauche ; par ligne, une pastille, le titre, le detail
     $script:Cadre = New-Object System.Windows.Forms.Panel
     $script:Cadre.Location = New-Object System.Drawing.Point(16, 160)
-    $script:Cadre.Size = New-Object System.Drawing.Size(768, 264)
+    $script:Cadre.Size = New-Object System.Drawing.Size(768, 306)
     $script:Cadre.BackColor = $c.Carte
     $script:Cadre.Add_Paint({ param($s, $e) Invoke-DessinCadre $s $e })
     $script:Form.Controls.Add($script:Cadre)
@@ -701,7 +775,7 @@ function Show-Fenetre {
     $script:TitresEtat = @()
     $script:DetailsEtat = @()
     $policePastille = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 7.5, [System.Drawing.FontStyle]::Bold)
-    for ($i = 0; $i -lt 6; $i++) {
+    for ($i = 0; $i -lt 7; $i++) {
         $y = 6 + ($i * 42)
         $p = New-Object System.Windows.Forms.Panel
         $p.Location = New-Object System.Drawing.Point(18, ($y + 1))
@@ -719,29 +793,29 @@ function Show-Fenetre {
     }
 
     # ---- le formulaire d'installation
-    $e1 = New-Etiquette '' 16 438 170 22 $false
+    $e1 = New-Etiquette '' 16 480 170 22 $false
     Set-CleTexte $e1 'adresse'
     $script:ChampAdresse = New-Object System.Windows.Forms.TextBox
-    $script:ChampAdresse.Location = New-Object System.Drawing.Point(190, 435)
+    $script:ChampAdresse.Location = New-Object System.Drawing.Point(190, 477)
     $script:ChampAdresse.Size = New-Object System.Drawing.Size(594, 24)
     $script:ChampAdresse.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $script:ChampAdresse.BackColor = $c.Blanc
     $script:Form.Controls.Add($script:ChampAdresse)
-    $aideAdresse = New-Etiquette '' 190 462 594 16 $false
+    $aideAdresse = New-Etiquette '' 190 504 594 16 $false
     $aideAdresse.ForeColor = $c.Gris
     $aideAdresse.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8)
     Set-CleTexte $aideAdresse 'adresse_aide'
 
-    $e2 = New-Etiquette '' 16 487 170 22 $false
+    $e2 = New-Etiquette '' 16 529 170 22 $false
     Set-CleTexte $e2 'jeton'
     $script:ChampJeton = New-Object System.Windows.Forms.TextBox
-    $script:ChampJeton.Location = New-Object System.Drawing.Point(190, 484)
+    $script:ChampJeton.Location = New-Object System.Drawing.Point(190, 526)
     $script:ChampJeton.Size = New-Object System.Drawing.Size(594, 24)
     $script:ChampJeton.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $script:ChampJeton.BackColor = $c.Blanc
     $script:ChampJeton.UseSystemPasswordChar = $true
     $script:Form.Controls.Add($script:ChampJeton)
-    $aideJeton = New-Etiquette '' 190 511 594 16 $false
+    $aideJeton = New-Etiquette '' 190 553 594 16 $false
     $aideJeton.ForeColor = $c.Gris
     $aideJeton.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8)
     Set-CleTexte $aideJeton 'jeton_aide'
@@ -749,21 +823,38 @@ function Show-Fenetre {
     $script:CaseAgent = New-Object System.Windows.Forms.CheckBox
     $script:CaseAgent.Checked = $true
     $script:CaseAgent.AutoSize = $true
-    $script:CaseAgent.Location = New-Object System.Drawing.Point(190, 534)
+    $script:CaseAgent.Location = New-Object System.Drawing.Point(190, 576)
     $script:Form.Controls.Add($script:CaseAgent)
     Set-CleTexte $script:CaseAgent 'case_agent'
     $script:CaseEnvoi = New-Object System.Windows.Forms.CheckBox
     $script:CaseEnvoi.Checked = $true
     $script:CaseEnvoi.AutoSize = $true
-    $script:CaseEnvoi.Location = New-Object System.Drawing.Point(420, 534)
+    $script:CaseEnvoi.Location = New-Object System.Drawing.Point(420, 576)
     $script:Form.Controls.Add($script:CaseEnvoi)
     Set-CleTexte $script:CaseEnvoi 'case_envoi'
     $script:CaseToutes = New-Object System.Windows.Forms.CheckBox
     $script:CaseToutes.Checked = $false
     $script:CaseToutes.AutoSize = $true
-    $script:CaseToutes.Location = New-Object System.Drawing.Point(620, 534)
+    $script:CaseToutes.Location = New-Object System.Drawing.Point(620, 576)
     $script:Form.Controls.Add($script:CaseToutes)
     Set-CleTexte $script:CaseToutes 'case_toutes'
+
+    # ---- la mise a jour de l'agent (version 1.3.0) : le choix local, la case, puis deux boutons
+    $eMaj = New-Etiquette '' 16 617 170 22 $false
+    Set-CleTexte $eMaj 'maj_etiquette'
+    $script:ListeMaj = New-Object System.Windows.Forms.ComboBox
+    $script:ListeMaj.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $script:ListeMaj.Location = New-Object System.Drawing.Point(190, 614)
+    $script:ListeMaj.Size = New-Object System.Drawing.Size(170, 24)
+    $script:Form.Controls.Add($script:ListeMaj)
+    $script:CaseMajPilotage = New-Object System.Windows.Forms.CheckBox
+    $script:CaseMajPilotage.Checked = $false
+    $script:CaseMajPilotage.AutoSize = $true
+    $script:CaseMajPilotage.Location = New-Object System.Drawing.Point(376, 616)
+    $script:Form.Controls.Add($script:CaseMajPilotage)
+    Set-CleTexte $script:CaseMajPilotage 'maj_case_pilotage'
+    $script:BtnMettreAJour = New-BoutonMaj 'mettre_a_jour'
+    $script:BtnRetour = New-BoutonMaj 'revenir'
 
     # ---- les boutons : le premier, plein bleu nuit et or ; les autres bordes de bleu nuit
     $script:BtnInstaller = New-Bouton 'installer' $true
@@ -774,7 +865,7 @@ function Show-Fenetre {
     $script:BtnActualiser = New-Bouton 'actualiser' $false
     $script:Form.AcceptButton = $script:BtnInstaller
 
-    $lr = New-Etiquette '' 16 604 400 22 $false
+    $lr = New-Etiquette '' 16 728 400 22 $false
     $lr.Font = New-PoliceMarque 17
     $lr.UseCompatibleTextRendering = $true
     $lr.ForeColor = $c.Nuit
@@ -786,13 +877,13 @@ function Show-Fenetre {
     $script:Resultat.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $script:Resultat.BackColor = $c.Blanc
     $script:Resultat.Font = New-Object System.Drawing.Font('Consolas', 9)
-    $script:Resultat.Location = New-Object System.Drawing.Point(16, 628)
+    $script:Resultat.Location = New-Object System.Drawing.Point(16, 752)
     $script:Resultat.Size = New-Object System.Drawing.Size(768, 104)
     $script:Form.Controls.Add($script:Resultat)
 
     # ---- le pied : trois liens or, la ligne de credit dessous
     $script:Pied = New-Object System.Windows.Forms.Panel
-    $script:Pied.Location = New-Object System.Drawing.Point(0, 744)
+    $script:Pied.Location = New-Object System.Drawing.Point(0, 868)
     $script:Pied.Size = New-Object System.Drawing.Size(800, 52)
     $script:Pied.BackColor = $c.Nuit
     $script:Form.Controls.Add($script:Pied)
@@ -877,6 +968,22 @@ function Show-Fenetre {
                 Show-Lignes @()
             }
         })
+    $script:BtnMettreAJour.Add_Click({
+            Invoke-Geste {
+                $r = Invoke-MiseAJour -Ctx $script:Ctx
+                [void](Update-Fenetre)
+                Show-Lignes $r.Lignes
+            }
+        })
+    $script:BtnRetour.Add_Click({
+            Invoke-Geste {
+                $r = Invoke-RetourPrecedente -Ctx $script:Ctx
+                [void](Update-Fenetre)
+                Show-Lignes $r.Lignes
+            }
+        })
+    $script:ListeMaj.Add_SelectedIndexChanged({ Save-ReglagesDepuisFenetre })
+    $script:CaseMajPilotage.Add_CheckedChanged({ Save-ReglagesDepuisFenetre })
     $script:EnMajListe = $false
     $script:ListeInstances.Add_SelectedIndexChanged({
             if ($script:EnMajListe) { return }

@@ -29,7 +29,7 @@ If in doubt: click **Save diagnostics** and **attach the file** `diagnostic_<dat
 
 If the assistant finds no instance, it says which folder it looked in; attach the diagnostics to your report to the project.
 
-What the assistant does not do: the upload at Windows shutdown (§7, point 5) remains manual (`gpedit.msc`), it only says whether it is set; it modifies neither `MissionScripting.lua`, nor the group policy, nor the firewall, nor the registry, and it uses the network only to test the connection. To update: unzip the new package **in the same place** (or elsewhere, then relaunch the assistant: the task then points to the new folder) and click **Install or update** again.
+What the assistant does not do: the upload at Windows shutdown (§7, point 5) remains manual (`gpedit.msc`), it only says whether it is set; it modifies neither `MissionScripting.lua`, nor the group policy, nor the firewall, nor the registry, and it uses the network only to test the connection and, when you click **Update**, to download the version your Ready Room designates (§8). To update: click **Update** when the "Update" light says a version is available (§8), or unzip the new package **in the same place** (or elsewhere, then relaunch the assistant: the task then points to the new folder) and click **Install or update** again.
 
 ---
 
@@ -111,7 +111,7 @@ The agent itself sends nothing. The upload is **a separate script**, `envoi\read
 - **a file in which no player connected is not sent**;
 - next to each processed file, it puts **a small marker** (one line of text): `.envoye` (received), `.sansjoueur` (skipped), `.refuse` (the Ready Room refused it: it is not sent again);
 - an upload that fails (network, Ready Room outage) is not marked: the file is sent again at the next pass;
-- it writes only these markers (in `Logs\ReadyRoom\`), its log and its lock (next to itself). **No other network call, no code downloaded, no elevation of rights, no module to install.** The token is written only once, in its configuration, and never in the log.
+- it writes only these markers (in `Logs\ReadyRoom\`), its log and its lock (next to itself). **No elevation of rights, no module to install. The only other network call is the optional, off-by-default update check of §8 (a `GET` on your Ready Room, and a download from the project's GitHub releases only if you allow it).** The token is written only once, in its configuration, and never in the log.
 
 The log names the instance on each line (`Instance\file`). You can install or update the agent while DCS is running: the assistant then says that the new agent will be loaded at the next DCS start and that the running mission keeps its agent version.
 
@@ -127,6 +127,27 @@ The log names the instance on each line (`Instance\file`). You can install or up
 5. **The upload at Windows shutdown** (optional; Windows 10 or 11 **Pro**: the Home edition has no `gpedit.msc`). It is not installed by script: `gpedit.msc` › Computer Configuration › Windows Settings › Scripts (Startup/Shutdown) › **Shutdown** › **PowerShell Scripts** tab › **Add**: the full path of `readyroom_envoi.ps1`, with the parameter `-Mode extinction`. It sends what is finished at the moment of shutdown, and starts no new upload beyond 90 seconds (`borne_extinction_s`). Windows runs this script with the system account; if you prefer not to set it up, **the next startup sends what remains**.
 6. **The purge.** A sent (or skipped) file is deleted, with its marker, **30 days** after the marker was written (`purge_jours`). A file that was not sent is never deleted.
 7. **Stopping.** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer_envoi.ps1 -Desinstaller` removes the task; it deletes no file. Also remove, if it is set, the shutdown script from `gpedit.msc`. You can then delete the `envoi\` folder.
+
+## 8. Updating the agent from the upload script (optional, off by default)
+
+From version 1.3.0 the upload script can also keep the agent up to date. It never does so on its own initiative: it only follows what **you** allow in `readyroom_envoi.json`.
+
+**What it sends.** At the end of a pass, **at most once an hour** (and after any pass that posted a recording), it makes **one** `GET` on the address of your configuration, its last segment `rrlog` replaced by `version`, with the same token, and these five headers: `X-RR-Agent-Version` (the installed version, read from `maj.json`), `X-RR-Agent-Mode` (`prevenir` or `automatique`, your setting), `X-RR-Agent-Pilotage` (`1` or `0`), `X-RR-Agent-Etat` (`a-jour`, `disponible`, `installee`, `manuelle` or `echec`) and `X-RR-Agent-Detail` (the reason of a failure, 200 characters at most, never a path). It receives the version your Ready Room designates and its SHA-256. A missing, refused or malformed answer does nothing.
+
+**Your two settings** (both optional; without them: `prevenir` and no driving, so nothing is ever installed):
+
+| key | values | effect |
+|---|---|---|
+| `maj_mode` | `"prevenir"` (default), `"automatique"` | `prevenir`: the assistant's "Update" light turns orange when a newer version is designated, nothing is installed. `automatique`: the script installs it by itself. |
+| `maj_pilotage` | `false` (default), `true` | `true`: you let the Ready Room drive: its mode (`prevenir` or `automatique`) replaces yours, and its "now" triggers the installation. `false`: whatever the Ready Room says, only your mode counts. |
+
+The assistant shows both (a mode list and a box "Let the Ready Room drive the updates") and writes them for you.
+
+**What it will and will not do.** The address of the archive is **never given by the Ready Room**: the script builds `https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent/releases/download/<version>/ReadyRoom-Agent-<version>.zip` itself (the redirection GitHub answers with is followed only to GitHub's own storage hosts, over HTTPS), and the download never carries your token. It checks the SHA-256 it was given **before** opening the file, accepts 20 MiB at most, refuses any entry that would land outside the package or on a protected file (your configuration, `maj\`, the log), and **never installs an older version** this way. The agent core is replaced in every instance where the agent is in place, the files of the package are replaced, each written beside and then renamed; your settings of each instance and `readyroom_envoi.json` are **never touched**; the loader is rewritten only if its own revision changes (DCS then reads it at its next start; the light stays orange until then). The folder keeps its name and its place.
+
+**Going back.** Before the first replacement, the version in place is copied to `maj\precedente\` (with a manifest). If anything fails halfway, everything already replaced is put back from there and the state becomes `echec` with the reason (the "Update" light turns red). The assistant's button **Back to the previous version** puts `maj\precedente\` back, byte for byte, by the same code (your settings stay). The manifest is checked in full first (each saved file, each target inside a Saved Games folder the assistant knows, only the agent core or the loader): a single malformed entry refuses the whole return and nothing is written. After a voluntary return, the version you left is not installed again by itself.
+
+**When it asks you to do it by hand.** If the scheduled task itself changes in a release (its revision in `maj.json`), the script does not install: the state is `manuelle` (red) and **the assistant's "Update" button does it** (it has the rights to register the task again). A lock (`maj\verrou`, taken over after 30 minutes), held from the opening of the archive to the end of the placing, keeps two installations apart; a marker `maj\encours` is written before the first replacement and removed after: if it is still there on the next pass (or when the assistant opens), the previous version is put back and the state is `echec` ("pose interrompue"). A failure that cannot change by itself (wrong SHA-256, refused archive, changed task, .NET too old) is not retried while the version and the SHA-256 designated by the Ready Room stay the same, even with "now"; a passing failure is retried at the next call (once an hour at most). **.NET Framework 4.7.2 or later is required** to open the archive: without it the state is `echec` and the assistant's light says so. The assistant and the script write `maj\etat.json` under a short common lock; `maj\etat.json` and the log tell what happened. **Nothing is written outside the package and the instances' Scripts folders.**
 
 Do not hesitate to tell the project what bothers you, through one of these three channels (the same links are at the foot of the assistant's window):
 
