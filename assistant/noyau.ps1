@@ -1,4 +1,4 @@
-﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.3.1 -- 14 décembre 2026
+﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.3.2 -- 14 décembre 2026
 # Toute la logique de l'assistant (detection, etats, installation, desinstallation, sonde, passe, diagnostic), SANS WinForms.
 # Charge par '.' (dot-source) par assistant.ps1 (la fenetre, une couche mince) et par le banc (banc/assistant/).
 # Windows PowerShell 5.1 et PowerShell 7, sans module. Fichier en UTF-8 avec BOM (les textes accentues sont dans textes.ps1).
@@ -260,7 +260,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.3.1'
+        Version  = '1.3.2'
     }
 }
 
@@ -1175,6 +1175,10 @@ function Get-EtatMaj {
     if ($e.etat -eq 'manuelle') { return (New-Etat 'maj' 'rouge' (Get-Texte $Ctx 'maj_manuelle' @($e.designee_version)) (Get-Texte $Ctx 'maj_manuelle_detail') $faits) }
     if ($e.appel -eq '404') { return (New-Etat 'maj' 'gris' (Get-Texte $Ctx 'maj_rr_ignore') (Get-Texte $Ctx 'maj_rr_ignore_detail') $faits) }
     if ($e.designee_version.Length -eq 0) { return (New-Etat 'maj' 'gris' (Get-Texte $Ctx 'maj_rien') (Get-Texte $Ctx 'maj_rien_detail') $faits) }
+    if (($e.etat -eq 'disponible') -and ($e.code -cne 'retour') -and $reg.Pilotage -and ($e['designee_mode'] -ceq 'prevenir')) {
+        # piloté par la Ready Room en mode manuel : la mise à jour se lance de la Ready Room, le serveur n'a rien à faire (vert)
+        return (New-Etat 'maj' 'vert' (Get-Texte $Ctx 'maj_pilote_disponible' @($e.designee_version)) (Get-Texte $Ctx 'maj_pilote_disponible_detail' @($man.Version)) $faits)
+    }
     if ($e.etat -eq 'disponible') { return (New-Etat 'maj' 'orange' (Get-Texte $Ctx 'maj_disponible' @($e.designee_version)) (Get-Texte $Ctx 'maj_disponible_detail' @($man.Version)) $faits) }
     if ($e.chargeur_en_attente -and ($e.heure_install.Length -gt 0)) {
         $ti = [DateTime]::MinValue
@@ -2113,7 +2117,7 @@ function Get-MentionPilotage {
         if ($m.Length -gt 0) {
             $mot = $m
             if ($m -ceq 'automatique') { $mot = (Get-Texte $Ctx 'maj_mode_automatique') }
-            elseif ($m -ceq 'prevenir') { $mot = (Get-Texte $Ctx 'maj_mode_prevenir') }
+            elseif ($m -ceq 'prevenir') { $mot = (Get-Texte $Ctx 'maj_pilote_mode_manuel') }
             return (Get-Texte $Ctx 'maj_pilote_mention_mode' @($mot))
         }
     }

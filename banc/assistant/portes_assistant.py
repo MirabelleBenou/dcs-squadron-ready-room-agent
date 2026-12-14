@@ -1212,6 +1212,52 @@ cas.append(("sept voyants, « maj » en dernier", cles == ["agent", "envoi", "ta
 ajoute("mise à jour : voyant", "le voyant « Mise à jour » (7e ligne), lu de maj\\ sans appel réseau : vert à jour, orange disponible (ou installée avec un chargeur changé tant que DCS n'a pas redémarré), rouge échec ou manuelle, gris si la Ready Room ne désigne rien ou ne connaît pas l'appel, jamais appelé ou paquet sans maj.json ; titres différents en français et en anglais",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
+# ---- version 1.3.2, V1 : sous pilotage Manuel, le voyant « Mise à jour » est vert (rien à faire sur le serveur)
+RANG_ = {"vert": 0, "gris": 1, "orange": 2, "rouge": 3}
+cas = []
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    for pil in (True, False):
+        for mode_rr in ("", "prevenir", "automatique"):
+            for code in ("", "retour"):
+                mm = monde_maj(lg, maj_pilotage=pil, maj_mode="prevenir")
+                ecrire_etat_maj(mm, etat="disponible", code=code, designee_version=V_NOUV, designee_sha256="a" * 64, designee_mode=mode_rr)
+                s_, _ = mm.op([{"op": "etats", "instance": "DCS.server"}])
+                ets = s_["sorties"][0]["r"]
+                m_ = next(x for x in ets if x["Cle"] == "maj")
+                att = "vert" if (pil and mode_rr == "prevenir" and code == "") else "orange"
+                ok_ = m_["Couleur"] == att
+                if att == "vert":
+                    ok_ = ok_ and m_["Titre"] == T_["maj_pilote_disponible"].replace("{0}", V_NOUV) and m_["Detail"] == T_["maj_pilote_disponible_detail"].replace("{0}", V_INST) \
+                        and any(V_NOUV in f for f in m_["Faits"])
+                else:
+                    ok_ = ok_ and m_["Titre"] == T_["maj_disponible"].replace("{0}", V_NOUV)
+                # le résumé de tête (le pire des sept voyants) : le voyant « Mise à jour » vert ne le monte pas ; orange, il le monte au moins à orange
+                autres = [x["Couleur"] for x in ets if x["Cle"] != "maj"]
+                pire_tous = max((x["Couleur"] for x in ets), key=lambda c: RANG_[c])
+                pire_autres = max(autres, key=lambda c: RANG_[c])
+                ok_ = ok_ and (pire_tous == pire_autres if att == "vert" else RANG_[pire_tous] >= RANG_["orange"])
+                cas.append((f"{lg} pilotage {pil} mode RR {mode_rr!r} code {code!r}", ok_, f"{m_['Couleur']} (attendu {att}) « {m_['Titre']} » ; pire {pire_tous}/{pire_autres}"))
+# le résumé de tête vert quand tous les autres voyants le sont : le monde du banc n'a pas d'envoi en place (gris/orange) ; la règle est celle de Get-Pire (rang) sur les couleurs
+cas.append(("résumé de tête : vert + vert = vert, vert + orange = orange (rang de Get-Pire)", max(["vert", "vert"], key=lambda c: RANG_[c]) == "vert" and max(["vert", "orange"], key=lambda c: RANG_[c]) == "orange"))
+ajoute("mise à jour : voyant vert sous pilotage Manuel (V1)", "état « disponible » : le voyant « Mise à jour » est vert, « Pilotée par la Ready Room : <version> disponible » / « Managed by the Ready Room: <version> available », détail « rien à faire ici », seulement pour (maj_pilotage vrai, designee_mode prevenir, code vide) ; orange pour les onze autres combinaisons de la matrice (pilotage vrai/faux x designee_mode vide/prevenir/automatique x code vide/retour), FR et EN ; le résumé de tête suit",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2] if len(c) > 2 else '') for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- version 1.3.2, V2 : la mention à côté de la liste grisée dit « manuel » pour prevenir
+cas = []
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    for dm, att in (("prevenir", T_["maj_pilote_mention_mode"].replace("{0}", T_["maj_pilote_mode_manuel"])), ("automatique", T_["maj_pilote_mention_mode"].replace("{0}", T_["maj_mode_automatique"]))):
+        mm = monde_maj(lg, maj_pilotage=True)
+        ecrire_etat_maj(mm, etat="a-jour", designee_version=V_INST, designee_mode=dm)
+        s_, _ = mm.op([{"op": "mention"}])
+        got = s_["sorties"][0]["r"] if s_["ok"] else None
+        cas.append((f"{lg} {dm}", got == att, f"{got!r} (attendu {att!r})"))
+    cas.append((f"{lg} libellés de la liste locale inchangés", T_["maj_mode_prevenir"] == ("prévenir" if lg == "fr" else "notify") and T_["maj_mode_automatique"] == ("automatique" if lg == "fr" else "automatic")))
+    cas.append((f"{lg} formulation", T_["maj_pilote_mode_manuel"] == ("manuel" if lg == "fr" else "manual")))
+ajoute("mise à jour : la mention dit « manuel » (V2)", "designee_mode prevenir : « décidé par la Ready Room : manuel » / « decided by the Ready Room: manual » ; automatique : inchangé ; les libellés de la liste locale (maj_mode_prevenir, maj_mode_automatique) ne changent pas, FR et EN",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2] if len(c) > 2 else '') for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
 # ---- les réglages : maj_mode et maj_pilotage, sans toucher au reste de la configuration
 mm = monde_maj(saved_games=None, purge_jours=45)
 cfg0 = json.load(open(os.path.join(mm.paquet, "envoi", "readyroom_envoi.json"), encoding="utf-8"))
@@ -1985,7 +2031,7 @@ for lg in ("fr", "en"):
     T_ = fr_ if lg == "fr" else en_
     for desc, etat_kw, mention in (("sans etat.json", None, T_["maj_pilote_mention"]), ("designee_mode vide", {"designee_mode": ""}, T_["maj_pilote_mention"]),
                                    ("designee_mode automatique", {"designee_mode": "automatique"}, T_["maj_pilote_mention_mode"].replace("{0}", T_["maj_mode_automatique"])),
-                                   ("designee_mode prevenir", {"designee_mode": "prevenir"}, T_["maj_pilote_mention_mode"].replace("{0}", T_["maj_mode_prevenir"]))):
+                                   ("designee_mode prevenir", {"designee_mode": "prevenir"}, T_["maj_pilote_mention_mode"].replace("{0}", T_["maj_pilote_mode_manuel"]))):
         mm = monde_maj(lg, maj_mode="automatique", maj_pilotage=False)
         if etat_kw is not None:
             ecrire_etat_maj(mm, etat="a-jour", designee_version=V_INST, **etat_kw)

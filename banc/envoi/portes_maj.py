@@ -423,6 +423,33 @@ ajoute("maj : prévenir, automatique, pilotage", "prévenir sans pilotage : « d
            res["mode_suivi"], res["mode_ignore"], res["mode_impose_prevenir"]),
        all(v for k, v in res.items() if not k.endswith("_m")))
 
+# ---------------------------------------------------------------- V3 : piloté, la Ready Room en « prevenir » (Manuel) : l'envoi ne change pas
+s = serveur()
+m, rel = monde_avec_release(s, {"mode": "prevenir", "maintenant": False}, cfg={"maj_mode": "automatique", "maj_pilotage": True})
+avant = m.snap_installation()
+r = m.lancer()
+e = m.etat()
+ok1 = r.rc == 0 and avant == m.snap_installation() and e and e["etat"] == "disponible" and e["designee_version"] == NOUVELLE and m.installee() == INSTALLEE and not s.requetes("GET", rel.chemin)
+s.vider()
+m.ecrire_etat(dernier_appel="2020-01-01T00:00:00Z")
+m.lancer()
+g = s.requetes("GET", "/api/agent/version")
+ok2 = len(g) == 1 and g[0]["entetes"].get("X-RR-Agent-Etat") == "disponible" and g[0]["entetes"].get("X-RR-Agent-Pilotage") == "1" and m.installee() == INSTALLEE
+s.arreter()
+# « mode » null reçu, case cochée : repli sur le mode local (prevenir : rien d'installé ; automatique : installé)
+s = serveur()
+m, rel = monde_avec_release(s, {"mode": None, "maintenant": False}, cfg={"maj_mode": "prevenir", "maj_pilotage": True})
+r = m.lancer()
+ok3 = r.rc == 0 and m.installee() == INSTALLEE and m.etat()["etat"] == "disponible"
+s.arreter()
+s = serveur()
+m, rel = monde_avec_release(s, {"mode": None, "maintenant": False}, cfg={"maj_mode": "automatique", "maj_pilotage": True})
+r = m.lancer()
+ok4 = r.rc == 0 and m.installee() == NOUVELLE and m.etat()["etat"] == "installee"
+s.arreter()
+ajoute("maj : piloté en Manuel, l'envoi annonce « disponible » (V3)", "case cochée et la Ready Room en « prevenir » (Manuel) : l'état est « disponible », rien n'est installé ni téléchargé, l'en-tête X-RR-Agent-Etat de l'appel suivant dit « disponible » (pilotage 1) ; « mode » null avec la case : repli sur le mode local (prevenir : rien ; automatique : installé) ; l'envoi (readyroom_maj.ps1) n'a pas changé",
+       f"disponible, rien d'installé : {ok1} ; en-tête « disponible » : {ok2} ; null + local prevenir : {ok3} ; null + local automatique : {ok4}", bool(ok1 and ok2 and ok3 and ok4))
+
 # version désignée plus ancienne ou égale : rien, « à jour »
 cas = []
 for nom, v in (("égale", INSTALLEE), ("plus ancienne (1.2.9)", "RRA-V1.2.9"), ("plus ancienne (0.9.0)", "RRA-V0.9.0")):
@@ -1259,6 +1286,11 @@ ok = (inst_json["version"] == INSTALLEE and mj_depot["version"] == NOUVELLE == "
 ajoute("maj : la 1.3.1 depuis la 1.3.0", "une passe de l'envoi, la 1.3.0 installee, la Ready Room qui designe la 1.3.1 (la release porte le maj.json du dépôt : tâche et chargeur de ses révisions) en automatique : l'état devient « installee » (jamais « manuelle »), le noyau 1.3.1 est posé dans les deux instances, le chargeur n'est pas réécrit ni « en attente », maj.json est celui du dépôt",
        f"rc {r.rc} ; état {e and e['etat']}/{e and e['code']} ; chargeur en attente {e and e['chargeur_en_attente']} ; maj.json du dépôt {mj_depot} ; installée {m.installee()} ; chargeur intact {lire(m.hook_inst('DCS.a')) == hook_avant}", ok)
 s.arreter()
+
+# ---- V4 : la passe ci-dessus (patch precedent -> version du depot) ; seules la tache 1 et le chargeur "1" sont ecrits en dur, aucun numero de version
+ajoute("maj : la mise à jour par l'envoi, tâche et chargeur inchangés (V4)", "maj.json du dépôt a exactement les clés version, tache, chargeur, noyau, avec tâche 1 et chargeur \"1\" ; la passe simulée depuis le patch précédent arrive à « installee » (jamais « manuelle »)",
+       f"clés {sorted(mj_depot)} ; tâche {mj_depot.get('tache')} ; chargeur {mj_depot.get('chargeur')!r} ; état {e and e['etat']}/{e and e['code']}",
+       set(mj_depot) == {"version", "tache", "chargeur", "noyau"} and mj_depot["tache"] == 1 and mj_depot["chargeur"] == "1" and e and e["etat"] == "installee" and m.installee() == NOUVELLE)
 
 # ================================================================== sortie
 for d in TMPS:

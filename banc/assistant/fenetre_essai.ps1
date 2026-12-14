@@ -1,4 +1,4 @@
-# Banc de l'assistant (version 1.3.1) : les fonctions de la FENETRE (assistant.ps1) jouees sans Windows.
+# Banc de l'assistant (version 1.3.2) : les fonctions de la FENETRE (assistant.ps1) jouees sans Windows.
 # Charge par essai_assistant.ps1 (point-virgule : dot-source) pour l'operation « fenetre ». Pas de WinForms : les controles sont des objets factices
 # (Text, Enabled, Checked...) ; les fonctions jouees sont les VRAIES, extraites de assistant.ps1 par l'arbre syntaxique (le fichier n'est jamais execute).
 # Les fonctions qui touchent WinForms (mesure d'un texte, relance des etats, des textes, des geste) sont remplacees par des doublures ci-dessous.

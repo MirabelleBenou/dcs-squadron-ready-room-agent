@@ -12,6 +12,14 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 
 The components of the package carry the version of the release: the agent core `readyroom_agent_noyau.lua` (written in the first line of every recording), the upload script, its update module and its installer in `envoi\`, and the assistant (shown in its diagnostic). `maj.json`, at the root of the package, states the version, the revision of the scheduled task (1) and the revision of the loader (1); a test checks that it matches the code before any release. In `RRA-V1.3.0` all of them are at 1.3.0; the loader `readyroom_agent.lua`, which almost never changes, keeps its own number (loader 1). The `.rrlog` format has its own number, currently 6 (`FORMAT_RRLOG_v6.md`), which is the second field of the first line of every recording.
 
+## RRA-V1.3.2 — 2026-12-14
+
+**When the Ready Room drives the updates in manual mode, the server is not asked to do anything**
+- When the box "Let the Ready Room drive the updates" is ticked and the Ready Room's mode is manual (`prevenir`), a newer designated version no longer turns the "Update" light orange: it shows green, "Managed by the Ready Room: <version> available". The update is started from the Ready Room ("Update now"); there is nothing to do on the server. The local "Update" button stays.
+- The note next to the greyed mode list now uses the Ready Room's words: "decided by the Ready Room: manual" (or "automatic").
+
+**Version numbers only**: the agent core carries 1.3.2 (written in the first line of every recording); the loader (revision 1), the scheduled task (revision 1), the upload script's behaviour and the recording format (version 6) do not change, so this version installs through the upload's update.
+
 ## RRA-V1.3.1 — 2026-12-14
 
 **The assistant shows the settings it takes over**

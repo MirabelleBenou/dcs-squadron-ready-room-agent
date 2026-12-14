@@ -1,4 +1,4 @@
-﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.3.1 -- 14 décembre 2026
+﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.3.2 -- 14 décembre 2026
 # Deux tables de memes cles : fr et en. Charge par '.' (dot-source). Fichier en UTF-8 avec BOM (accents).
 # Les libelles de la fenetre (titre ... case_envoi) sont ceux du cadrage, au mot pres ; les autres sont courts, au vouvoiement.
 
@@ -42,6 +42,7 @@ function Get-TablesTextes {
         fait_jeton_masque = "Jeton : {0} (le champ vide le garde)"
         maj_pilote_mention = "décidé par la Ready Room"
         maj_pilote_mention_mode = "décidé par la Ready Room : {0}"
+        maj_pilote_mode_manuel = "manuel"
         compte = "Compte de la tâche"
         paquet = "Dossier du paquet"
         case_agent = "l'agent (hook)"
@@ -68,6 +69,8 @@ function Get-TablesTextes {
         maj_a_jour_detail = "Version {0}."
         maj_disponible = "Mise à jour disponible : {0}"
         maj_disponible_detail = "Version installée : {0}. Cliquez sur « Mettre à jour »."
+        maj_pilote_disponible = "Pilotée par la Ready Room : {0} disponible"
+        maj_pilote_disponible_detail = "Version installée : {0}. La mise à jour se lance depuis la Ready Room ; rien à faire ici."
         maj_installee = "Mise à jour installée : redémarrez DCS"
         maj_installee_detail = "Le chargeur de l'agent a changé ({0}) : il ne sert qu'au prochain démarrage de DCS."
         maj_echec = "Échec de la mise à jour vers {0}"
@@ -400,6 +403,7 @@ function Get-TablesTextes {
         fait_jeton_masque = "Token: {0} (an empty field keeps it)"
         maj_pilote_mention = "decided by the Ready Room"
         maj_pilote_mention_mode = "decided by the Ready Room: {0}"
+        maj_pilote_mode_manuel = "manual"
         compte = "Task account"
         paquet = "Package folder"
         case_agent = "the agent (hook)"
@@ -426,6 +430,8 @@ function Get-TablesTextes {
         maj_a_jour_detail = "Version {0}."
         maj_disponible = "Update available: {0}"
         maj_disponible_detail = "Installed version: {0}. Click 'Update'."
+        maj_pilote_disponible = "Managed by the Ready Room: {0} available"
+        maj_pilote_disponible_detail = "Installed version: {0}. The update is started from the Ready Room; nothing to do here."
         maj_installee = "Update installed: restart DCS"
         maj_installee_detail = "The agent loader changed ({0}): it is only used at the next DCS start."
         maj_echec = "Update to {0} failed"
