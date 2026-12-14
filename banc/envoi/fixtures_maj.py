@@ -60,7 +60,7 @@ def fichiers_release(version, port, tache=1, chargeur="1", marque="release", sch
     if chargeur != "1":
         ldr = ldr.replace(b'RR_CHARGEUR = "1"', b'RR_CHARGEUR = "%s"' % chargeur.encode())
     f["readyroom_agent.lua"] = ldr
-    f["readyroom_agent_noyau.lua"] = lire(os.path.join(RACINE, "readyroom_agent_noyau.lua")).replace(b'RR_VERSION = "1.3.0"', b'RR_VERSION = "%s"' % nv.encode())
+    f["readyroom_agent_noyau.lua"] = re.sub(rb'RR_VERSION = "[^"]*"', lambda _m: b'RR_VERSION = "%s"' % nv.encode(), lire(os.path.join(RACINE, "readyroom_agent_noyau.lua")), count=1)    # addendum 1 (A5) : la version du depot n'est pas ecrite ici
     f["readyroom_agent_reglages.lua"] = lire(os.path.join(RACINE, "readyroom_agent_reglages.lua"))
     f["envoi/readyroom_envoi.ps1"] = lire(os.path.join(RACINE, "envoi", "readyroom_envoi.ps1")) + ("# %s %s\n" % (marque, version)).encode()
     f["envoi/readyroom_maj.ps1"] = module_banc(port, schema, hotes) + ("# %s %s\n" % (marque, version)).encode()

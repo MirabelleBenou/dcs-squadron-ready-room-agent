@@ -10,6 +10,7 @@ Code de sortie : 1 s'il reste au moins un ecart, 0 sinon.
 """
 import glob
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,10 @@ PROFILS = ["ref", "pont_direct", "pont_muet", "evenements", "eteint", "panne_uni
            "cfg_decoupe", "cfg_vide", "decor", "decor_evenements", "decor_max", "decor_sans_object", "decor_parties", "decor_parties_max", "cfg_decor",
            "land_ref", "sans_land", "land_erreur", "renait", "renait_parties", "chargeur_noyaux", "chargeur_casse", "chargeur_absent", "chargeur_remplace", "chargeur_reglages", "chargeur_rappel"]
 lignes = []  # (porte, attendu, mesure, verdict)
+# addendum 1 (A5) : la version du noyau est lue dans le noyau teste (jamais ecrite en dur) ; VER_SUIV est celle que le banc pose pour simuler un noyau remplace
+_m_ver = re.search(r'(?m)^local RR_VERSION = "(\d+)\.(\d+)\.(\d+)"', open(os.path.join(os.path.dirname(os.path.abspath(agent)), "readyroom_agent_noyau.lua"), encoding="latin-1").read())
+VER = "%s.%s.%s" % _m_ver.groups()
+VER_SUIV = "%s.%s.%d" % (_m_ver.group(1), _m_ver.group(2), int(_m_ver.group(3)) + 1)
 
 
 def ajoute(porte, attendu, mesure, ok):
@@ -152,9 +157,9 @@ if r:
     hczf = (c.get("H"), c.get("C"), c.get("Z", 0), c.get("F"))
     h = de_type(r, "H")[0]
     ftot = de_type(r, "F")[0][4]
-    ajoute("H / C / Z / F", "1 / 9 / 0 / 1, F raison fin et totaux finissant par ,M=1,A=21, H version 6 et agent 1.3.0, deux champs de fin (enregistrement = nom du fichier, partie 1), F à 6 champs dont la cause vide",
+    ajoute("H / C / Z / F", "1 / 9 / 0 / 1, F raison fin et totaux finissant par ,M=1,A=21, H version 6 et agent 1.3.1, deux champs de fin (enregistrement = nom du fichier, partie 1), F à 6 champs dont la cause vide",
            f"{hczf[0]} / {hczf[1]} / {hczf[2]} / {hczf[3]}, F raison {fin_raison(r)!r} totaux ...{ftot[-12:]}, H version {h[2]!r} agent {h[3]!r} enregistrement {h[9]!r} partie {h[10]!r}",
-           hczf == (1, 9, 0, 1) and fin_raison(r) == "fin" and ftot.endswith(",M=1,A=21") and h[2] == "6" and h[3] == "1.3.0"
+           hczf == (1, 9, 0, 1) and fin_raison(r) == "fin" and ftot.endswith(",M=1,A=21") and h[2] == "6" and h[3] == VER
            and len(h) == 11 and h[10] == "1" and h[9] + ".rrlog" == os.path.basename(rrlogs("ref")[0]) and len(de_type(r, "F")[0]) == 6 and de_type(r, "F")[0][5] == "")
 
     # aeronefs au parking et qui roule
@@ -712,7 +717,7 @@ ajoute("découpe : J reprise", "DECOUPE_H = 0,5, des joueurs présents à chaque
 with tempfile.TemporaryDirectory() as td_:
     def fichier_v5(nom, partie, corps):
         base = "rr_20261205-000000_T"
-        h = ["H", "rrlog", "6", "1.3.0", "T", "Caucasus", "1985-06-15", "28800", "2026-12-05T00:00:00Z", base, str(partie)]
+        h = ["H", "rrlog", "6", VER, "T", "Caucasus", "1985-06-15", "28800", "2026-12-05T00:00:00Z", base, str(partie)]
         cs = [["C", "0", "0", "41.0", "41.0", "0"][:5] for _ in range(9)]
         f_ = ["F", "2026-12-05T00:01:00Z", "10.000", "fin", "H=1", ""]
         chemin_ = os.path.join(td_, nom + ".rrlog" if partie == 1 else base + "_" + str(partie) + ".rrlog")
@@ -769,7 +774,7 @@ def dernier(f):
 fs = rrlogs("chargeur_noyaux")
 hs = [entete(f)[3] for f in fs]
 lg = dcslog("chargeur_noyaux")
-ok = hs == ["1.3.0", "1.3.1"] and all(dernier(f)[3] == "fin" for f in fs) and any("noyau 1.3.1" in l and "chargeur 1" in l for l in lg) and not [l for l in lg if l.startswith("ERROR")]
+ok = hs == [VER, VER_SUIV] and all(dernier(f)[3] == "fin" for f in fs) and any(("noyau " + VER_SUIV) in l and "chargeur 1" in l for l in lg) and not [l for l in lg if l.startswith("ERROR")]
 ajoute("chargeur : noyau remplace", "deux missions de suite, le noyau remplacé entre les deux (version A puis B) : la seconde H porte B, chaque fichier finit par F fin, dcs.log dit « chargeur 1, noyau B » au début de la seconde, aucune erreur",
        f"H agent {hs} ; F {[dernier(f)[3] for f in fs]} ; erreurs dcs.log {len([l for l in lg if l.startswith('ERROR')])}", ok)
 
@@ -777,7 +782,7 @@ ajoute("chargeur : noyau remplace", "deux missions de suite, le noyau remplacé 
 fs = rrlogs("chargeur_casse")
 lg = dcslog("chargeur_casse")
 err = [l for l in lg if l.startswith("ERROR")]
-ok = (len(fs) == 4 and all(entete(f)[3] == "1.3.0" and dernier(f)[3] == "fin" for f in fs) and len(err) == 3
+ok = (len(fs) == 4 and all(entete(f)[3] == VER and dernier(f)[3] == "fin" for f in fs) and len(err) == 3
       and all("sert encore" in l for l in err) and "illisible" in err[0] and "en erreur" in err[1] and "ne rend pas" in err[2])
 ajoute("chargeur : noyau cassé", "noyau illisible (syntaxe), en erreur à l'exécution, puis qui ne rend pas la table attendue, aux missions 2, 3 et 4 : les 4 missions sont enregistrées par le noyau chargé à la première (H 1.2.0, F fin), une ligne ERROR par mission fautive qui dit que le noyau précédent sert encore, rien ne remonte à DCS",
        f"{len(fs)} fichiers ; H {[entete(f)[3] for f in fs]} ; {len(err)} ligne(s) ERROR ; " + " / ".join(l.split('] ', 1)[1][:40] for l in err), ok)
@@ -1163,7 +1168,7 @@ else:
 with tempfile.TemporaryDirectory() as td_:
     def fichier_vies(nom, corps):
         base = "rr_20261211-000000_V"
-        h = ["H", "rrlog", "6", "1.3.0", "V", "Caucasus", "1985-06-15", "28800", "2026-12-11T00:00:00Z", base, "1"]
+        h = ["H", "rrlog", "6", VER, "V", "Caucasus", "1985-06-15", "28800", "2026-12-11T00:00:00Z", base, "1"]
         cs = [["C", "0", "0", "41.0", "41.0"] for _ in range(9)]
         n_ty = Counter(x[0] for x in [h] + cs + [["M"] + ["0"] * 19] + corps)
         tot = ",".join(f"{k}={n_ty.get(k, 0)}" for k in ["H", "C", "J", "O", "P", "E", "D", "S", "Z", "M", "A"])

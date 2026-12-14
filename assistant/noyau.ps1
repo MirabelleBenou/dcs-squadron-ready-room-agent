@@ -1,4 +1,4 @@
-﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.3.0 -- 13 décembre 2026
+﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.3.1 -- 14 décembre 2026
 # Toute la logique de l'assistant (detection, etats, installation, desinstallation, sonde, passe, diagnostic), SANS WinForms.
 # Charge par '.' (dot-source) par assistant.ps1 (la fenetre, une couche mince) et par le banc (banc/assistant/).
 # Windows PowerShell 5.1 et PowerShell 7, sans module. Fichier en UTF-8 avec BOM (les textes accentues sont dans textes.ps1).
@@ -260,7 +260,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.3.0'
+        Version  = '1.3.1'
     }
 }
 
@@ -569,9 +569,12 @@ function New-Item2 {
 }
 
 function New-Etat {
-    param([string]$Cle, [string]$Couleur, [string]$Titre, [string]$Detail, $Faits)
+    # Faits : les faits du diagnostic (ecrit, joint aux messages d'aide : sans valeur de la configuration au-dela de l'adresse et des dossiers) ;
+    # FaitsFenetre : ceux de l'infobulle de la fenetre (version 1.3.1 : plus de reglages, le jeton masque) ; par defaut les memes
+    param([string]$Cle, [string]$Couleur, [string]$Titre, [string]$Detail, $Faits, $FaitsFenetre = $null)
     if ($null -eq $Faits) { $Faits = @() }
-    return [pscustomobject]@{ Cle = $Cle; Couleur = $Couleur; Titre = $Titre; Detail = $Detail; Faits = @($Faits) }
+    if ($null -eq $FaitsFenetre) { $FaitsFenetre = $Faits }
+    return [pscustomobject]@{ Cle = $Cle; Couleur = $Couleur; Titre = $Titre; Detail = $Detail; Faits = @($Faits); FaitsFenetre = @($FaitsFenetre) }
 }
 
 # ------------------------------------------------------------------ le paquet, l'adresse
@@ -924,11 +927,21 @@ function Get-EtatEnvoi {
     try { $cfg = Get-ConfigurationEnvoi -Chemin $Reperes.Config }
     catch { $motif = [string]$_.Exception.Message }
     $faits = @((Get-Texte $Ctx 'fait_config' @($Reperes.Config)))
+    $faitsFenetre = @($faits)
     $items = @()
     if ($null -ne $cfg) {
         $faits += (Get-Texte $Ctx 'fait_adresse' @($cfg.Adresse))
         $faits += (Get-Texte $Ctx 'fait_dossier' @($cfg.Dossier))
         $faits += (Get-Texte $Ctx 'fait_jeton_present')
+        # l'infobulle de la fenetre (version 1.3.1) : les memes faits, avec le jeton masque (Get-JetonMasque) a la place de « present », la racine
+        # Saved Games, et les reglages de la mise a jour
+        $pilTxt = Get-Texte $Ctx 'non'
+        if ($cfg.MajPilotage) { $pilTxt = Get-Texte $Ctx 'oui' }
+        $faitsFenetre += (Get-Texte $Ctx 'fait_adresse' @($cfg.Adresse))
+        $faitsFenetre += (Get-Texte $Ctx 'fait_dossier' @($cfg.Dossier))
+        $faitsFenetre += (Get-Texte $Ctx 'fait_saved_games_cfg' @((Get-ValeurSavedGamesAffichee -Ctx $Ctx -SavedGames $cfg.SavedGames -Dossier $cfg.Dossier)))
+        $faitsFenetre += (Get-Texte $Ctx 'fait_jeton_masque' @((Get-JetonMasque $cfg.Jeton)))
+        $faitsFenetre += (Get-Texte $Ctx 'fait_maj_reglages' @($cfg.MajMode, $pilTxt))
     }
     else {
         if ($motif -eq 'configuration refusee : fichier absent') { $items += (New-Item2 'rouge' (Get-Texte $Ctx 'ev_absente') (ConvertTo-MotifLisible $Ctx $motif)) }
@@ -937,9 +950,9 @@ function Get-EtatEnvoi {
     if (($Reperes.Source -eq 'tache') -and (-not (Test-MemeChemin $Reperes.ScriptTache $Reperes.ScriptPaquet))) {
         $items += (New-Item2 'orange' (Get-Texte $Ctx 'ev_autre') (Get-Texte $Ctx 'script_autre' @($Reperes.ScriptTache)))
     }
-    if ($items.Count -eq 0) { return (New-Etat 'envoi' 'vert' (Get-Texte $Ctx 'ev_ok') (Get-Texte $Ctx 'ev_ok_detail' @($cfg.Adresse)) $faits) }
+    if ($items.Count -eq 0) { return (New-Etat 'envoi' 'vert' (Get-Texte $Ctx 'ev_ok') (Get-Texte $Ctx 'ev_ok_detail' @($cfg.Adresse)) $faits $faitsFenetre) }
     $p = Get-Pire -Items $items
-    return (New-Etat 'envoi' $p.Couleur $p.Titre $p.Detail $faits)
+    return (New-Etat 'envoi' $p.Couleur $p.Titre $p.Detail $faits $faitsFenetre)
 }
 
 function Get-EtatTache {
@@ -1962,6 +1975,150 @@ function Invoke-Desinstallation {
     return $res
 }
 
+
+# ------------------------------------------------------------------ les reglages en place, visibles (version 1.3.1)
+function Get-JetonMasque {
+    param($Jeton)
+    # LE masque du jeton, le seul affichage qu'on en fait sans le bouton « afficher » : huit puces, puis ses 4 derniers caracteres seulement s'il
+    # en compte 12 ou plus (sinon huit puces seules). Jamais sa longueur, jamais son debut.
+    $puces = ''.PadLeft(8, [char]0x2022)
+    if (($null -eq $Jeton) -or ($Jeton -isnot [string])) { return $puces }
+    $j = $Jeton.Trim()
+    if ($j.Length -ge 12) { return ($puces + $j.Substring($j.Length - 4)) }
+    return $puces
+}
+
+function Get-ReglagesEnPlace {
+    param($Ctx, [bool]$SansMotif = $false, [string]$Chemin = '')
+    # la configuration en place telle que « Installer ou mettre a jour » la reprend : celle que Get-Reperes designe (la tache, sinon le paquet), et
+    # a defaut de lecture celle du paquet. Rend { Chemin ; Brute (table des cles connues, ou $null) ; Motif (le refus lisible de Get-ConfigurationEnvoi, ou $null) }.
+    # SansMotif : la lecture brute seule, sans rejouer Get-ConfigurationEnvoi (existence des dossiers) : la ligne d'aide du jeton n'en a pas besoin.
+    # Chemin : le fichier deja designe par une lecture precedente (le clic de « Afficher ») : ni la tache planifiee ni Get-Reperes ne sont relues.
+    $cfgPaquet = [System.IO.Path]::Combine($Ctx.Paquet, 'envoi', 'readyroom_envoi.json')
+    if ($Chemin.Length -gt 0) { $cheminLu = $Chemin }
+    else {
+        $tache = Get-TacheEnvoi -Nom $Ctx.NomTache
+        $rep = Get-Reperes -Ctx $Ctx -Tache $tache
+        $cheminLu = [string]$rep.Config
+    }
+    $chemin = $cheminLu
+    $brute = Read-ConfigurationBrute -Chemin $chemin
+    if (($null -eq $brute) -and ($chemin -ne $cfgPaquet)) {
+        $b2 = Read-ConfigurationBrute -Chemin $cfgPaquet
+        if ($null -ne $b2) { $brute = $b2; $chemin = $cfgPaquet }
+    }
+    $motif = $null
+    if (-not $SansMotif) {
+        try { $null = Get-ConfigurationEnvoi -Chemin $chemin }
+        catch { $motif = (ConvertTo-MotifLisible $Ctx ([string]$_.Exception.Message)) }
+    }
+    return @{ Chemin = $chemin; Brute = $brute; Motif = $motif }
+}
+
+function Get-JetonDeBrute {
+    param($Brute)
+    # le jeton de la configuration lue (rogne), ou '' : celui que « Installer ou mettre a jour » garde quand le champ est vide
+    if (($null -ne $Brute) -and $Brute.ContainsKey('jeton') -and ($Brute['jeton'] -is [string])) { return ([string]$Brute['jeton']).Trim() }
+    return ''
+}
+
+function Get-LigneAideJeton {
+    param($Ctx, [bool]$Clair = $false, [bool]$Court = $false, $Reglages = $null)
+    # la ligne d'aide sous le champ « Jeton » : avec un jeton en place, « Jeton en place : ••••••••a7Kq — laissez le champ vide pour le garder »
+    # (le jeton entier si $Clair, le bouton « afficher » ; sans la fin « laissez... » si $Court, quand la ligne est trop large) ; sinon l'aide d'avant.
+    # Lecture brute seule (Get-ReglagesEnPlace -SansMotif), ou celle que l'appelant a deja faite ($Reglages). Le jeton n'est lu que le temps de composer la ligne.
+    $r = $Reglages
+    if ($null -eq $r) { $r = Get-ReglagesEnPlace -Ctx $Ctx -SansMotif $true }
+    $j = Get-JetonDeBrute -Brute $r.Brute
+    if ($j.Length -eq 0) { return (Get-Texte $Ctx 'jeton_aide') }
+    $v = Get-JetonMasque $j
+    if ($Clair) { $v = $j }
+    if ($Court) { return (Get-Texte $Ctx 'jeton_en_place_court' @($v)) }
+    return (Get-Texte $Ctx 'jeton_en_place' @($v))
+}
+
+function Get-ValeurSavedGamesAffichee {
+    param($Ctx, [string]$SavedGames, [string]$Dossier)
+    # la racine Saved Games de la configuration ; absente : celle que l'envoi en deduit (le parent de <instance>\Logs\ReadyRoom), ou « aucune »
+    if ($SavedGames.Length -gt 0) { return $SavedGames }
+    $d = ([string]$Dossier).TrimEnd('\', '/')
+    $m = [regex]::Match($d, '^(?<racine>.+)[\\/][^\\/]+[\\/]Logs[\\/]ReadyRoom$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($m.Success) { return (Get-Texte $Ctx 'reg_defaut' @($m.Groups['racine'].Value)) }
+    return (Get-Texte $Ctx 'reg_defaut' @((Get-Texte $Ctx 'reg_aucun')))
+}
+
+function Format-ValeurReglage {
+    param($V)
+    if ($null -eq $V) { return 'null' }
+    if ($V -is [string]) { return [string]$V }
+    if ($V -is [bool]) { if ($V) { return 'true' } else { return 'false' } }
+    if (($V -is [int]) -or ($V -is [long]) -or ($V -is [double]) -or ($V -is [decimal])) { return (ConvertTo-NombreJson ([double]$V)) }
+    return [string]$V
+}
+
+function Get-LignesReglagesEnPlace {
+    param($Ctx, [bool]$Clair = $false)
+    # ce que la petite fenetre « Reglages en place » montre : le chemin du fichier lu, puis chaque cle connue presente (le jeton masque par Get-JetonMasque,
+    # entier si $Clair) ; une cle absente dit sa valeur par defaut ; sans configuration lisible, le motif lisible
+    $r = Get-ReglagesEnPlace -Ctx $Ctx
+    $L = New-Object System.Collections.ArrayList
+    $null = $L.Add((Get-Texte $Ctx 'reg_fichier' @($r.Chemin)))
+    $b = $r.Brute
+    if ($null -eq $b) {
+        $motif = $r.Motif
+        if ([string]::IsNullOrEmpty($motif)) { $motif = (Get-Texte $Ctx 'motif_json') }
+        $null = $L.Add('')
+        $null = $L.Add($motif)
+        return @($L.ToArray())
+    }
+    $null = $L.Add('')
+    $defauts = @{ 'purge_jours' = '30'; 'stable_min' = '15'; 'borne_extinction_s' = '90'; 'maj_mode' = 'prevenir'; 'maj_pilotage' = 'false' }
+    $dossier = ''
+    if ($b.ContainsKey('dossier') -and ($b['dossier'] -is [string])) { $dossier = [string]$b['dossier'] }
+    foreach ($cle in 'adresse', 'jeton', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s', 'maj_mode', 'maj_pilotage') {
+        if (-not $b.ContainsKey($cle)) {
+            if ($cle -eq 'saved_games') { $val = (Get-ValeurSavedGamesAffichee -Ctx $Ctx -SavedGames '' -Dossier $dossier) }
+            elseif ($defauts.ContainsKey($cle)) { $val = (Get-Texte $Ctx 'reg_defaut' @($defauts[$cle])) }
+            else { $val = (Get-Texte $Ctx 'reg_absente') }
+        }
+        elseif ($cle -eq 'jeton') {
+            $j = Get-JetonDeBrute -Brute $b
+            if ($j.Length -eq 0) { $val = (Get-Texte $Ctx 'reg_vide') }
+            elseif ($Clair) { $val = $j }
+            else { $val = (Get-JetonMasque $j) }
+        }
+        elseif (($cle -eq 'maj_mode') -and (-not (($b[$cle] -ceq 'prevenir') -or ($b[$cle] -ceq 'automatique')))) {
+            $val = (Get-Texte $Ctx 'reg_hors_forme' @((Format-ValeurReglage $b[$cle]), 'prevenir'))
+        }
+        elseif (($cle -eq 'maj_pilotage') -and ($b[$cle] -isnot [bool])) {
+            $val = (Get-Texte $Ctx 'reg_hors_forme' @((Format-ValeurReglage $b[$cle]), 'false'))
+        }
+        else { $val = (Format-ValeurReglage $b[$cle]) }
+        $null = $L.Add($cle.PadRight(20) + ' : ' + $val)
+    }
+    if (-not [string]::IsNullOrEmpty($r.Motif)) {
+        $null = $L.Add('')
+        $null = $L.Add((Get-Texte $Ctx 'ev_refusee') + ' : ' + $r.Motif)
+    }
+    return @($L.ToArray())
+}
+
+function Get-MentionPilotage {
+    param($Ctx)
+    # la mention a cote de la liste grisee, quand la Ready Room pilote les mises a jour : « decide par la Ready Room », suivie de son mode (« : automatique »)
+    # quand maj\etat.json porte un designee_mode non vide
+    $e = Read-MajEtat -Paquet $Ctx.Paquet
+    if (($null -ne $e) -and $e.ContainsKey('designee_mode')) {
+        $m = ([string]$e['designee_mode']).Trim()
+        if ($m.Length -gt 0) {
+            $mot = $m
+            if ($m -ceq 'automatique') { $mot = (Get-Texte $Ctx 'maj_mode_automatique') }
+            elseif ($m -ceq 'prevenir') { $mot = (Get-Texte $Ctx 'maj_mode_prevenir') }
+            return (Get-Texte $Ctx 'maj_pilote_mention_mode' @($mot))
+        }
+    }
+    return (Get-Texte $Ctx 'maj_pilote_mention')
+}
 
 # ------------------------------------------------------------------ tester la liaison (le geste), l'adresse en place
 function Get-AdresseEnPlace {

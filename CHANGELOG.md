@@ -12,6 +12,17 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 
 The components of the package carry the version of the release: the agent core `readyroom_agent_noyau.lua` (written in the first line of every recording), the upload script, its update module and its installer in `envoi\`, and the assistant (shown in its diagnostic). `maj.json`, at the root of the package, states the version, the revision of the scheduled task (1) and the revision of the loader (1); a test checks that it matches the code before any release. In `RRA-V1.3.0` all of them are at 1.3.0; the loader `readyroom_agent.lua`, which almost never changes, keeps its own number (loader 1). The `.rrlog` format has its own number, currently 6 (`FORMAT_RRLOG_v6.md`), which is the second field of the first line of every recording.
 
+## RRA-V1.3.1 — 2026-12-14
+
+**The assistant shows the settings it takes over**
+- Under the "Token" field, the help line now says which token is in place, without hovering: "Token in place: ••••••••a7Kq — leave the field empty to keep it". The mask is eight dots, then the **last 4 characters only if the token has 12 or more**; it never shows the length or the start. The field itself stays empty on purpose: empty means "keep the current one", as before.
+- A button "Show" at the right of the field shows the token in place in clear, and what you typed in the field; a second click hides both again. The assistant hides them by itself at every refresh that reads the configuration, at a change of language and when the window closes. The shown state is written nowhere, and the clear token never goes into a tooltip, a log, the result area, a file or the clipboard; while it is shown, the field offers no Ctrl+C and no context menu (this is a convenience, not a guarantee: anything on screen can still be copied from outside).
+- A button "Current settings" opens a small read-only window: the path of the configuration file the assistant read and each known key present in it (`adresse`, `jeton`, `dossier`, `saved_games`, `purge_jours`, `stable_min`, `borne_extinction_s`, `maj_mode`, `maj_pilotage`); a missing key says its default. The token is masked there too, with the same "Show" button, hidden again when the small window closes. Without a readable configuration it says why.
+- The tooltips of the "Upload" line now also give the Saved Games root, the mode and the "let the Ready Room drive" setting of the updates, and the masked token instead of "present". The saved diagnostics are unchanged: the token never appears in them, not even masked.
+- When the box "Let the Ready Room drive the updates" is ticked, the list of the local mode is greyed (its value is kept and written as is), with a short note "decided by the Ready Room", followed by its mode (": automatic") when the Ready Room has designated one. Unticked, the list comes back with the kept value. What the upload does does not change.
+
+**Version numbers only**: the agent core carries 1.3.1 (written in the first line of every recording); the loader (revision 1), the scheduled task (revision 1), the upload script and the recording format (version 6) do not change. This is the first update that an installed 1.3.0 can take by itself, through the upload.
+
 ## RRA-V1.3.0 — 2026-12-14
 
 **The agent updates itself, when the administrator lets it**

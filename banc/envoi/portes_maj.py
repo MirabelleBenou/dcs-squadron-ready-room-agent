@@ -34,8 +34,13 @@ RACINE = os.environ.get("AGENT_RACINE") or os.path.dirname(os.path.dirname(ici))
 PWSH = os.environ.get("PWSH") or "pwsh"
 JETON = "JETON-DU-BANC-MAJ-0123456789"
 ROUTE = "/api/agent/rrlog"
-INSTALLEE = "RRA-V1.3.0"
-NOUVELLE = "RRA-V1.3.1"
+# addendum 1 (A5) : la version neuve est celle du maj.json du depot, l'installee en est le patch precedent (jamais ecrites en dur)
+_MJ_DEPOT = json.loads(open(os.path.join(RACINE, "maj.json"), encoding="utf-8").read())
+NOUVELLE = _MJ_DEPOT["version"]
+_PAT = NOUVELLE[len("RRA-V"):].split(".")
+NOYAU_INST = ".".join(_PAT[:2] + [str(int(_PAT[2]) - 1)])         # le noyau de la version installee (le patch precedent)
+INSTALLEE = "RRA-V" + NOYAU_INST
+SUIVANTE = "RRA-V" + ".".join(_PAT[:2] + [str(int(_PAT[2]) + 1)])        # une version encore plus neuve que NOUVELLE
 MAINTENANT = time.time()
 H = 3600
 
@@ -103,7 +108,7 @@ class Resultat:
 
 
 class Monde:
-    def __init__(self, srv, instances=("DCS.a",), nom_paquet="paquet 1.3.0", version=INSTALLEE, tache=1, chargeur="1", cfg=None,
+    def __init__(self, srv, instances=("DCS.a",), nom_paquet="paquet " + NOYAU_INST, version=INSTALLEE, tache=1, chargeur="1", cfg=None,
                  delai_appel=None, delai_tel=None, schema="https", hotes=("127.0.0.1",), extra_module="", config=True):
         self.srv = srv
         self.racine = tempfile.mkdtemp(prefix="rrmaj_")
@@ -115,7 +120,7 @@ class Monde:
         self.cwd = os.path.join(self.monde, "cwd")
         for d in (self.paquet, self.saved, self.home, os.path.join(self.home, "tmp"), self.cwd):
             os.makedirs(d, exist_ok=True)
-        fichiers = fichiers_release(version, srv.port, tache=tache, chargeur=chargeur, marque="installee", schema=schema, hotes=hotes, noyau_v="1.3.0")
+        fichiers = fichiers_release(version, srv.port, tache=tache, chargeur=chargeur, marque="installee", schema=schema, hotes=hotes, noyau_v=NOYAU_INST)
         fichiers["envoi/readyroom_maj.ps1"] = module_banc(srv.port, schema, hotes, delai_appel, delai_tel, extra_module)
         fichiers["envoi/readyroom_envoi.ps1"] = lire(os.path.join(RACINE, "envoi", "readyroom_envoi.ps1"))
         for rel, o in fichiers.items():
@@ -476,7 +481,7 @@ ok_prec = (prec_noyau_a == [anciens["noyau_a"]] and prec_paquet.get("envoi/ready
 ok_paquet = (lire(os.path.join(m.paquet, "maj.json")) == rel.fichiers["maj.json"] and lire(m.script) == rel.fichiers["envoi/readyroom_envoi.ps1"]
              and lire(os.path.join(m.paquet, "README.md")) == rel.fichiers["README.md"]
              and lire(os.path.join(m.paquet, "notes.txt")) == b"mes notes\n" and lire(os.path.join(m.paquet, "envoi", "autre.txt")) == b"propre a l'administrateur\n"
-             and os.path.basename(m.paquet) == "paquet 1.3.0")
+             and os.path.basename(m.paquet) == "paquet " + NOYAU_INST)
 ok_hook = lire(m.hook_inst("DCS.a")) == hook_a
 ok_tmp = not [k for k in instantane(m.monde) if k.endswith(".tmp")]
 ok_autres = all(("maj/" in k) or True for k in chg)
@@ -623,7 +628,7 @@ c = refuse("maj.json absent de l'archive", rel_kw={"sans": ("maj.json",)})
 cas.append(c)
 c = refuse("maj.json d'une autre version", rel_kw={"en_plus": []}, depot=lambda s_, rel_: (
     s_.servir(rel_.chemin, (lambda f: (lambda zz: (s_.regler_version(json=reponse(NOUVELLE, sha(zz), "automatique", False)), zz)[1])(zip_release(NOUVELLE, f)))(
-        dict(rel_.fichiers, **{"maj.json": maj_json("RRA-V1.3.2")})))))
+        dict(rel_.fichiers, **{"maj.json": maj_json(SUIVANTE)})))))
 cas.append(c)
 c = refuse("archive qui n'est pas un zip", depot=lambda s_, rel_: (s_.servir(rel_.chemin, b"PK\x03\x04pas un zip" * 10), s_.regler_version(json=reponse(NOUVELLE, sha(b"PK\x03\x04pas un zip" * 10), "automatique", False))))
 cas.append(c)
@@ -1232,6 +1237,28 @@ cas.append(("deux processus, 40 écritures chacun, clés différentes", e_ is no
 s_.arreter()
 ajoute("maj : verrou court de l'état (constat 11)", "etat.json s'écrit sous un verrou court (maj\\etat.verrou) : rendu après l'écriture ; un verrou de plus de 30 s est repris ; un verrou tenu fait attendre au plus le délai, puis l'écriture se fait quand même (une ligne au journal) sans supprimer le verrou de l'autre ; deux processus qui écrivent des clés différentes à la chaîne gardent chacun leur dernière valeur",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ================================================================== version 1.3.1 : la premiere mise a jour reelle par l'envoi (1.3.0 vers 1.3.1)
+# La release neuve porte la revision de la tache et celle du chargeur de maj.json DU DEPOT (jamais celles du banc) : la 1.3.1 doit s'installer
+# sans l'etat « manuelle » (la tache n'a pas change) et sans reecrire le chargeur (sa revision n'a pas change non plus).
+mj_depot = json.loads(lire(os.path.join(RACINE, "maj.json"), "r"))
+s = serveur()
+m, rel = monde_avec_release(s, {"mode": "automatique", "maintenant": False}, rel_kw={"tache": mj_depot["tache"], "chargeur": mj_depot["chargeur"]},
+                            monde_kw={"instances": ("DCS.a", "DCS.b")}, cfg={"maj_mode": "automatique"})
+inst_json = json.loads(lire(os.path.join(m.paquet, "maj.json"), "r"))
+hook_avant = lire(m.hook_inst("DCS.a"))
+r = m.lancer()
+e = m.etat()
+neuf_json = json.loads(lire(os.path.join(m.paquet, "maj.json"), "r"))
+ok = (inst_json["version"] == INSTALLEE and mj_depot["version"] == NOUVELLE == "RRA-V" + mj_depot["noyau"] and mj_depot == _MJ_DEPOT
+      and r.rc == 0 and e and e["etat"] == "installee" and e["code"] == "" and e["chargeur_en_attente"] is False
+      and neuf_json == mj_depot and m.installee() == NOUVELLE
+      and lire(m.hook_inst("DCS.a")) == hook_avant and lire(m.hook_inst("DCS.b")) == hook_avant
+      and lire(m.noyau_inst("DCS.a")) == rel.fichiers["readyroom_agent_noyau.lua"] and (b'RR_VERSION = "%s"' % mj_depot["noyau"].encode()) in lire(m.noyau_inst("DCS.a"))
+      and (b'RR_VERSION = "%s"' % mj_depot["noyau"].encode()) in lire(os.path.join(RACINE, "readyroom_agent_noyau.lua")))
+ajoute("maj : la 1.3.1 depuis la 1.3.0", "une passe de l'envoi, la 1.3.0 installee, la Ready Room qui designe la 1.3.1 (la release porte le maj.json du dépôt : tâche et chargeur de ses révisions) en automatique : l'état devient « installee » (jamais « manuelle »), le noyau 1.3.1 est posé dans les deux instances, le chargeur n'est pas réécrit ni « en attente », maj.json est celui du dépôt",
+       f"rc {r.rc} ; état {e and e['etat']}/{e and e['code']} ; chargeur en attente {e and e['chargeur_en_attente']} ; maj.json du dépôt {mj_depot} ; installée {m.installee()} ; chargeur intact {lire(m.hook_inst('DCS.a')) == hook_avant}", ok)
+s.arreter()
 
 # ================================================================== sortie
 for d in TMPS:

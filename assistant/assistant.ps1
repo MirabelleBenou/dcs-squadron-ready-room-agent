@@ -1,5 +1,5 @@
 ﻿<#
-assistant.ps1 -- assistant de l'agent Ready Room -- v1.3.0 -- 13 décembre 2026
+assistant.ps1 -- assistant de l'agent Ready Room -- v1.3.1 -- 14 décembre 2026
 La fenetre (WinForms de Windows PowerShell 5.1) : une COUCHE MINCE. Aucune regle de detection, d'etat, d'installation, de
 sonde, de passe, de desinstallation ni de diagnostic n'est ecrite ici : tout est dans noyau.ps1, que ce fichier charge et dont
 il affiche ce qu'il rend. Les textes sont dans textes.ps1.
@@ -261,6 +261,9 @@ function Set-PositionBoutonsMaj {
         $b.Invalidate()
         $x += $w + 6
     }
+    # la mention « decide par la Ready Room » (V5) : dans la meme rangee, a droite du dernier bouton, jusqu'au bord droit (x = 784)
+    $script:MentionPilotage.Left = $x + 8
+    $script:MentionPilotage.Width = [Math]::Max(60, (784 - $script:MentionPilotage.Left))
 }
 
 function Set-EtatBoutonsMaj {
@@ -268,6 +271,7 @@ function Set-EtatBoutonsMaj {
     $libre = (-not $script:EnGeste)
     $script:BtnMettreAJour.Enabled = $libre
     $script:BtnRetour.Enabled = ($libre -and (Test-PrecedenteExiste -Ctx $script:Ctx))
+    $script:BtnReglages.Enabled = $libre
 }
 
 function Update-ReglagesMajFenetre {
@@ -282,6 +286,29 @@ function Update-ReglagesMajFenetre {
         $script:CaseMajPilotage.Checked = [bool]$r.Pilotage
     }
     finally { $script:EnMajReglages = $false }
+    Update-EtatListeMaj
+}
+
+function Update-ReglagesLus {
+    # tout ce que la fenetre relit de la configuration en place : les reglages de la mise a jour, puis le jeton, qui se remasque (V3 : toute actualisation
+    # qui relit la configuration remasque) et dont la ligne d'aide est relue
+    Update-ReglagesMajFenetre
+    Set-JetonAffiche $false
+}
+
+function Invoke-ChangementPilotage {
+    # la case « Laisser la Ready Room piloter » vient de changer : la liste se grise ou se reactive tout de suite, puis le choix est ecrit
+    if (-not $script:EnMajReglages) { Update-EtatListeMaj }
+    Save-ReglagesDepuisFenetre
+}
+
+function Update-EtatListeMaj {
+    # case « Laisser la Ready Room piloter » cochee : la liste est grisee (desactivee ; sa valeur est gardee, Save-ReglagesDepuisFenetre l'ecrit telle quelle)
+    # et une mention dit qui decide (et le mode designe, si maj\etat.json en porte un) ; decochee : la liste se reactive avec la valeur gardee
+    $pilote = [bool]$script:CaseMajPilotage.Checked
+    $script:ListeMaj.Enabled = (-not $pilote)
+    $script:MentionPilotage.Visible = $pilote
+    if ($pilote) { $script:MentionPilotage.Text = (Get-MentionPilotage -Ctx $script:Ctx) } else { $script:MentionPilotage.Text = '' }
 }
 
 function Save-ReglagesDepuisFenetre {
@@ -293,6 +320,132 @@ function Save-ReglagesDepuisFenetre {
         $r = Save-ReglagesMaj -Ctx $script:Ctx -Mode $mode -Pilotage $pil
         [void](Update-Fenetre)
         Show-Lignes $r.Lignes
+    }
+}
+
+function New-BoutonSimple {
+    # un bouton dessine comme les boutons d'action (Invoke-DessinBouton), pose a la main sur un parent : l'oeil du jeton, les boutons de la petite fenetre
+    param($Parent, [int]$X, [int]$Y, [int]$L, [int]$H, [bool]$Principal)
+    $b = New-Object System.Windows.Forms.Button
+    $b.Location = New-Object System.Drawing.Point($X, $Y)
+    $b.Size = New-Object System.Drawing.Size($L, $H)
+    $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $b.UseVisualStyleBackColor = $false
+    $b.FlatAppearance.BorderSize = 0
+    $b.Tag = @{ Principal = $Principal; Survol = $false }
+    $b.Add_Paint({ param($s, $e) Invoke-DessinBouton $s $e })
+    $b.Add_MouseEnter({ param($s, $e) $s.Tag.Survol = $true; $s.Invalidate() })
+    $b.Add_MouseLeave({ param($s, $e) $s.Tag.Survol = $false; $s.Invalidate() })
+    $b.Add_GotFocus({ param($s, $e) $s.Invalidate() })
+    $b.Add_LostFocus({ param($s, $e) $s.Invalidate() })
+    $Parent.Controls.Add($b)
+    return $b
+}
+
+function Get-LargeurTexte {
+    param([string]$Texte, $Police)
+    return [System.Windows.Forms.TextRenderer]::MeasureText($Texte, $Police).Width
+}
+
+function Update-AideJeton {
+    # la ligne sous le champ « Jeton » (V1) : le jeton en place masque (V2), ou en clair tant que le bouton « Afficher » est enclenche (V3) ; relue de la
+    # configuration a chaque appel (lecture brute seule : ni la validation ni, au clic de « Afficher » ($Rapide), la tache planifiee), jamais gardee.
+    # Seul le CHEMIN du fichier lu est garde entre deux actualisations. Trop large pour la ligne, elle perd sa fin (« laissez le champ vide... ») plutot que le jeton.
+    param([bool]$Rapide = $false)
+    $chemin = ''
+    if ($Rapide -and ($null -ne $script:CheminConfig)) { $chemin = [string]$script:CheminConfig }
+    $r = Get-ReglagesEnPlace -Ctx $script:Ctx -SansMotif $true -Chemin $chemin
+    $script:CheminConfig = [string]$r.Chemin
+    $l = Get-LigneAideJeton -Ctx $script:Ctx -Clair $script:JetonAffiche -Reglages $r
+    if ((Get-LargeurTexte $l $script:AideJeton.Font) -gt $script:AideJeton.Width) { $l = Get-LigneAideJeton -Ctx $script:Ctx -Clair $script:JetonAffiche -Court $true -Reglages $r }
+    $script:AideJeton.Text = $l
+}
+
+function Update-BoutonOeil {
+    $cle = 'jeton_afficher'
+    if ($script:JetonAffiche) { $cle = 'jeton_masquer' }
+    $script:BtnOeil.Text = (T $cle)
+}
+
+function Set-EtatJetonAffiche {
+    # l'etat « affiche » seul, SANS aucune lecture (rien ne peut lever) : la variable, le champ (UseSystemPasswordChar) et son menu / ses raccourcis (en clair, ni
+    # Ctrl+C ni menu contextuel : ShortcutsEnabled faux ; remasque, ils reviennent), le texte du bouton. L'etat n'est ecrit nulle part.
+    param([bool]$Affiche)
+    $script:JetonAffiche = $Affiche
+    $script:ChampJeton.UseSystemPasswordChar = (-not $Affiche)
+    $script:ChampJeton.ShortcutsEnabled = (-not $Affiche)
+    Update-BoutonOeil
+    # remasque : la ligne d'aide ne garde pas le jeton en clair si la relecture qui suit ne vient pas (elle reprend l'aide neutre, sans jeton, jusque-la)
+    if (-not $Affiche) { $script:AideJeton.Text = (T 'jeton_aide') }
+}
+
+function Set-JetonAffiche {
+    # LE seul endroit qui bascule l'affichage en clair du jeton : l'etat (Set-EtatJetonAffiche), puis la ligne d'aide relue. Appele avec $false par le changement de
+    # langue et, apres le remasque de tete d'Update-Fenetre, par toute actualisation qui relit la configuration (Update-ReglagesLus).
+    param([bool]$Affiche, [bool]$Rapide = $false)
+    Set-EtatJetonAffiche $Affiche
+    Update-AideJeton $Rapide
+}
+
+function Switch-JetonAffiche {
+    # le clic du bouton « Afficher » / « Masquer » : bascule ; sans effet pendant un geste
+    if ($script:EnGeste) { return }
+    Set-JetonAffiche (-not $script:JetonAffiche) $true
+}
+
+function Update-DialogueReglages {
+    $script:DlgZone.Text = (@(Get-LignesReglagesEnPlace -Ctx $script:Ctx -Clair $script:DlgClair) -join "`r`n")
+    $script:DlgZone.SelectionStart = 0
+    $script:DlgZone.SelectionLength = 0
+    $cle = 'jeton_afficher'
+    if ($script:DlgClair) { $cle = 'jeton_masquer' }
+    $script:DlgOeil.Text = (T $cle)
+}
+
+function Show-DialogueReglages {
+    # la petite fenetre « Reglages en place » (V4) : modale, en lecture seule ; le chemin du fichier lu et chaque cle connue presente ; le jeton y est masque
+    # (V2), le bouton « Afficher » le montre en clair ; la fermeture le remasque (la fenetre et son texte sont detruits : rien n'en reste)
+    $c = $script:Charte
+    $d = New-Object System.Windows.Forms.Form
+    $d.Text = (T 'reglages_en_place')
+    $d.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $d.MaximizeBox = $false
+    $d.MinimizeBox = $false
+    $d.ShowInTaskbar = $false
+    $d.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $d.Font = $script:Form.Font
+    $d.BackColor = $c.Papier
+    $d.ForeColor = $c.Texte
+    $d.ClientSize = New-Object System.Drawing.Size(660, 300)
+    $script:DlgClair = $false
+    $zone = New-Object System.Windows.Forms.TextBox
+    $zone.Multiline = $true
+    $zone.ReadOnly = $true
+    $zone.ShortcutsEnabled = $false      # ni Ctrl+C ni menu contextuel : le jeton montre en clair ne se copie pas d'ici
+    $zone.WordWrap = $false
+    $zone.ScrollBars = [System.Windows.Forms.ScrollBars]::Both
+    $zone.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $zone.BackColor = $c.Blanc
+    $zone.Font = New-Object System.Drawing.Font('Consolas', 9)
+    $zone.Location = New-Object System.Drawing.Point(16, 16)
+    $zone.Size = New-Object System.Drawing.Size(628, 224)
+    $d.Controls.Add($zone)
+    $script:DlgZone = $zone
+    $script:DlgOeil = (New-BoutonSimple $d 16 254 90 30 $false)
+    $script:DlgOeil.Add_Click({ $script:DlgClair = (-not $script:DlgClair); Update-DialogueReglages })
+    $fermer = New-BoutonSimple $d 554 254 90 30 $true
+    $fermer.Text = (T 'reg_fermer')
+    $fermer.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $d.CancelButton = $fermer
+    $d.AcceptButton = $fermer
+    try {
+        Update-DialogueReglages
+        [void]$d.ShowDialog($script:Form)
+    }
+    finally {
+        $script:DlgClair = $false
+        $zone.Text = ''
+        $d.Dispose()
     }
 }
 
@@ -366,6 +519,9 @@ function Update-Textes {
     $script:Info.SetToolTip($script:LigneInfo, $script:LigneInfo.Text)
     $script:Info.SetToolTip($script:BtnLangueFr, (T 'langue_aide'))
     $script:Info.SetToolTip($script:BtnLangueEn, (T 'langue_aide'))
+    $script:Info.SetToolTip($script:BtnOeil, (T 'jeton_oeil_aide'))
+    $script:Info.SetToolTip($script:BtnReglages, (T 'reglages_en_place_aide'))
+    Update-BoutonOeil
     Set-PositionLiens
     Set-PositionBoutons
     Set-PositionBoutonsMaj
@@ -524,6 +680,7 @@ function Set-LangueFenetre {
     $script:Ctx.Langue = $Langue
     $script:Ctx.Textes = (Get-TablesTextes)[$Langue]
     [void](Save-LangueChoisie -Paquet $script:Ctx.Paquet -Langue $Langue)
+    Set-JetonAffiche $false
     Update-Textes
     Invoke-Geste {
         [void](Update-Fenetre)
@@ -538,6 +695,8 @@ function Set-LangueFenetre {
 
 # ------------------------------------------------------------------ ce que la fenetre fait : afficher ce que le noyau rend
 function Update-Fenetre {
+    # le remasque d'abord (V3) : avant toute lecture, qui peut lever ; Update-ReglagesLus remasque encore et relit la ligne d'aide a la fin
+    Set-EtatJetonAffiche $false
     $choisi = ''
     if ($null -ne $script:Instance) { $choisi = $script:Instance.Nom }
     $sit = Get-Situation -Ctx $script:Ctx
@@ -566,11 +725,11 @@ function Update-Fenetre {
         $script:Pastilles[$k].Invalidate()
         $script:TitresEtat[$k].Text = (T $e.Cle) + ' : ' + $e.Titre
         $script:DetailsEtat[$k].Text = $e.Detail
-        $script:Info.SetToolTip($script:DetailsEtat[$k], ($e.Detail + "`r`n" + (@($e.Faits) -join "`r`n")))
-        $script:Info.SetToolTip($script:TitresEtat[$k], ($e.Detail + "`r`n" + (@($e.Faits) -join "`r`n")))
+        $script:Info.SetToolTip($script:DetailsEtat[$k], ($e.Detail + "`r`n" + (@($e.FaitsFenetre) -join "`r`n")))
+        $script:Info.SetToolTip($script:TitresEtat[$k], ($e.Detail + "`r`n" + (@($e.FaitsFenetre) -join "`r`n")))
     }
     if ($script:ChampAdresse.Text.Length -eq 0) { $script:ChampAdresse.Text = (Get-AdresseEnPlace -Ctx $script:Ctx) }
-    Update-ReglagesMajFenetre
+    Update-ReglagesLus
     Set-EtatBoutonsMaj
     return $sit
 }
@@ -691,6 +850,8 @@ function Show-Fenetre {
     $script:Boutons = @()
     $script:BoutonsMaj = @()
     $script:EnMajReglages = $false
+    $script:JetonAffiche = $false
+    $script:CheminConfig = ''
     $script:Textuels = @()
     $script:EnGeste = $false
     $script:EnMajListe = $false
@@ -810,15 +971,17 @@ function Show-Fenetre {
     Set-CleTexte $e2 'jeton'
     $script:ChampJeton = New-Object System.Windows.Forms.TextBox
     $script:ChampJeton.Location = New-Object System.Drawing.Point(190, 526)
-    $script:ChampJeton.Size = New-Object System.Drawing.Size(594, 24)
+    $script:ChampJeton.Size = New-Object System.Drawing.Size(510, 24)
     $script:ChampJeton.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $script:ChampJeton.BackColor = $c.Blanc
     $script:ChampJeton.UseSystemPasswordChar = $true
     $script:Form.Controls.Add($script:ChampJeton)
-    $aideJeton = New-Etiquette '' 190 553 594 16 $false
-    $aideJeton.ForeColor = $c.Gris
-    $aideJeton.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8)
-    Set-CleTexte $aideJeton 'jeton_aide'
+    # le bouton a droite du champ : « Afficher » / « Masquer » (texte, pas de glyphe : une police sans le glyphe de l'oeil afficherait un carre)
+    $script:BtnOeil = New-BoutonSimple $script:Form 708 525 76 26 $false
+    $script:AideJeton = New-Etiquette '' 190 553 594 16 $false
+    $script:AideJeton.ForeColor = $c.Gris
+    $script:AideJeton.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8)
+    $script:AideJeton.UseMnemonic = $false
 
     $script:CaseAgent = New-Object System.Windows.Forms.CheckBox
     $script:CaseAgent.Checked = $true
@@ -855,6 +1018,12 @@ function Show-Fenetre {
     Set-CleTexte $script:CaseMajPilotage 'maj_case_pilotage'
     $script:BtnMettreAJour = New-BoutonMaj 'mettre_a_jour'
     $script:BtnRetour = New-BoutonMaj 'revenir'
+    $script:BtnReglages = New-BoutonMaj 'reglages_en_place'
+    $script:MentionPilotage = New-Etiquette '' 400 652 200 16 $false
+    $script:MentionPilotage.ForeColor = $c.Gris
+    $script:MentionPilotage.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8)
+    $script:MentionPilotage.UseMnemonic = $false
+    $script:MentionPilotage.Visible = $false
 
     # ---- les boutons : le premier, plein bleu nuit et or ; les autres bordes de bleu nuit
     $script:BtnInstaller = New-Bouton 'installer' $true
@@ -982,8 +1151,10 @@ function Show-Fenetre {
                 Show-Lignes $r.Lignes
             }
         })
+    $script:BtnReglages.Add_Click({ Show-DialogueReglages })
+    $script:BtnOeil.Add_Click({ Switch-JetonAffiche })
     $script:ListeMaj.Add_SelectedIndexChanged({ Save-ReglagesDepuisFenetre })
-    $script:CaseMajPilotage.Add_CheckedChanged({ Save-ReglagesDepuisFenetre })
+    $script:CaseMajPilotage.Add_CheckedChanged({ Invoke-ChangementPilotage })
     $script:EnMajListe = $false
     $script:ListeInstances.Add_SelectedIndexChanged({
             if ($script:EnMajListe) { return }

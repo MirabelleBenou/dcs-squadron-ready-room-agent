@@ -126,7 +126,9 @@ elseif profil == "cfg_vide" then
 elseif profil == "chargeur_noyaux" then        -- addendum 2 : le noyau est remplace entre deux missions : la seconde H porte la version B
   mission({ name = "Test Mission 1", duration = 60 })
   mission({ name = "Test Mission 1", duration = 60, avant = function()
-    sim.ecrire_noyau((sim.lire_noyau_source():gsub('local RR_VERSION = "1.3.0"', 'local RR_VERSION = "1.3.1"', 1)))
+    sim.ecrire_noyau((sim.lire_noyau_source():gsub('local RR_VERSION = "(%d+)%.(%d+)%.(%d+)"', function(a, b, c)     -- le patch suivant de la version du noyau (jamais un litteral)
+      return 'local RR_VERSION = "' .. a .. "." .. b .. "." .. (tonumber(c) + 1) .. '"'
+    end, 1)))
   end })
 elseif profil == "chargeur_casse" then         -- addendum 2 : noyau casse a la 2e, 3e et 4e mission : le noyau charge avant sert encore
   mission({ name = "Test Mission 1", duration = 60 })

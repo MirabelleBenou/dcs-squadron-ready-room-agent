@@ -8,6 +8,7 @@ $assistant = Join-Path $sc.paquet 'assistant'
 . (Join-Path $assistant 'textes.ps1')
 . (Join-Path $assistant 'noyau.ps1')
 . (Join-Path $PSScriptRoot 'doublures_planificateur.ps1')
+. (Join-Path $PSScriptRoot 'fenetre_essai.ps1')
 
 function Get-Opt {
     param($Obj, [string]$Nom, $Defaut)
@@ -48,6 +49,24 @@ try {
             'revenir' { $r = Convert-Resultat (Invoke-RetourPrecedente -Ctx $ctx) }
             'precedente' { $r = @{ Existe = (Test-PrecedenteExiste -Ctx $ctx) } }
             'ecriture' { $r = Test-EcritureDossier -Dossier ([string]$op.dossier) }
+            # version 1.3.1 : les reglages en place, visibles
+            'masque' { $r = @(@($op.valeurs) | ForEach-Object { Get-JetonMasque $_ }) }
+            'ligne_jeton' {
+                $j = [string](Get-Opt $op 'jeton' '')
+                $x = Get-LigneAideJeton -Ctx $ctx -Clair ([bool](Get-Opt $op 'clair' $false)) -Court ([bool](Get-Opt $op 'court' $false))
+                $r = @{ texte = (Hide-JetonSortie $x $j); clair = (Test-ContientJeton $x $j) }
+            }
+            'reglages_lignes' {
+                $j = [string](Get-Opt $op 'jeton' '')
+                $x = @(Get-LignesReglagesEnPlace -Ctx $ctx -Clair ([bool](Get-Opt $op 'clair' $false)))
+                $r = @{ lignes = @($x | ForEach-Object { Hide-JetonSortie $_ $j }); clair = (Test-ContientJeton ($x -join "`n") $j) }
+            }
+            'mention' { $r = Get-MentionPilotage -Ctx $ctx }
+            'fenetre' {
+                foreach ($texteFonction in (Import-FonctionsFenetre -Chemin (Join-Path $assistant 'assistant.ps1') -Noms $script:NomsFonctionsFenetre)) { . ([scriptblock]::Create($texteFonction)) }
+                foreach ($texteFonction in (Import-FonctionsFenetre -Chemin (Join-Path $assistant 'assistant.ps1') -Noms @('Update-Fenetre'))) { . ([scriptblock]::Create($texteFonction.Replace('function Update-Fenetre', 'function Update-FenetreReelle'))) }
+                $r = Invoke-EssaiFenetre -Op $op -Ctx $ctx -Chemin $sc.paquet
+            }
             default { throw ('operation inconnue : ' + [string]$op.op) }
         }
         $null = $sorties.Add(@{ op = [string]$op.op; r = $r })

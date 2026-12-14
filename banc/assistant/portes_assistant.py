@@ -69,6 +69,13 @@ def sha256_fichier(chemin):
     return hashlib.sha256(lire(chemin)).hexdigest()
 
 
+# addendum 1 (A5) : la version du paquet vient de maj.json, jamais d'un litteral ; seuls la revision de la tache (1) et celle du chargeur ("1") sont ecrites en dur
+_MJ_REPO = json.loads(lire(os.path.join(RACINE, "maj.json"), "r"))
+VER_PAQUET = _MJ_REPO["noyau"]                                                    # ex. 1.3.1
+VER_SUIV = ".".join(VER_PAQUET.split(".")[:2] + [str(int(VER_PAQUET.split(".")[2]) + 1)])      # le patch suivant : la « nouvelle » version simulee
+VER_PREC = ".".join(VER_PAQUET.split(".")[:2] + [str(int(VER_PAQUET.split(".")[2]) - 1)])      # le patch precedent (pour les ecarts de version)
+
+
 def rel(p, base):
     return os.path.relpath(p, base).replace(os.sep, "/")
 
@@ -234,7 +241,7 @@ class Monde:
 
     # ---- les fichiers du monde
     def hook_en_place(self, nom="DCS.server", version=None, mode=None):
-        """L'agent en place dans une instance. Sans version (ou 1.3.0) : celui du paquet, au format 1.3.0 (le chargeur dans Scripts\\Hooks,
+        """L'agent en place dans une instance. Sans version (ou 1.3.1) : celui du paquet, au format 1.3.x (le chargeur dans Scripts\\Hooks,
         le noyau et les reglages dans Scripts\\ReadyRoom). Avec une autre version : l'agent MONOLITHIQUE 1.0.0 (banc/assistant/hook_1.0.0.lua),
         sa ligne de version changee. mode : le reglage MODE (dans les reglages, ou dans le fichier monolithique). Rend le chemin du hook."""
         inst = self.inst_chemin(nom)
@@ -242,7 +249,7 @@ class Monde:
         os.makedirs(d, exist_ok=True)
         p = os.path.join(d, "readyroom_agent.lua")
         regle_mode = lambda t_: re.sub(r'(?m)^(\s*MODE\s*=\s*)"[a-z]+"', lambda m: m.group(1) + '"%s"' % mode, t_, count=1) if mode else t_
-        if version and version != "1.3.0":
+        if version and version != VER_PAQUET:
             t = lire(os.path.join(ici, "hook_1.0.0.lua")).decode("latin-1")
             t = t.replace('local RR_VERSION = "1.0.0"', 'local RR_VERSION = "%s"' % version)
             with open(p, "wb") as f:
@@ -310,12 +317,15 @@ class Monde:
                 i + r"/[^/]+/Scripts/ReadyRoom", i + r"/[^/]+/Scripts/ReadyRoom/readyroom_agent_noyau\.lua", i + r"/[^/]+/Scripts/ReadyRoom/readyroom_agent_reglages\.lua",
                 p + r"/corbeille", p + r"/corbeille/readyroom_agent_reglages\.[^/]+\.lua",
                 p + r"/maj(/.*)?", p + r"/maj\.json", p + r"/envoi/readyroom_maj\.ps1", p + r"/envoi/readyroom_envoi\.json",   # 1.3.0 : le suivi de la mise a jour et ses reglages
-                i + r"/[^/]+/Logs/ReadyRoom"]
+                i + r"/[^/]+/Logs/ReadyRoom"] + (
+                # addendum 1 (A7) : le choix de langue (la seule chose que la fenetre ecrit de son propre chef) n'est permis qu'a l'operation « fenetre » ; aucune autre n'a le droit d'y toucher
+                [p + r"/ReadyRoom_Assistant\.json"] if any(isinstance(o_, dict) and o_.get("op") == "fenetre" for o_ in getattr(self, "ops_courantes", ())) else [])
 
     def jouer(self, ops, supprimables=(), exiger_inchange=False, timeout=300):
         """Joue une suite d'operations dans UN processus PowerShell ; rend (sorties, differences, sortie brute).
         supprimables : motifs des seules suppressions permises (cases du §3.8)."""
         sc = {"paquet": self.paquet, "compte": self.compte, "langue": self.langue, "ops": ops}
+        self.ops_courantes = ops      # addendum 1 (A7) : ce que cette passe a le droit d'ecrire depend de ses operations
         scp, sop = os.path.join(self.ctrl, "scenario.json"), os.path.join(self.ctrl, "sortie.json")
         with open(scp, "w", encoding="utf-8") as f:
             json.dump(sc, f)
@@ -450,7 +460,7 @@ LIBELLES = {
     "adresse": ("Adresse de la Ready Room", "Ready Room address"),
     "adresse_aide": ("La racine suffit : l'assistant ajoute /api/agent/rrlog.", "The root is enough: the assistant adds /api/agent/rrlog."),
     "jeton": ("Jeton", "Token"),
-    "jeton_aide": ("Remis par l'escadre. Vide = garder l'actuel. Jamais affiché ni copié.", "Given by the air wing. Empty = keep the current one. Never shown or copied."),
+    "jeton_aide": ("Remis par l'escadre. Vide = garder l'actuel.", "Given by the air wing. Empty = keep the current one."),
     "compte": ("Compte de la tâche", "Task account"), "paquet": ("Dossier du paquet", "Package folder"),
     "case_agent": ("l'agent (hook)", "the agent (hook)"), "case_envoi": ("l'envoi et sa tâche", "the upload and its task"),
 }
@@ -812,10 +822,10 @@ for lg, attendu in (("fr", "sera chargé au prochain démarrage de DCS"), ("en",
     s2, _ = mm.op([{"op": "installer", "instance": "DCS.a", "adresse": "", "jeton": "", "agent": True, "envoi": False, "toutes": True}])
     r2 = s2["sorties"][0]["r"] if s2["ok"] else {"Ok": False, "Lignes": [s2.get("erreur", "")]}
     texte2 = "\n".join(r2["Lignes"])
-    ok_ = (s2["ok"] and r2["Ok"] and attendu in texte2 and "1.0.0" in texte2 and "1.3.0" in texte2 and texte2.count(attendu) == 2
+    ok_ = (s2["ok"] and r2["Ok"] and attendu in texte2 and "1.0.0" in texte2 and VER_PAQUET in texte2 and texte2.count(attendu) == 2
            and lire(hook_de(mm, "DCS.b")) == paquet_hook)
     ok = ok and ok_
-    det.append(f"{lg} : Ok {r2['Ok']}, la ligne « {attendu} » {texte2.count(attendu)} fois (une par instance), versions dites {'1.0.0' in texte2 and '1.3.0' in texte2}" + ("" if ok_ else " ; RÉSULTAT : " + texte2[:600].replace("\n", " / ")))
+    det.append(f"{lg} : Ok {r2['Ok']}, la ligne « {attendu} » {texte2.count(attendu)} fois (une par instance), versions dites {'1.0.0' in texte2 and VER_PAQUET in texte2}" + ("" if ok_ else " ; RÉSULTAT : " + texte2[:600].replace("\n", " / ")))
 ajoute("toutes les instances : DCS en marche", "DCS_server tourne (démarré il y a 2 h), agent 1.0.0 en place dans DCS.a et DCS.b : la pose réussit (rien ne la refuse ni ne la bloque), le RÉSULTAT dit, pour chaque instance et dans la langue de la fenêtre, que l'agent 1.1.0 sera chargé au prochain démarrage de DCS et que la mission en cours garde l'agent 1.0.0",
        " ; ".join(det), ok)
 
@@ -850,7 +860,7 @@ ok = (ok_i and len(pkt) == len(rg) and len(dif) == 2 and b'MODE' in rg[dif[0]] a
 ajoute("chargeur : migration depuis 1.0.0", "agent 1.0.0 monolithique en place (MODE = evenements, CADENCE_SOL = 45) : le chargeur, le noyau et les réglages sont posés ; les réglages du paquet ne diffèrent que par ces deux lignes, repris de l'ancien agent, dites au RÉSULTAT",
        f"Ok {ok_i} ; lignes différentes {len(dif)} ; MODE evenements {b'evenements' in (rg[dif[0]] if dif else b'')} ; RÉSULTAT dit « MODE, CADENCE_SOL » : {'MODE, CADENCE_SOL' in txt}", ok)
 
-# mise à jour 1.3.0 -> 1.3.1 : le noyau est remplacé, le chargeur et les réglages ne sont pas réécrits ; quand ça prend effet
+# mise à jour 1.3.1 -> 1.3.2 : le noyau est remplacé, le chargeur et les réglages ne sont pas réécrits ; quand ça prend effet
 det, ok = [], True
 for lg, avant_dcs, attendu in (("fr", 1800, "sera chargé au prochain démarrage de mission"), ("en", 1800, "at the start of the next mission"),
                               ("fr", 2 * H, "sera chargé au prochain démarrage de DCS"), ("en", 2 * H, "at the next start of DCS")):
@@ -858,17 +868,17 @@ for lg, avant_dcs, attendu in (("fr", 1800, "sera chargé au prochain démarrage
     mm.processus(("DCS_server", avant_dcs))      # le chargeur est posé il y a 1 h : DCS démarré il y a 30 min l'a lu, démarré il y a 2 h non
     hh, nn, rr_ = fichiers_agent(mm)
     mm.hook_en_place(mode="evenements")
-    tn = lire(os.path.join(mm.paquet, "readyroom_agent_noyau.lua")).decode("latin-1").replace('local RR_VERSION = "1.3.0"', 'local RR_VERSION = "1.3.1"')
+    tn = lire(os.path.join(mm.paquet, "readyroom_agent_noyau.lua")).decode("latin-1").replace('local RR_VERSION = "%s"' % VER_PAQUET, 'local RR_VERSION = "%s"' % VER_SUIV)
     open(os.path.join(mm.paquet, "readyroom_agent_noyau.lua"), "wb").write(tn.encode("latin-1"))
     h_av, r_av, m_h, m_r = lire(hh), lire(rr_), os.stat(hh).st_mtime, os.stat(rr_).st_mtime
     ok_i, txt = installer_agent(mm)
     ok_ = (ok_i and lire(nn) == tn.encode("latin-1") and lire(hh) == h_av and os.stat(hh).st_mtime == m_h and lire(rr_) == r_av and os.stat(rr_).st_mtime == m_r
-           and attendu in txt and "1.3.1" in txt and "1.3.0" in txt and not os.path.exists(nn + ".tmp"))
+           and attendu in txt and VER_SUIV in txt and VER_PAQUET in txt and not os.path.exists(nn + ".tmp"))
     if avant_dcs == 1800:
         ok_ = ok_ and "dernier redémarrage" not in txt and "last restart" not in txt
     ok = ok and ok_
     det.append(f"{lg}/{avant_dcs // 60} min : Ok {ok_i}, noyau remplacé {lire(nn) == tn.encode('latin-1')}, chargeur non réécrit {lire(hh) == h_av and os.stat(hh).st_mtime == m_h}, réglages non touchés {lire(rr_) == r_av and os.stat(rr_).st_mtime == m_r}, « {attendu} » {attendu in txt}")
-ajoute("chargeur : mise à jour sans réécrire le chargeur", "agent 1.3.0 en place (réglages en MODE evenements), paquet en 1.3.1, DCS en marche : le noyau est remplacé (fichier temporaire puis remplacement, aucun .tmp ne reste), le chargeur et les réglages ne sont ni réécrits ni touchés ; le RÉSULTAT dit que le noyau sera chargé au prochain démarrage de mission si DCS a lu le chargeur (démarré après sa pose), sinon au prochain démarrage de DCS ; en français et en anglais",
+ajoute("chargeur : mise à jour sans réécrire le chargeur", "agent 1.3.1 en place (réglages en MODE evenements), paquet en 1.3.2, DCS en marche : le noyau est remplacé (fichier temporaire puis remplacement, aucun .tmp ne reste), le chargeur et les réglages ne sont ni réécrits ni touchés ; le RÉSULTAT dit que le noyau sera chargé au prochain démarrage de mission si DCS a lu le chargeur (démarré après sa pose), sinon au prochain démarrage de DCS ; en français et en anglais",
        " ; ".join(det), ok)
 
 # l'état : chargeur sans noyau, et le chargeur posé après le démarrage de DCS
@@ -887,7 +897,7 @@ m.processus(("DCS_server", 1800))
 s_, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
 e3 = etat(s_, 0, "agent")
 ok = (e1["Couleur"] == "orange" and "Noyau" in e1["Titre"] and e2["Couleur"] == "orange" and "edémarrez" in e2["Titre"] and e3["Couleur"] == "vert"
-      and any("Chargeur 1" in f and "1.3.0" in f for f in e3["Faits"]) and any("Réglages" in f for f in e3["Faits"]))
+      and any("Chargeur 1" in f and VER_PAQUET in f for f in e3["Faits"]) and any("Réglages" in f for f in e3["Faits"]))
 ajoute("chargeur : états", "chargeur sans noyau : orange « Noyau de l'agent absent » ; chargeur posé après le démarrage de DCS : orange « Redémarrez DCS » ; agent complet, DCS démarré après la pose : vert, avec les faits « Chargeur 1 ; noyau 1.1.0 » et « Réglages »",
        f"sans noyau : {e1['Couleur']} ({e1['Titre']}) ; DCS avant : {e2['Couleur']} ({e2['Titre']}) ; complet : {e3['Couleur']} ; faits {e3['Faits'][:4]}", ok)
 
@@ -906,12 +916,12 @@ s3, _ = m.op([{"op": "etats", "instance": "DCS.a"}, {"op": "diagnostic", "instan
 ag3, en3 = etat(s3, 0, "agent"), etat(s3, 0, "envois")
 fa, fe = " | ".join(ag3["Faits"]), en3["Faits"]
 diag3 = s3["sorties"][1]["r"]["texte"] if s3["ok"] else ""
-ok = (s3["ok"] and "2 instance(s) sur 3 : DCS.a 1.3.0, DCS.b 1.0.0" in fa and "Pas à la version du paquet (1.3.0) : DCS.b 1.0.0" in fa
+ok = (s3["ok"] and ("2 instance(s) sur 3 : DCS.a %s, DCS.b 1.0.0" % VER_PAQUET) in fa and ("Pas à la version du paquet (%s) : DCS.b 1.0.0" % VER_PAQUET) in fa
       and ag3["Couleur"] == "orange" and ("d'autres instances" in ag3["Titre"] or "Redémarrez DCS" in ag3["Titre"]) and "version qui tourne (dernier enregistrement) : 0.2.0" in fa
       and any(x.startswith("DCS.a : 1 envoyé(s), 1 écarté(s) sans joueur, 0 refusé(s), 0 en attente") for x in fe)
       and any(x.startswith("DCS.b : 1 envoyé(s), 0 écarté(s) sans joueur, 0 refusé(s), 1 en attente") for x in fe)
       and "DCS.b : 1 envoyé(s)" in diag3 and "Agent présent dans 2 instance(s) sur 3" in diag3)
-ajoute("toutes les instances : diagnostic", "trois instances, agent 1.3.0 dans DCS.a et 1.0.0 dans DCS.b, DCS démarré il y a 5 h, le dernier enregistrement de DCS.a (ouvert depuis) dit 0.2.0 ; DCS.a et DCS.b relevées : l'état « Agent (hook) » dit 2 instances sur 3 avec leurs versions, nomme DCS.b (pas à la version du paquet) et passe à l'orange ; il dit aussi la version posée et celle qui tourne ; « Derniers envois » donne une ligne de totaux par instance relevée ; tout cela figure dans le diagnostic",
+ajoute("toutes les instances : diagnostic", "trois instances, agent 1.3.1 dans DCS.a et 1.0.0 dans DCS.b, DCS démarré il y a 5 h, le dernier enregistrement de DCS.a (ouvert depuis) dit 0.2.0 ; DCS.a et DCS.b relevées : l'état « Agent (hook) » dit 2 instances sur 3 avec leurs versions, nomme DCS.b (pas à la version du paquet) et passe à l'orange ; il dit aussi la version posée et celle qui tourne ; « Derniers envois » donne une ligne de totaux par instance relevée ; tout cela figure dans le diagnostic",
        f"agent : {ag3['Couleur']} « {ag3['Titre']} » ; faits agent {fa[-400:]} ; faits envois {[x for x in fe if x.startswith('DCS.')]}", ok)
 
 # ================================================================== sonde
@@ -1127,7 +1137,7 @@ srv.arreter()
 from fixtures_maj import module_banc, fichiers_release, zip_release, Release, maj_json  # noqa: E402
 from fixtures_maj import sha as sha_hex  # noqa: E402
 
-V_INST, V_NOUV = "RRA-V1.3.0", "RRA-V1.3.1"
+V_INST, V_NOUV = "RRA-V" + VER_PAQUET, "RRA-V" + VER_SUIV      # addendum 1 (A5) : derivees de maj.json
 
 
 def iso(delta_s=0):
@@ -1691,6 +1701,355 @@ ajoute("design : boutons et crédit", "texte de chaque bouton d'action dessiné 
        f"appels de New-Bouton : {[(a.get('arguments'), a.get('entiers')) for a in appels_b]} ; paramètres {AB.get('parametres')} ; couleurs absentes : {cb_absentes or 'aucune'} ; " + " ; ".join(f"{k} : {v}" for k, v in ctrl_b.items()),
        all(ctrl_b.values()) and not cb_absentes)
 
+# ================================================================== version 1.3.1 : les réglages en place, visibles (V1 à V6)
+BUL = "•" * 8
+FIN_FR = " — laissez le champ vide pour le garder"
+FIN_EN = " — leave the field empty to keep it"
+
+
+def ligne_attendue(langue, masque, court=False):
+    if langue == "fr":
+        return "Jeton en place : " + masque + ("" if court else FIN_FR)
+    return "Token in place: " + masque + ("" if court else FIN_EN)
+
+
+def masque_attendu(v):
+    if not isinstance(v, str):
+        return BUL
+    j = v.strip()
+    return BUL + (j[-4:] if len(j) >= 12 else "")
+
+
+# ---- V2 : le masque, une seule fonction
+JT_40 = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0"
+valeurs = ["", "a", "abcdefgh", "abcdefghijk", "abcdefghijkl", JT_40, "  abcdefghijkl  ", "abcd efghijkl", None, 42, True]
+mm = monde_maj()
+s_, d_ = mm.op([{"op": "masque", "valeurs": valeurs}])
+r_ = s_["sorties"][0]["r"] if s_["ok"] else []
+if isinstance(r_, str):
+    r_ = [r_]
+att = [masque_attendu(v) for v in valeurs]
+ok_val = s_["ok"] and list(r_) == att
+long_12, long_40 = (r_[4], r_[5]) if len(r_) > 5 else ("", "")
+ok_forme = (len(long_12) == len(long_40) == 12 and all(len(x) in (8, 12) for x in r_)
+            and JT_40[:4] not in long_40 and "abcd" not in long_12 and r_[3] == BUL and r_[0] == BUL and r_[1] == BUL)
+sources_ps1 = {f: tout[f] for f in FICHIERS_ASSISTANT}
+def hors_commentaires(t_):
+    """le texte d'un .ps1 sans ses commentaires (ligne entière ou fin de ligne après un « # » hors guillemets : approchant, mais sans chaîne contenant « # » dans ces trois fichiers pour 0x2022 ni la puce)"""
+    return "\n".join(re.sub(r"(?<![\"'$])\s#.*$", "", l) if not l.lstrip().startswith("#") else "" for l in t_.split("\n"))
+puces = {f: len(re.findall(r"0x2022", hors_commentaires(t_))) + sum(1 for l in hors_commentaires(t_).split("\n") if chr(0x2022) in l) for f, t_ in sources_ps1.items()}
+appels_masque = {f: len(re.findall(r"Get-JetonMasque\b", t_)) for f, t_ in sources_ps1.items()}
+# la définition (la seule qui pose la puce) et ses emplois : Get-LigneAideJeton, Get-LignesReglagesEnPlace, Get-EtatEnvoi
+noyau_f = ASTS["noyau.ps1"]["textes"]
+def_masque = noyau_f.get("Get-JetonMasque", "")
+une_seule = (puces == {"assistant.ps1": 0, "noyau.ps1": 1, "textes.ps1": 0} and "PadLeft(8, [char]0x2022)" in def_masque
+             and all("Get-JetonMasque" in noyau_f.get(n, "") for n in ("Get-LigneAideJeton", "Get-LignesReglagesEnPlace", "Get-EtatEnvoi"))
+             and appels_masque["assistant.ps1"] == 0)
+ajoute("réglages visibles : le masque (V2)", "huit puces, puis les 4 derniers caractères du jeton seulement s'il en compte 12 ou plus, sinon huit puces seules ; jetons de 0, 1, 8, 11, 12 et 40 caractères (et rognés, avec une espace, nul, nombre, booléen) ; jamais plus de 4 caractères visibles, jamais la longueur (12 et 40 caractères : même masque de 12), jamais le début ; une seule fonction (Get-JetonMasque) pose les puces, et la ligne d'aide, la petite fenêtre et l'infobulle de l'envoi s'en servent",
+       f"masques {[(len(v) if isinstance(v, str) else v, m_[8:]) for v, m_ in zip(valeurs, r_)]} ; conformes {ok_val} ; formes {ok_forme} ; puces par fichier {puces} ; emplois {appels_masque}, une seule fonction {une_seule}" + ("" if s_["ok"] else " ; ERREUR " + s_.get("erreur", "")),
+       ok_val and ok_forme and une_seule)
+
+# ---- V1 : la ligne d'aide sous le champ
+cas = []
+for lg in ("fr", "en"):
+    mm = monde_maj(lg)
+    s_, d_ = mm.op([{"op": "ligne_jeton", "jeton": JETON}, {"op": "ligne_jeton", "jeton": JETON, "court": True}, {"op": "ligne_jeton", "jeton": JETON, "clair": True}])
+    r_ = [x["r"] for x in s_["sorties"]] if s_["ok"] else [{}, {}, {}]
+    masque = BUL + JETON[-4:]
+    cas.append((f"{lg} : jeton en place masqué", r_[0].get("texte") == ligne_attendue(lg, masque) and r_[0].get("clair") is False, r_[0].get("texte")))
+    cas.append((f"{lg} : forme courte", r_[1].get("texte") == ligne_attendue(lg, masque, court=True) and r_[1].get("clair") is False, r_[1].get("texte")))
+    cas.append((f"{lg} : en clair (bouton Afficher)", r_[2].get("clair") is True and r_[2].get("texte") == ligne_attendue(lg, "<JETON>"), r_[2].get("texte")))
+    # jeton court : huit puces seules ; pas de jeton : l'aide d'avant ; configuration illisible ou absente : l'aide d'avant
+    mm = monde_maj(lg, jeton="court-8c")
+    s_, _ = mm.op([{"op": "ligne_jeton", "jeton": "court-8c"}])
+    cas.append((f"{lg} : jeton de 9 caractères", s_["ok"] and s_["sorties"][0]["r"]["texte"] == ligne_attendue(lg, BUL), s_["sorties"][0]["r"]["texte"] if s_["ok"] else s_.get("erreur")))
+    aide = (fr_ if lg == "fr" else en_)["jeton_aide"]
+    mm = monde_maj(lg)
+    os.remove(os.path.join(mm.paquet, "envoi", "readyroom_envoi.json"))
+    s_, _ = mm.op([{"op": "ligne_jeton"}])
+    cas.append((f"{lg} : configuration absente", s_["ok"] and s_["sorties"][0]["r"]["texte"] == aide, s_["sorties"][0]["r"]["texte"] if s_["ok"] else s_.get("erreur")))
+    for nom, contenu in (("illisible (accolade)", b"{"), ("vide", b""), ("liste", b"[1,2]"), ("sans jeton", json.dumps({"adresse": "http://127.0.0.1:9" + ROUTE}).encode()),
+                         ("jeton vide", json.dumps({"adresse": "http://127.0.0.1:9" + ROUTE, "jeton": "  "}).encode()), ("jeton nombre", json.dumps({"jeton": 123456789012345}).encode())):
+        mm = monde_maj(lg)
+        ecrire(os.path.join(mm.paquet, "envoi", "readyroom_envoi.json"), contenu)
+        s_, _ = mm.op([{"op": "ligne_jeton"}])
+        cas.append((f"{lg} : configuration {nom}", s_["ok"] and s_["sorties"][0]["r"]["texte"] == aide, s_["sorties"][0]["r"]["texte"] if s_["ok"] else s_.get("erreur")))
+# la configuration que la tâche désigne (un autre dossier), et le repli sur celle du paquet quand elle ne se lit pas
+mm = monde_maj("fr")
+ancien = mm.ancien_dossier(avec_config="http://127.0.0.1:9" + ROUTE, jeton="JETON-B-ANCIEN-9")
+mm.tache(script=os.path.join(ancien, "readyroom_envoi.ps1"))
+s_, _ = mm.op([{"op": "ligne_jeton", "jeton": "JETON-B-ANCIEN-9"}, {"op": "ligne_jeton", "jeton": JETON}])
+cas.append(("tâche vers un autre dossier : son jeton, pas celui du paquet",
+            s_["ok"] and s_["sorties"][0]["r"]["texte"] == ligne_attendue("fr", BUL + "EN-9") and s_["sorties"][1]["r"]["texte"] == ligne_attendue("fr", BUL + "EN-9"), s_["sorties"][0]["r"]["texte"] if s_["ok"] else s_.get("erreur")))
+mm = monde_maj("fr")
+ancien = mm.ancien_dossier(avec_config=None)
+mm.tache(script=os.path.join(ancien, "readyroom_envoi.ps1"))
+s_, _ = mm.op([{"op": "ligne_jeton", "jeton": JETON}])
+cas.append(("tâche vers un autre dossier sans configuration : celle du paquet (comme l'installation)", s_["ok"] and s_["sorties"][0]["r"]["texte"] == ligne_attendue("fr", BUL + JETON[-4:]), s_["sorties"][0]["r"]["texte"] if s_["ok"] else s_.get("erreur")))
+# addendum 1 (A4) : un dossier de configuration absent (refus de la validation complete) ne prive pas la ligne d'aide de son jeton : lecture brute seule
+mm = monde_maj("fr")
+cfg_dossier_absent = json.dumps({"adresse": "http://127.0.0.1:9" + ROUTE, "jeton": JETON, "dossier": "/dossier/qui/n/existe/pas"}).encode()
+ecrire(os.path.join(mm.paquet, "envoi", "readyroom_envoi.json"), cfg_dossier_absent)
+s_, _ = mm.op([{"op": "ligne_jeton", "jeton": JETON}])
+cas.append(("configuration dont le dossier n'existe pas : la ligne dit quand même le jeton en place (lecture brute, sans la validation)",
+            s_["ok"] and s_["sorties"][0]["r"]["texte"] == ligne_attendue("fr", BUL + JETON[-4:]), s_["sorties"][0]["r"]["texte"] if s_["ok"] else s_.get("erreur")))
+# la ligne trop large (un jeton de 200 caractères) perd sa fin, pas le jeton
+jt_long = "Z" * 190 + "q7Kp"
+mm = monde_maj("fr", jeton=jt_long)
+s_, _ = mm.op([{"op": "fenetre", "jeton": jt_long, "etapes": [{"a": "ouvrir"}, {"a": "bascule"}]}])
+o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}, {}]
+cas.append(("ligne trop large (jeton de 194 caractères) : masquée entière, en clair la forme courte avec le jeton entier",
+            s_["ok"] and o_[0]["aide"] == ligne_attendue("fr", BUL + "q7Kp") and o_[1]["aide"] == "Jeton en place : <JETON>" and o_[1]["aide_clair"] is True, f"{o_[0].get('aide')!r} / {o_[1].get('aide')!r}" if s_["ok"] else s_.get("erreur")))
+ajoute("réglages visibles : le jeton en place sous le champ (V1)", "avec une configuration en place (celle que la tâche désigne, sinon celle du paquet comme l'installation) qui porte un jeton : « Jeton en place : ••••••••xxxx — laissez le champ vide pour le garder » (EN de même), la forme courte quand la ligne est trop large, le jeton entier à l'afficher ; sans jeton (absent, vide, nombre), sans configuration ou illisible (accolade, vide, liste) : l'aide d'avant ; la ligne suit la langue",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- V3 : l'œil (bascule, remasque), et le jeton entier nulle part ailleurs
+jt = JETON
+mm = monde_maj("fr", maj_mode="automatique", maj_pilotage=False)
+etapes = [{"a": "ouvrir"}, {"a": "bascule"}, {"a": "bascule"}, {"a": "bascule"}, {"a": "actualiser"}, {"a": "bascule"}, {"a": "langue", "langue": "en"}, {"a": "bascule"},
+          {"a": "bascule_en_geste"}, {"a": "pilotage", "coche": True}, {"a": "bascule"}, {"a": "liste_choisie", "index": 0}, {"a": "bascule"}, {"a": "infobulles", "instance": "DCS.server"},
+          {"a": "actualiser"}, {"a": "infobulles", "instance": "DCS.server"},
+          {"a": "bascule"}, {"a": "actualiser_leve"}]       # addendum 1 (A3) : le clic, puis une actualisation dont la première lecture lève
+s_, d_, brut_ = mm.jouer([{"op": "fenetre", "jeton": jt, "etapes": etapes}, {"op": "etats", "instance": "DCS.server"}])
+fen = s_["sorties"][0]["r"] if s_["ok"] else {"observations": [{}] * 18, "infobulles_total": 0}
+nb_etats = len(s_["sorties"][1]["r"]) if s_["ok"] and isinstance(s_["sorties"][1]["r"], list) else -1
+o = fen["observations"]
+masque_fr, masque_en = BUL + jt[-4:], BUL + jt[-4:]
+saisie = "saisie-du-banc"
+def est_masque(x, lg):
+    return (x.get("affiche") is False and x.get("champ_masque") is True and x.get("aide_clair") is False and x.get("bouton") == ("Afficher" if lg == "fr" else "Show")
+            and x.get("aide") == ligne_attendue(lg, masque_fr) and x.get("champ_texte") == saisie and x.get("champ_raccourcis") is True)
+def est_clair(x, lg):
+    return (x.get("affiche") is True and x.get("champ_masque") is False and x.get("aide_clair") is True and x.get("bouton") == ("Masquer" if lg == "fr" else "Hide")
+            and x.get("aide") == ligne_attendue(lg, "<JETON>") and x.get("champ_texte") == saisie and x.get("champ_raccourcis") is False)
+suite = [
+    ("ouverture : masqué", est_masque(o[0], "fr")), ("1er clic : jeton et champ en clair", est_clair(o[1], "fr")), ("2e clic : remasqué", est_masque(o[2], "fr")),
+    ("clic puis actualisation : remasqué", est_clair(o[3], "fr") and est_masque(o[4], "fr")),
+    ("clic puis changement de langue : remasqué, ligne en anglais", est_clair(o[5], "fr") and est_masque(o[6], "en")),
+    ("en anglais, clic : en clair", est_clair(o[7], "en")), ("clic pendant un geste : sans effet", est_clair(o[8], "en")),
+    ("un choix enregistré (case) relit la configuration : remasqué", est_masque(o[9], "en")),
+    ("clic puis un autre choix enregistré : remasqué", est_clair(o[10], "en") and est_masque(o[11], "en")),
+    # addendum 1 (A6) : le plancher vient du nombre d'états joués (deux séries d'infobulles : une par état plus la ligne « Envoi » du pied), pas d'un 14 écrit
+    ("jamais dans une infobulle", all(x.get("infobulles_clair") is False for x in o) and nb_etats > 0 and fen.get("infobulles_total", 0) == 2 * (nb_etats + 1)),
+    ("addendum 1 (A2) : en clair, le champ n'a ni Ctrl+C ni menu contextuel (ShortcutsEnabled faux) ; remasqué, ils reviennent", all(x.get("champ_raccourcis") is (not x.get("affiche")) for x in o)),
+    ("addendum 1 (A3) : une actualisation dont la première lecture lève laisse le jeton masqué (champ, bouton, ligne neutre, raccourcis)",
+     est_clair(o[16], "en") and o[17].get("a_leve") is True and o[17].get("affiche") is False and o[17].get("champ_masque") is True and o[17].get("champ_raccourcis") is True
+     and o[17].get("aide_clair") is False and o[17].get("bouton") == "Show" and o[17].get("aide") == en_["jeton_aide"]),
+    ("addendum 1 (A4) : à l'ouverture la ligne d'aide ne rejoue pas la validation complète ; les clics de « Afficher » ne relisent ni la tâche planifiée ni la validation",
+     o[0].get("nb_validation") == 0 and o[0].get("nb_tache", 0) >= 1 and all(o[i].get("nb_validation") == 0 and o[i].get("nb_tache") == o[0].get("nb_tache") for i in (1, 2, 3))
+     and o[4].get("nb_tache", 0) > o[3].get("nb_tache", 0)),      # témoin : l'actualisation, elle, relit bien la tâche (le compteur compte)
+    ("jamais dans le résultat", all(x.get("resultat_clair") is False for x in o)),
+]
+# après la séance : le jeton entier n'est que dans la configuration (qui le porte déjà), nulle part ailleurs du monde
+ou_trouve = []
+for dp, dn, fn in os.walk(mm.racine):
+    if os.path.relpath(dp, mm.racine).split(os.sep)[0] == "ctrl":
+        continue
+    for n in fn:
+        p_ = os.path.join(dp, n)
+        if n == "readyroom_envoi.json":
+            continue
+        if jt.encode() in lire(p_):
+            ou_trouve.append(rel(p_, mm.racine))
+pref = os.path.join(mm.paquet, "ReadyRoom_Assistant.json")
+pref_ok = os.path.exists(pref) and json.loads(lire(pref, "r")) == {"langue": "en"}
+suite.append(("après la séance : le jeton n'est dans aucun journal, fichier de préférences ni diagnostic du monde", not ou_trouve and pref_ok))
+suite.append(("le brut de la séance ne dit pas le jeton", jt not in brut_ and jt not in json.dumps(s_)))
+TEXTE_VU.append(brut_)
+# le code : aucune infobulle, aucun Show-Lignes, aucun fichier n'est alimenté par le jeton ; l'état « affiché » n'est écrit nulle part
+src_a = tout["assistant.ps1"]
+lignes_code = src_a.split("\n")
+sources_jeton = re.compile(r"Get-LigneAideJeton|Get-JetonDeBrute|Get-LignesReglagesEnPlace|ChampJeton\.Text|AideJeton\.Text|DlgZone\.Text|JetonAffiche|DlgClair")
+puits = re.compile(r"SetToolTip|Show-Lignes|Out-File|Add-Content|Set-Content|WriteAllText|WriteAllBytes|Write-FichierUtf8|Save-LangueChoisie|Save-Diagnostic|Write-Host|Write-Output|Write-Error|Write-Verbose|MessageBox")
+fuite_code = [f"{i + 1}: {l.strip()[:90]}" for i, l in enumerate(lignes_code) if puits.search(l) and sources_jeton.search(l) and not l.lstrip().startswith("#")]
+etat_ecrit = [n for n, t_ in F.items() if n != "Show-Fenetre" and "$script:JetonAffiche" in t_ and re.search(r"Save-|Write-|WriteAll|Out-File|Set-Content|Add-Content", t_)]
+suite.append(("code : le jeton et l'état « affiché » n'alimentent ni infobulle, ni Show-Lignes, ni fichier, ni boîte de message", not fuite_code and not etat_ecrit))
+# l'actualisation, le changement de langue et la petite fenêtre remasquent dans le code lui-même (la fenêtre n'est pas jouée ici)
+suite.append(("Update-Fenetre appelle Update-ReglagesLus, qui remasque (Set-JetonAffiche $false)", "Update-ReglagesLus" in F.get("Update-Fenetre", "") and "Set-JetonAffiche $false" in F.get("Update-ReglagesLus", "")))
+suite.append(("Set-LangueFenetre remasque avant de relire les textes", re.search(r"Set-JetonAffiche \$false\s+Update-Textes", F.get("Set-LangueFenetre", "")) is not None))
+suite.append(("Set-EtatJetonAffiche (sans lecture) : état, champ, raccourcis, bouton ; Set-JetonAffiche y ajoute la ligne d'aide relue",
+              all(x in F.get("Set-EtatJetonAffiche", "") for x in ("UseSystemPasswordChar = (-not $Affiche)", "ShortcutsEnabled = (-not $Affiche)", "Update-BoutonOeil"))
+              and not re.search(r"Get-|Read-|Update-AideJeton|ReadAll", F.get("Set-EtatJetonAffiche", "").replace("Update-BoutonOeil", ""))
+              and "Set-EtatJetonAffiche $Affiche" in F.get("Set-JetonAffiche", "") and "Update-AideJeton" in F.get("Set-JetonAffiche", "")))
+suite.append(("addendum 1 (A3) : Update-Fenetre remasque (Set-EtatJetonAffiche $false) AVANT toute lecture, c'est sa première instruction",
+              re.search(r"\{\s*(#[^\n]*\s*)*Set-EtatJetonAffiche \$false\s", F.get("Update-Fenetre", "")) is not None and F.get("Update-Fenetre", "").find("Set-EtatJetonAffiche $false") < F.get("Update-Fenetre", "").find("Get-Situation")))
+suite.append(("addendum 1 (A2) : la zone en lecture seule de « Réglages en place » n'a ni Ctrl+C ni menu contextuel", "$zone.ShortcutsEnabled = $false" in F.get("Show-DialogueReglages", "")))
+suite.append(("addendum 1 (A4) : la ligne d'aide et « Afficher » lisent la configuration brute (-SansMotif) ; la petite fenêtre garde la validation complète",
+              "-SansMotif $true" in F.get("Update-AideJeton", "") and "-SansMotif" in ASTS["noyau.ps1"]["textes"].get("Get-LigneAideJeton", "") and "SansMotif" not in ASTS["noyau.ps1"]["textes"].get("Get-LignesReglagesEnPlace", "")
+              and "Get-ReglagesEnPlace -Ctx $Ctx" in ASTS["noyau.ps1"]["textes"].get("Get-LignesReglagesEnPlace", "")))
+suite.append(("le bouton appelle Switch-JetonAffiche ; le champ du jeton est masqué à la création", "BtnOeil.Add_Click({ Switch-JetonAffiche })" in src_a and "ChampJeton.UseSystemPasswordChar = $true" in src_a))
+suite.append(("l'aide du jeton n'est pas un mnémonique (un « & » du jeton s'afficherait mal)", "AideJeton.UseMnemonic = $false" in src_a))
+ajoute("réglages visibles : le bouton Afficher (V3)", "un bouton à droite du champ bascule l'affichage en clair du jeton en place (ligne d'aide) et du texte saisi (UseSystemPasswordChar faux) ; le second clic remasque les deux ; l'actualisation qui relit la configuration, le changement de langue et un choix enregistré remasquent d'eux-mêmes ; l'état « affiché » ne s'écrit nulle part ; le jeton entier n'est ni dans une infobulle, ni dans le résultat (Show-Lignes), ni dans un journal, ReadyRoom_Assistant.json ou un diagnostic (le code ne l'y envoie jamais) ; aucun clic pendant un geste",
+       f"{sum(1 for c in suite if c[1])}/{len(suite)} cas ; écarts : {[c[0] for c in suite if not c[1]] or 'aucun'} ; fichiers où le jeton a été trouvé : {ou_trouve or 'aucun'} ; lignes de code en cause : {fuite_code or 'aucune'}" + ("" if s_["ok"] else " ; ERREUR " + s_.get("erreur", "")),
+       all(c[1] for c in suite) and s_["ok"])
+
+
+# ---- V4 : « Réglages en place » : les lignes, les faits de l'infobulle
+def lire_lignes(mm, lg, clair=False, jeton=None):
+    s_, d_ = mm.op([{"op": "reglages_lignes", "clair": clair, "jeton": jeton or JETON}])
+    if not s_["ok"]:
+        return None, s_.get("erreur")
+    r = s_["sorties"][0]["r"]
+    return r, None
+
+
+def cles_lignes(lignes_):
+    d = {}
+    for l in lignes_:
+        if " : " in l and not l.startswith("Fichier") and not l.startswith("File") and l[:1] != " ":
+            k, v = l.split(" : ", 1)
+            d[k.strip()] = v
+    return d
+
+
+cas = []
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    dfl = lambda x: T_["reg_defaut"].replace("{0}", x)
+    # une configuration de la 1.3.x, toutes les clés
+    mm = monde_maj(lg, saved_games=None, purge_jours=45, stable_min=10, borne_extinction_s=60, maj_mode="automatique", maj_pilotage=True)
+    cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+    cfg_j = json.load(open(cfg_p, encoding="utf-8"))
+    cfg_j["saved_games"] = mm.sg
+    open(cfg_p, "w", encoding="utf-8").write(json.dumps(cfg_j))
+    r_, err = lire_lignes(mm, lg)
+    d = cles_lignes(r_["lignes"]) if r_ else {}
+    attendu = {"adresse": cfg_j["adresse"], "jeton": BUL + JETON[-4:], "dossier": cfg_j["dossier"], "saved_games": mm.sg, "purge_jours": "45", "stable_min": "10",
+               "borne_extinction_s": "60", "maj_mode": "automatique", "maj_pilotage": "true"}
+    cas.append((f"{lg} : toutes les clés, le jeton masqué", r_ is not None and d == attendu and r_["lignes"][0] == T_["reg_fichier"].replace("{0}", cfg_p) and r_["clair"] is False, f"{d} ; première ligne {r_ and r_['lignes'][0]!r} ; {err or ''}"))
+    r_, err = lire_lignes(mm, lg, clair=True)
+    d = cles_lignes(r_["lignes"]) if r_ else {}
+    cas.append((f"{lg} : le même, jeton en clair (bouton Afficher)", r_ is not None and r_["clair"] is True and d.get("jeton") == "<JETON>" and {k: v for k, v in d.items() if k != "jeton"} == {k: v for k, v in attendu.items() if k != "jeton"}, f"{d.get('jeton')}"))
+    # une configuration de la 1.2.0 : pas de maj_*, pas de saved_games, pas de nombres
+    mm = monde_maj(lg)
+    cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+    cfg_j = {"adresse": "http://127.0.0.1:9" + ROUTE, "jeton": JETON, "dossier": os.path.join(mm.inst_chemin(), "Logs", "ReadyRoom")}
+    open(cfg_p, "w", encoding="utf-8").write(json.dumps(cfg_j))
+    r_, err = lire_lignes(mm, lg)
+    d = cles_lignes(r_["lignes"]) if r_ else {}
+    attendu = {"adresse": cfg_j["adresse"], "jeton": BUL + JETON[-4:], "dossier": cfg_j["dossier"], "saved_games": dfl(mm.sg), "purge_jours": dfl("30"), "stable_min": dfl("15"),
+               "borne_extinction_s": dfl("90"), "maj_mode": dfl("prevenir"), "maj_pilotage": dfl("false")}
+    cas.append((f"{lg} : configuration de la 1.2.0 (sans maj_*, sans saved_games) : les défauts", r_ is not None and d == attendu, f"{d}"))
+    # maj_mode hors forme, maj_pilotage hors forme : dit, avec le défaut qui s'applique
+    mm = monde_maj(lg, maj_mode="toujours", maj_pilotage="oui")
+    r_, err = lire_lignes(mm, lg)
+    d = cles_lignes(r_["lignes"]) if r_ else {}
+    cas.append((f"{lg} : valeurs hors forme", r_ is not None and d.get("maj_mode") == T_["reg_hors_forme"].replace("{0}", "toujours").replace("{1}", "prevenir")
+                and d.get("maj_pilotage") == T_["reg_hors_forme"].replace("{0}", "oui").replace("{1}", "false"), f"{d.get('maj_mode')} ; {d.get('maj_pilotage')}"))
+    # sans configuration lisible : le motif lisible
+    for nom, contenu, motif in (("absente", None, T_["motif_fichier_absent"]), ("illisible", b"{", T_["motif_json"]), ("pas un objet", b"[1]", T_["motif_json"])):
+        mm = monde_maj(lg)
+        cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+        if contenu is None:
+            os.remove(cfg_p)
+        else:
+            ecrire(cfg_p, contenu)
+        r_, err = lire_lignes(mm, lg)
+        cas.append((f"{lg} : configuration {nom} : le chemin et le motif lisible", r_ is not None and r_["lignes"] == [T_["reg_fichier"].replace("{0}", cfg_p), "", motif], f"{r_ and r_['lignes']}"))
+    # lisible mais refusée (le dossier n'existe pas) : les clés, puis le refus
+    mm = monde_maj(lg, dossier=os.path.join(mm.racine, "n-existe-pas"))
+    r_, err = lire_lignes(mm, lg)
+    d = cles_lignes(r_["lignes"]) if r_ else {}
+    cas.append((f"{lg} : configuration lisible mais refusée : les clés lues et le refus", r_ is not None and d.get("jeton") == BUL + JETON[-4:] and r_["lignes"][-1].startswith(T_["ev_refusee"] + " : ") and T_["motif_dossier_absent"] in r_["lignes"][-1], f"{r_ and r_['lignes'][-1]}"))
+# les faits de l'infobulle de la ligne « Envoi » : les mêmes qu'avant, le jeton masqué à la place de « présent », la racine Saved Games, le mode et le pilotage
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    mm = monde_maj(lg, saved_games=None, maj_mode="automatique", maj_pilotage=True)
+    cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+    cfg_j = json.load(open(cfg_p, encoding="utf-8"))
+    cfg_j["saved_games"] = mm.sg
+    open(cfg_p, "w", encoding="utf-8").write(json.dumps(cfg_j))
+    s_, _ = mm.op([{"op": "etats", "instance": "DCS.server"}])
+    e_ = etat(s_, 0, "envoi") if s_["ok"] else {"Faits": [], "FaitsFenetre": []}
+    ff, fd = e_["FaitsFenetre"], e_["Faits"]
+    oui = T_["oui"]
+    cas.append((f"{lg} : infobulle « Envoi »", s_["ok"] and T_["fait_jeton_masque"].replace("{0}", BUL + JETON[-4:]) in ff and T_["fait_saved_games_cfg"].replace("{0}", mm.sg) in ff
+                and T_["fait_maj_reglages"].replace("{0}", "automatique").replace("{1}", oui) in ff and T_["fait_config"].replace("{0}", cfg_p) in ff and T_["fait_jeton_present"] not in ff
+                and not any(JETON in x for x in ff) and T_["fait_adresse"].replace("{0}", cfg_j["adresse"]) in ff and T_["fait_dossier"].replace("{0}", cfg_j["dossier"]) in ff,
+                f"{ff}"))
+    # le diagnostic ne change pas : « présent (jamais affiché) », ni jeton masqué, ni racine
+    cas.append((f"{lg} : les faits du diagnostic sont ceux d'avant", T_["fait_jeton_present"] in fd and not any(BUL in x for x in fd)
+                and fd == [T_["fait_config"].replace("{0}", cfg_p), T_["fait_adresse"].replace("{0}", cfg_j["adresse"]), T_["fait_dossier"].replace("{0}", cfg_j["dossier"]), T_["fait_jeton_present"]], f"{fd}"))
+# la fenêtre : le bouton, la petite fenêtre, les infobulles (le code ; le rendu se juge sous Windows)
+f_dlg = F.get("Show-DialogueReglages", "")
+cas.append(("code : bouton « Réglages en place » dans la rangée de la mise à jour, infobulle sur FaitsFenetre", "New-BoutonMaj 'reglages_en_place'" in src_a and "BtnReglages.Add_Click({ Show-DialogueReglages })" in src_a
+            and F.get("Update-Fenetre", "").count("FaitsFenetre") == 2 and ".Faits)" not in F.get("Update-Fenetre", "") and "$script:BtnReglages.Enabled = $libre" in F.get("Set-EtatBoutonsMaj", "")))
+cas.append(("code : la petite fenêtre est modale, en lecture seule, même charte, et détruit son texte à la fermeture", all(x in f_dlg for x in ("FixedDialog", "ShowDialog($script:Form)", "ReadOnly = $true", "Papier", "Dispose()", "$script:DlgClair = $false", "$zone.Text = ''"))
+            and "finally" in f_dlg and "Get-LignesReglagesEnPlace" in F.get("Update-DialogueReglages", "") and "-Clair $script:DlgClair" in F.get("Update-DialogueReglages", "")))
+ajoute("réglages visibles : Réglages en place (V4)", "une petite fenêtre modale en lecture seule liste le chemin du fichier lu et chaque clé connue présente (adresse, jeton masqué, dossier, saved_games, purge_jours, stable_min, borne_extinction_s, maj_mode, maj_pilotage), une clé absente dit « (défaut : <valeur>) », une valeur hors forme le dit ; une configuration de la 1.2.0 s'y lit ; sans configuration lisible, le chemin et le motif lisible ; lisible mais refusée, les clés et le refus ; le bouton Afficher montre le jeton en clair dans la liste ; l'infobulle de la ligne « Envoi » gagne la racine Saved Games, le mode et le pilotage, et le jeton masqué à la place de « présent » (les faits du diagnostic ne changent pas) ; fr et en",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], (c[2] if len(c) > 2 else '')[:300]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- V5 : la liste grisée sous pilotage
+cas = []
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    for desc, etat_kw, mention in (("sans etat.json", None, T_["maj_pilote_mention"]), ("designee_mode vide", {"designee_mode": ""}, T_["maj_pilote_mention"]),
+                                   ("designee_mode automatique", {"designee_mode": "automatique"}, T_["maj_pilote_mention_mode"].replace("{0}", T_["maj_mode_automatique"])),
+                                   ("designee_mode prevenir", {"designee_mode": "prevenir"}, T_["maj_pilote_mention_mode"].replace("{0}", T_["maj_mode_prevenir"]))):
+        mm = monde_maj(lg, maj_mode="automatique", maj_pilotage=False)
+        if etat_kw is not None:
+            ecrire_etat_maj(mm, etat="a-jour", designee_version=V_INST, **etat_kw)
+        cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+        octets0 = lire(cfg_p)
+        s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "pilotage", "coche": True}, {"a": "actualiser"}]}])
+        o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}, {}, {}]
+        octets1 = lire(cfg_p)
+        mm2 = monde_maj(lg, maj_mode="automatique", maj_pilotage=False)
+        if etat_kw is not None:
+            ecrire_etat_maj(mm2, etat="a-jour", designee_version=V_INST, **etat_kw)
+        cfg_p2 = os.path.join(mm2.paquet, "envoi", "readyroom_envoi.json")
+        octets20 = lire(cfg_p2)
+        s2, _ = mm2.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "pilotage", "coche": True}, {"a": "pilotage", "coche": False}]}])
+        o2 = s2["sorties"][0]["r"]["observations"] if s2["ok"] else [{}, {}, {}]
+        octets21 = lire(cfg_p2)
+        att_noms = [T_["maj_mode_prevenir"], T_["maj_mode_automatique"]]
+        ok_ = (s_["ok"] and s2["ok"]
+               and o_[0]["liste_active"] is True and o_[0]["mention_visible"] is False and o_[0]["liste_index"] == 1 and o_[0]["liste_valeurs"] == att_noms
+               and o_[1]["liste_active"] is False and o_[1]["mention_visible"] is True and o_[1]["mention"] == mention and o_[1]["liste_index"] == 1 and o_[1]["pilotage"] is True
+               and o_[2]["liste_active"] is False and o_[2]["mention"] == mention and o_[2]["liste_index"] == 1            # l'actualisation relit : toujours grisée
+               and octets1 == octets0.replace(b'"maj_pilotage": false', b'"maj_pilotage": true')                          # seule la valeur de la case a changé, à l'octet
+               and o2[2]["liste_active"] is True and o2[2]["mention_visible"] is False and o2[2]["mention"] == "" and o2[2]["liste_index"] == 1 and o2[2]["pilotage"] is False
+               and octets21 == octets20)                                                                                 # décochée : la configuration revient à l'octet
+        cas.append((f"{lg} : {desc}", ok_, f"coché : liste active {o_[1].get('liste_active')}, mention {o_[1].get('mention')!r} (attendu {mention!r}) ; fichier : seule la case change {octets1 == octets0.replace(b'\"maj_pilotage\": false', b'\"maj_pilotage\": true')} ; décoché : liste active {o2[2].get('liste_active')}, index {o2[2].get('liste_index')}, octets rendus {octets21 == octets20}"))
+# le choix du mode, liste réactivée, puis le pilotage : la valeur gardée est écrite telle quelle
+mm = monde_maj("fr", maj_mode="prevenir", maj_pilotage=False)
+s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "liste_choisie", "index": 1}, {"a": "pilotage", "coche": True}, {"a": "pilotage", "coche": False}]}, {"op": "maj_reglages_lire"}])
+o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}] * 4
+cfg_f = json.load(open(os.path.join(mm.paquet, "envoi", "readyroom_envoi.json"), encoding="utf-8"))
+cas.append(("le mode choisi (automatique) est gardé quand la case est cochée puis décochée", s_["ok"] and o_[2]["liste_active"] is False and o_[2]["liste_index"] == 1 and o_[3]["liste_active"] is True and o_[3]["liste_index"] == 1
+            and cfg_f["maj_mode"] == "automatique" and cfg_f["maj_pilotage"] is False, f"{o_[2].get('liste_index')} {o_[3].get('liste_index')} {cfg_f.get('maj_mode')} {cfg_f.get('maj_pilotage')}"))
+cas.append(("code : Update-EtatListeMaj grise la liste (Enabled), montre la mention ; la case appelle Invoke-ChangementPilotage ; la mention suit le dernier bouton de la rangée",
+            all(x in F.get("Update-EtatListeMaj", "") for x in ("ListeMaj.Enabled = (-not $pilote)", "MentionPilotage.Visible = $pilote", "Get-MentionPilotage")) and "CheckedChanged({ Invoke-ChangementPilotage })" in src_a
+            and "MentionPilotage.Left = $x + 8" in F.get("Set-PositionBoutonsMaj", "") and "Update-EtatListeMaj" in F.get("Update-ReglagesMajFenetre", "")))
+ajoute("réglages visibles : la liste du mode sous pilotage (V5)", "case « Laisser la Ready Room piloter les mises à jour » cochée : la liste est grisée (sa valeur gardée, toujours écrite telle quelle : readyroom_envoi.json ne change que la valeur de la case, à l'octet) et une mention « décidé par la Ready Room » à côté, suivie de « : <mode> » quand maj\\etat.json porte un designee_mode non vide ; décochée : la liste se réactive avec la valeur gardée et le fichier revient à l'octet ; une actualisation relit l'état ; fr et en",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], (c[2] if len(c) > 2 else '')[:300]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- V6 : la version 1.3.1, la tâche et le chargeur inchangés
+mj = json.load(open(os.path.join(RACINE, "maj.json"), encoding="utf-8"))
+lua_noyau = lire(os.path.join(RACINE, "readyroom_agent_noyau.lua"), "r")
+lua_charg = lire(os.path.join(RACINE, "readyroom_agent.lua"), "r")
+inst_ps1 = lire(os.path.join(RACINE, "envoi", "installer_envoi.ps1"), "r").lstrip("﻿")
+m_rev = re.search(r"(?m)^\$RevisionTache\s*=\s*(\d+)\b", inst_ps1)
+m_chg = re.search(r'(?m)^local RR_CHARGEUR = "([^"]*)"', lua_charg)
+m_vn = re.search(r'(?m)^local RR_VERSION = "([^"]*)"', lua_noyau)
+m_vc = re.search(r'(?m)^local VERSION = "([^"]*)"', lua_noyau) or re.search(r'(?m)^\s*local VERSION = "([^"]*)"', lua_noyau)
+mm = monde_maj()
+s_, _ = mm.op([{"op": "diagnostic"}])
+diag_v = s_["sorties"][0]["r"]["texte"] if s_["ok"] else ""
+m_vctx = re.search(r"(?m)^\s*Version\s*=\s*'([^']*)'", lire(os.path.join(RACINE, "assistant", "noyau.ps1"), "r").lstrip("\ufeff"))      # New-Contexte
+cas = [
+    # addendum 1 (A5) : maj.json est comparé aux constantes du code ; seuls tache == 1 et chargeur == "1" sont écrits en dur (ils NE doivent PAS bouger)
+    ("maj.json : version = RRA-V + RR_VERSION du noyau, noyau = RR_VERSION, tâche 1, chargeur \"1\" (clés exactes)",
+     bool(m_vn) and set(mj) == {"version", "tache", "chargeur", "noyau"} and mj["noyau"] == m_vn.group(1) and mj["version"] == "RRA-V" + m_vn.group(1) and mj["tache"] == 1 and mj["chargeur"] == "1"),
+    ("les constantes du code disent la même chose : RR_VERSION et VERSION du noyau Lua, version du contexte de l'assistant, révision de la tâche (installateur) = maj.json, chargeur = maj.json",
+     bool(m_rev and m_chg and m_vn and m_vc and m_vctx) and m_rev.group(1) == str(mj["tache"]) and m_chg.group(1) == mj["chargeur"] and m_vn.group(1) == mj["noyau"] and m_vc.group(1) == mj["noyau"] and m_vctx.group(1) == mj["noyau"]),
+    ("l'assistant se dit dans la version de maj.json (diagnostic : « Version de l'assistant : <noyau> »)", ("Version de l'assistant : " + mj["noyau"]) in diag_v),
+    ("la révision de la tâche et celle du chargeur ne bougent pas : installer_envoi.ps1 et readyroom_agent.lua identiques à la 1.3.0 (empreintes)", all(sha_base.get(f) == sha256_fichier(os.path.join(RACINE, f)) for f in ("envoi/installer_envoi.ps1", "readyroom_agent.lua"))),
+    ("le chargeur, les réglages, l'envoi et son module identiques à la 1.3.0 (empreintes)", all(sha_base.get(f) == sha256_fichier(os.path.join(RACINE, f)) for f in ("readyroom_agent.lua", "readyroom_agent_reglages.lua", "envoi/readyroom_envoi.ps1", "envoi/readyroom_maj.ps1", "envoi/readyroom_envoi.exemple.json"))),
+]
+ajoute("réglages visibles : la version 1.3.1 (V6)", "maj.json et les constantes du code (noyau Lua, contexte de l'assistant, installateur, chargeur) disent la même version (comparées, non recopiées ; seules la tâche 1 et le chargeur \"1\" sont écrits en dur) ; la révision de la tâche (1) et celle du chargeur (\"1\") ne changent pas (installateur, chargeur, réglages, envoi et son module identiques à la 1.3.0, à l'empreinte) ; la passe de mise à jour 1.3.0 vers 1.3.1 jouée au banc de l'envoi s'arrête à « installee », pas « manuelle » (porte « maj : la 1.3.1 depuis la 1.3.0 », banc/envoi/portes_maj.py)",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[c[0] for c in cas if not c[1]] or 'aucun'} ; maj.json {mj} ; révision tâche {m_rev and m_rev.group(1)} ; chargeur {m_chg and m_chg.group(1)} ; RR_VERSION {m_vn and m_vn.group(1)}", all(c[1] for c in cas))
+
 # -- le diagnostic, identique à celui de la base (arbre 0cb392b) : deux mondes jumeaux, l'un copié de la base, l'autre de l'arbre éprouvé
 BASE_ARBRE = "0cb392b1ac98689262687a16ca5fd5435d977162"      # la base est désignée par son ARBRE
 BASE_COMMITS = ("585a2fe04a6962ef20a12abcc7fd53c697def944", "b87a89a8344fa41d46ff501a8506e07a9f0cd524")     # privé, puis public : même arbre
@@ -1735,7 +2094,7 @@ def diag_jumeau(src):
                            cwd=mm.cwd, env=mm.env(), capture_output=True, timeout=300)
         sortie = (p.stdout + p.stderr).decode("utf-8", "replace").replace(mm.racine, "<MONDE>")
         if src == RACINE:
-            sortie = sortie.replace("1.3.0", "1.0.0")     # version 1.3.0 : le numéro de version (assistant, agent du paquet et agent posé) diffère de la base
+            sortie = sortie.replace(VER_PAQUET, "1.0.0")     # version 1.3.1 : le numéro de version (assistant, agent du paquet et agent posé) diffère de la base
         # addendum 2 : l'agent 1.1.0 est un chargeur + un noyau + des réglages ; son état dit en plus le chargeur et les réglages (deux faits, absents de la base)
         # addendum 4 : l'age du dernier enregistrement (« il y a 3 h 00 » / « 3 h 01 ») depend de l'instant ; masque nomme, voir masques_temps.py
         lignes_d = [l.rstrip() for l in sortie.replace("\r\n", "\n").split("\n")
