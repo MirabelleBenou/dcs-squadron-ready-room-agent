@@ -64,6 +64,7 @@ def fichiers_release(version, port, tache=1, chargeur="1", marque="release", sch
     f["readyroom_agent_reglages.lua"] = lire(os.path.join(RACINE, "readyroom_agent_reglages.lua"))
     f["envoi/readyroom_envoi.ps1"] = lire(os.path.join(RACINE, "envoi", "readyroom_envoi.ps1")) + ("# %s %s\n" % (marque, version)).encode()
     f["envoi/readyroom_maj.ps1"] = module_banc(port, schema, hotes) + ("# %s %s\n" % (marque, version)).encode()
+    f["envoi/readyroom_calque.ps1"] = lire(os.path.join(RACINE, "envoi", "readyroom_calque.ps1"))       # le calque Battleground (1.4.0) : un fichier du paquet comme le module de la mise a jour
     f["envoi/installer_envoi.ps1"] = lire(os.path.join(RACINE, "envoi", "installer_envoi.ps1"))
     f["envoi/readyroom_envoi.exemple.json"] = lire(os.path.join(RACINE, "envoi", "readyroom_envoi.exemple.json"))
     for n in ("assistant.ps1", "noyau.ps1", "textes.ps1"):

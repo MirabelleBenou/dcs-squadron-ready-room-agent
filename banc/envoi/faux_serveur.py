@@ -9,6 +9,9 @@ Il tient le contrat de l'envoi (version 0.2.0) au mot pres :
 Version 1.3.0 : il tient aussi la route de la version (GET /api/agent/version, meme jeton, JSON du contrat, reglable : statut force, JSON,
 corps brut, retard, connexion coupee) et fait « depot de releases » : GET <chemin> sert une archive posee par servir(), avec option de
 redirection, de retard, de reponse sans Content-Length. Chaque requete (en-tetes compris) est gardee.
+Version 1.4.0 : il tient aussi la route du calque Battleground (POST /api/agent/battleground, meme jeton : gzip, X-RR-Sha256 sur le JSON non
+compresse, 201 la premiere fois et 200 ensuite pour le meme sha256, 401, 403, 404, 413, 422 ; reglable comme la route des .rrlog : statut force,
+connexion coupee, retard) ; il garde le corps decompresse et ses en-tetes.
 Il garde ce qu'il recoit (en-tetes, corps decompresse) pour les portes. Reglable : statut force (500...), connexion
 coupee, reponse retardee de n s, taille maximale ; et il peut s'arreter (ne plus ecouter) puis repartir sur le meme port.
 """
@@ -27,6 +30,7 @@ class FauxServeur:
         self.jeton = jeton
         self.reglages = {"statut": None, "coupe": False, "retard": 0.0, "max_octets": None}
         self.version = {"statut": 200, "json": None, "brut": None, "retard": 0.0, "coupe": False}
+        self.calque = {"statut": None, "coupe": False, "retard": 0.0, "max_octets": None}     # la route du calque Battleground (version 1.4.0)
         self.depot = {}          # chemin -> reglages d'une reponse du depot de releases (voir servir)
         self.recus = []          # un dict par requete recue, dans l'ordre d'arrivee
         self.vus = set()         # sha256 deja recus (201 la premiere fois, 200 ensuite)
@@ -50,6 +54,10 @@ class FauxServeur:
     @property
     def racine(self):
         return f"http://127.0.0.1:{self.port}"
+
+    def regler_calque(self, **kw):
+        """statut (force), coupe, retard (s), max_octets : la route /api/agent/battleground."""
+        self.calque.update(kw)
 
     def regler_version(self, **kw):
         """statut (force), json (le corps du contrat), brut (octets), retard (s), coupe."""
@@ -115,6 +123,8 @@ class FauxServeur:
                 n = int(self.headers.get("Content-Length") or 0)
                 corps = self.rfile.read(n) if n else b""
                 rec = self._enregistrer("POST", corps)
+                if self.path == "/api/agent/battleground":
+                    return self._calque(rec, corps)
                 if self.path != "/api/agent/rrlog":          # une autre route que celle du contrat : 404 (sonde de l'assistant, version 0.2.1)
                     rec["code"] = self._repondre(404)
                     return
@@ -155,6 +165,45 @@ class FauxServeur:
                 with srv.verrou:
                     deja = sha in srv.vus
                     srv.vus.add(sha)
+                rec["code"] = self._repondre(200 if deja else 201)
+
+            def _calque(self, rec, corps):
+                r = srv.calque
+                if r["retard"]:
+                    time.sleep(r["retard"])
+                if r["coupe"]:
+                    rec["code"] = "coupe"
+                    self.close_connection = True
+                    try:
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    return
+                if r["statut"] is not None:
+                    rec["code"] = self._repondre(r["statut"])
+                    return
+                if self.headers.get("Authorization", "") != "Bearer " + srv.jeton:
+                    rec["code"] = self._repondre(401)
+                    return
+                if r["max_octets"] is not None and len(corps) > r["max_octets"]:
+                    rec["code"] = self._repondre(413)
+                    return
+                sha = self.headers.get("X-RR-Sha256")
+                if self.headers.get("Content-Encoding") != "gzip" or not sha or not re.fullmatch(r"[0-9a-f]{64}", sha):
+                    rec["code"] = self._repondre(422)
+                    return
+                try:
+                    brut = gzip.decompress(corps)
+                except Exception:
+                    rec["code"] = self._repondre(422)
+                    return
+                rec["decompresse"] = brut
+                if hashlib.sha256(brut).hexdigest() != sha:
+                    rec["code"] = self._repondre(422)
+                    return
+                with srv.verrou:
+                    deja = ("calque", sha) in srv.vus
+                    srv.vus.add(("calque", sha))
                 rec["code"] = self._repondre(200 if deja else 201)
 
             def _autre(self):

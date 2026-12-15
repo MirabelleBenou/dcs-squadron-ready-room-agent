@@ -1,5 +1,5 @@
 -- ============================================================================
--- readyroom_agent_noyau.lua  --  agent 1.3.2  --  14 decembre 2026
+-- readyroom_agent_noyau.lua  --  agent 1.4.0  --  15 decembre 2026
 -- Noyau de l'agent serveur Ready Room : enregistreur local (.rrlog v6), aucun envoi reseau.
 -- NE PAS le mettre dans Scripts\Hooks\ : il se pose dans  <Saved Games>\DCS.xxx\Scripts\ReadyRoom\
 -- et c'est le chargeur (Scripts\Hooks\readyroom_agent.lua) qui le relit au debut de chaque mission.
@@ -41,14 +41,14 @@ if type(RR_REGLAGES) == "table" then
 end
 
 local RR_COLLECTOR = [=====[
--- Collecteur Ready Room v1.3.2 : environnement de script de la mission.
+-- Collecteur Ready Room v1.4.0 : environnement de script de la mission.
 -- Injecte par le hook via net.dostring_in("mission", "return (...)(a_do_script(...))").
 -- Seules des chaines (et un 0 de bourrage en fin de chunk) traversent a_do_script : jamais une table.
 -- Ce code ne doit contenir aucun crochet fermant suivi de 4 ou 5 signes egal (verifie a la construction).
 if RRAGENT then return RRAGENT.meta(), 0 end
 
 local CFG = RRAGENT_CFG
-local VERSION = "1.3.2"
+local VERSION = "1.4.0"
 local floor, ceil, sqrt, atan2, abs, max, min = math.floor, math.ceil, math.sqrt, math.atan2, math.abs, math.max, math.min
 local fmt, concat = string.format, table.concat
 local pcall, tostring, type, pairs, ipairs = pcall, tostring, type, pairs, ipairs
@@ -826,7 +826,7 @@ return RRAGENT.meta(), 0
 -- ============================================================================
 -- Noyau (environnement GUI du serveur) : ecrit sur disque, mesure, note les joueurs.
 -- ============================================================================
-local RR_VERSION = "1.3.2"
+local RR_VERSION = "1.4.0"
 local RR_FORMAT = "6"                -- version du format .rrlog
 local RELEVE_MAX_LIGNES = 1000       -- lignes rendues par appel de relève au plus
 local RELEVE_MAX_APPELS = 4          -- appels par relève, tant que le tampon de la mission n'est pas vide

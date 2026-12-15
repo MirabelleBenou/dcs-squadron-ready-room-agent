@@ -1,4 +1,4 @@
-﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.3.2 -- 14 décembre 2026
+﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.4.0 -- 15 décembre 2026
 # Toute la logique de l'assistant (detection, etats, installation, desinstallation, sonde, passe, diagnostic), SANS WinForms.
 # Charge par '.' (dot-source) par assistant.ps1 (la fenetre, une couche mince) et par le banc (banc/assistant/).
 # Windows PowerShell 5.1 et PowerShell 7, sans module. Fichier en UTF-8 avec BOM (les textes accentues sont dans textes.ps1).
@@ -9,6 +9,17 @@
 # Les outils qui posent les fichiers de l'agent (Get-AgentInstance, Write-OctetsAtomique, Invoke-PoseAgent, la mise a jour...) sont dans
 # envoi\readyroom_maj.ps1 : le meme texte sert l'envoi (tache planifiee) et cet assistant. Il a besoin de Get-ErreurInterne (ci-dessous).
 . ([System.IO.Path]::Combine($PSScriptRoot, '..', 'envoi', 'readyroom_maj.ps1'))
+# Le calque Battleground (version 1.4.0) : la lecture et la conversion des dessins sont dans envoi\readyroom_calque.ps1, le meme texte que l'envoi ; l'assistant
+# s'en sert pour verifier le dossier et « Essayer la lecture » (jamais pour envoyer : il n'appelle que la lecture, jamais l'envoi du calque).
+# Module absent ou casse : l'assistant s'ouvre quand meme, le cadre « Dessins de Battleground » est grise (Test-ModuleCalque).
+$script:ModuleCalque = $false
+try {
+    . ([System.IO.Path]::Combine($PSScriptRoot, '..', 'envoi', 'readyroom_calque.ps1'))
+    if ($null -ne (Get-Command -Name 'Get-CalqueLecture' -CommandType Function -ErrorAction SilentlyContinue)) { $script:ModuleCalque = $true }
+}
+catch { $script:ModuleCalque = $false }
+
+function Test-ModuleCalque { return [bool]$script:ModuleCalque }
 
 # ====================================================================================================================
 # PLATEFORME (debut) : les seuls appels propres a Windows. Le banc remplace cette zone, de la ligne PLATEFORME (debut) a la
@@ -260,7 +271,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.3.2'
+        Version  = '1.4.0'
     }
 }
 
@@ -355,6 +366,28 @@ function Get-ConfigurationEnvoi {
     $majPilotage = $false
     $p = $c.PSObject.Properties['maj_pilotage']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
+    # bg_actif, bg_dossier, bg_coalition et bg_psql (facultatifs, version 1.4.0) : le calque Battleground, eteint par defaut ; une valeur hors forme vaut le defaut
+    # (calque eteint, rien ne part) : le calque ne refuse jamais la configuration. bg_dossier et bg_psql : des chemins absolus.
+    $bgActif = $false
+    $p = $c.PSObject.Properties['bg_actif']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $bgActif = [bool]$p.Value }
+    $bgDossier = ''
+    $p = $c.PSObject.Properties['bg_dossier']
+    if (($null -ne $p) -and ($p.Value -is [string]) -and ($p.Value.Trim().Length -gt 0)) {
+        $b = $p.Value.Trim()
+        if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { $absoluB = ($b -match '^[A-Za-z]:[\\/]') -or ($b -match '^\\\\[^\\/]+[\\/][^\\/]+') } else { $absoluB = $b.StartsWith('/') }
+        if ($absoluB) { $bgDossier = $b }
+    }
+    $bgCoalition = ''
+    $p = $c.PSObject.Properties['bg_coalition']
+    if (($null -ne $p) -and ($p.Value -is [string]) -and (($p.Value -ceq 'blue') -or ($p.Value -ceq 'red'))) { $bgCoalition = [string]$p.Value }
+    $bgPsql = ''
+    $p = $c.PSObject.Properties['bg_psql']
+    if (($null -ne $p) -and ($p.Value -is [string]) -and ($p.Value.Trim().Length -gt 0)) {
+        $b = $p.Value.Trim()
+        if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { $absoluB = ($b -match '^[A-Za-z]:[\\/]') -or ($b -match '^\\\\[^\\/]+[\\/][^\\/]+') } else { $absoluB = $b.StartsWith('/') }
+        if ($absoluB) { $bgPsql = $b }
+    }
     return [pscustomobject]@{
         Adresse     = $a
         Jeton       = $res['jeton']
@@ -365,6 +398,10 @@ function Get-ConfigurationEnvoi {
         BorneS      = $nombres['borne_extinction_s']
         MajMode     = $majMode
         MajPilotage = $majPilotage
+        BgActif     = $bgActif
+        BgDossier   = $bgDossier
+        BgCoalition = $bgCoalition
+        BgPsql      = $bgPsql
     }
 }
 
@@ -602,7 +639,7 @@ function Test-EcritureDossier {
 function New-TexteConfiguration {
     param([string]$Adresse, [string]$Jeton, [string]$Dossier, [string]$SavedGames, $Nombres, $Brute)
     # le texte de readyroom_envoi.json (mise en forme de l'assistant). Les reglages de la mise a jour (maj_mode, maj_pilotage) ne s'ecrivent que
-    # s'ils etaient deja dans la configuration lue : une configuration de la 1.2.0 garde sa forme, au caractere pres.
+    # s'ils etaient deja dans la configuration lue : une configuration de la 1.2.0 garde sa forme, au caractere pres. Meme regle pour les cles bg_* du calque.
     $t = "{`r`n" +
     '  "adresse": ' + (ConvertTo-ChaineJson $Adresse) + ",`r`n" +
     '  "jeton": ' + (ConvertTo-ChaineJson $Jeton) + ",`r`n" +
@@ -617,6 +654,17 @@ function New-TexteConfiguration {
         $pil = 'false'
         if ($Brute.ContainsKey('maj_pilotage') -and ($Brute['maj_pilotage'] -is [bool]) -and $Brute['maj_pilotage']) { $pil = 'true' }
         $t += ",`r`n" + '  "maj_mode": ' + (ConvertTo-ChaineJson $mode) + ",`r`n" + '  "maj_pilotage": ' + $pil
+    }
+    # les cles du calque Battleground (1.4.0) : reprises si elles etaient dans la configuration lue (une reinstallation ne les perd pas) ; une valeur d'un autre type est laissee
+    if ($null -ne $Brute) {
+        if ($Brute.ContainsKey('bg_actif')) {
+            $bgActif = 'false'
+            if (($Brute['bg_actif'] -is [bool]) -and $Brute['bg_actif']) { $bgActif = 'true' }
+            $t += ",`r`n" + '  "bg_actif": ' + $bgActif
+        }
+        foreach ($cle in 'bg_dossier', 'bg_coalition', 'bg_psql') {
+            if ($Brute.ContainsKey($cle) -and ($Brute[$cle] -is [string])) { $t += ",`r`n" + '  "' + $cle + '": ' + (ConvertTo-ChaineJson ([string]$Brute[$cle])) }
+        }
     }
     return ($t + "`r`n}`r`n")
 }
@@ -645,7 +693,7 @@ function Read-ConfigurationBrute {
         $c = ConvertFrom-Json -InputObject $texte
         if (($null -eq $c) -or ($c -isnot [System.Management.Automation.PSCustomObject])) { return $null }
         $res = @{}
-        foreach ($cle in 'adresse', 'jeton', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s', 'maj_mode', 'maj_pilotage') {
+        foreach ($cle in 'adresse', 'jeton', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s', 'maj_mode', 'maj_pilotage', 'bg_actif', 'bg_dossier', 'bg_coalition', 'bg_psql') {
             $p = $c.PSObject.Properties[$cle]
             if ($null -ne $p) { $res[$cle] = $p.Value }
         }
@@ -942,6 +990,8 @@ function Get-EtatEnvoi {
         $faitsFenetre += (Get-Texte $Ctx 'fait_saved_games_cfg' @((Get-ValeurSavedGamesAffichee -Ctx $Ctx -SavedGames $cfg.SavedGames -Dossier $cfg.Dossier)))
         $faitsFenetre += (Get-Texte $Ctx 'fait_jeton_masque' @((Get-JetonMasque $cfg.Jeton)))
         $faitsFenetre += (Get-Texte $Ctx 'fait_maj_reglages' @($cfg.MajMode, $pilTxt))
+        # les quatre cles du calque Battleground (1.4.0), avec « (defaut : ... ) » pour une cle absente : l'infobulle seulement (le diagnostic n'en change pas)
+        $faitsFenetre += @(Get-LignesBgReglages -Ctx $Ctx -Brute (Read-ConfigurationBrute -Chemin $Reperes.Config))
     }
     else {
         if ($motif -eq 'configuration refusee : fichier absent') { $items += (New-Item2 'rouge' (Get-Texte $Ctx 'ev_absente') (ConvertTo-MotifLisible $Ctx $motif)) }
@@ -1733,6 +1783,192 @@ function Save-ReglagesMaj {
     return $res
 }
 
+function Get-ReglagesBgDeBrute {
+    param($Brute)
+    # les reglages locaux du calque Battleground (1.4.0), lus de la table des cles connues : { Actif ; Dossier ; Coalition ('', blue ou red) ; Psql }.
+    # Une cle absente ou hors forme vaut le defaut : calque eteint, ni dossier, ni coalition.
+    $r = @{ Actif = $false; Dossier = ''; Coalition = ''; Psql = '' }
+    if ($null -eq $Brute) { return $r }
+    if ($Brute.ContainsKey('bg_actif') -and ($Brute['bg_actif'] -is [bool])) { $r.Actif = [bool]$Brute['bg_actif'] }
+    if ($Brute.ContainsKey('bg_dossier') -and ($Brute['bg_dossier'] -is [string])) { $r.Dossier = ([string]$Brute['bg_dossier']).Trim() }
+    if ($Brute.ContainsKey('bg_coalition') -and (($Brute['bg_coalition'] -ceq 'blue') -or ($Brute['bg_coalition'] -ceq 'red'))) { $r.Coalition = [string]$Brute['bg_coalition'] }
+    if ($Brute.ContainsKey('bg_psql') -and ($Brute['bg_psql'] -is [string])) { $r.Psql = ([string]$Brute['bg_psql']).Trim() }
+    return $r
+}
+
+function Test-CheminAbsoluBg {
+    param([string]$Chemin)
+    # un chemin absolu, comme l'envoi le comprend pour bg_dossier et bg_psql : lecteur ou partage reseau sous Windows, barre oblique ailleurs
+    if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { return (($Chemin -match '^[A-Za-z]:[\\/]') -or ($Chemin -match '^\\\\[^\\/]+[\\/][^\\/]+')) }
+    return $Chemin.StartsWith('/')
+}
+
+function Get-LignesBgReglages {
+    param($Ctx, $Brute)
+    # les quatre cles du calque, une ligne chacune (« Reglages en place » et l'infobulle de l'etat) : la valeur ecrite, ou « (defaut : ... ) » si la cle est absente,
+    # ou « (hors forme : defaut ...) » si elle l'est ; sans configuration lisible, les defauts.
+    $L = New-Object System.Collections.ArrayList
+    $defauts = @{ 'bg_actif' = 'false'; 'bg_dossier' = (Get-Texte $Ctx 'reg_aucun'); 'bg_coalition' = (Get-Texte $Ctx 'bg_def_coalition'); 'bg_psql' = (Get-Texte $Ctx 'bg_def_psql') }
+    foreach ($cle in 'bg_actif', 'bg_dossier', 'bg_coalition', 'bg_psql') {
+        if (($null -eq $Brute) -or (-not $Brute.ContainsKey($cle))) { $val = (Get-Texte $Ctx 'reg_defaut' @($defauts[$cle])) }
+        elseif (($cle -eq 'bg_actif') -and ($Brute[$cle] -isnot [bool])) { $val = (Get-Texte $Ctx 'reg_hors_forme' @((Format-ValeurReglage $Brute[$cle]), 'false')) }
+        elseif (($cle -eq 'bg_coalition') -and (-not (($Brute[$cle] -ceq 'blue') -or ($Brute[$cle] -ceq 'red')))) { $val = (Get-Texte $Ctx 'reg_hors_forme' @((Format-ValeurReglage $Brute[$cle]), $defauts[$cle])) }
+        else { $val = (Format-ValeurReglage $Brute[$cle]) }
+        $null = $L.Add($cle.PadRight(20) + ' : ' + $val)
+    }
+    return @($L.ToArray())
+}
+
+function Save-ReglagesBg {
+    param($Ctx, [bool]$Actif, [string]$Dossier, [string]$Coalition)
+    # ecrit bg_actif, bg_dossier et bg_coalition dans readyroom_envoi.json par le chemin de Save-ReglagesMaj : Set-ValeurJsonTexte (le reste du texte n'est
+    # ni relu ni reformate), fichier a cote (readyroom_envoi.json.tmp) valide par Get-ConfigurationEnvoi, relu, puis File.Replace. Rien n'est ecrit si la
+    # configuration d'origine ne se lit pas. Coalition : '', blue ou red ('' laisse bg_coalition comme il est). Dossier : vide, ou un chemin absolu.
+    $res = New-Resultat
+    $L = $res.Lignes
+    $Dossier = ([string]$Dossier).Trim()
+    if (($Coalition -ne '') -and ($Coalition -cne 'blue') -and ($Coalition -cne 'red')) { $null = $L.Add((Get-Texte $Ctx 'bg_reglages_refus')); return $res }
+    if (($Dossier.Length -gt 0) -and (-not (Test-CheminAbsoluBg -Chemin $Dossier))) { $null = $L.Add((Get-Texte $Ctx 'bg_reglages_relatif')); return $res }
+    $r = Get-ReglagesMaj -Ctx $Ctx
+    $b = $r.Brute
+    foreach ($cle in 'adresse', 'jeton', 'dossier') {
+        if (($null -eq $b) -or (-not $b.ContainsKey($cle)) -or ($b[$cle] -isnot [string]) -or (([string]$b[$cle]).Trim().Length -eq 0)) {
+            $null = $L.Add((Get-Texte $Ctx 'bg_reglages_sans_config'))
+            return $res
+        }
+    }
+    $octets = Read-OctetsPartages -Chemin $r.Config
+    if ($null -eq $octets) { $null = $L.Add((Get-Texte $Ctx 'bg_reglages_illisible')); return $res }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $actifJson = 'false'
+    if ($Actif) { $actifJson = 'true' }
+    $texte = Set-ValeurJsonTexte -Texte $utf8.GetString([byte[]]$octets) -Cle 'bg_actif' -ValeurJson $actifJson
+    if (($null -ne $texte) -and (($Dossier.Length -gt 0) -or $b.ContainsKey('bg_dossier'))) { $texte = Set-ValeurJsonTexte -Texte $texte -Cle 'bg_dossier' -ValeurJson (ConvertTo-ChaineJson $Dossier) }
+    if (($null -ne $texte) -and ($Coalition.Length -gt 0)) { $texte = Set-ValeurJsonTexte -Texte $texte -Cle 'bg_coalition' -ValeurJson ('"' + $Coalition + '"') }
+    if ($null -eq $texte) { $null = $L.Add((Get-Texte $Ctx 'bg_reglages_illisible')); return $res }
+    $tmp = $r.Config + '.tmp'
+    try {
+        [System.IO.File]::WriteAllBytes($tmp, $utf8.GetBytes($texte))
+        $null = Get-ConfigurationEnvoi -Chemin $tmp
+        $b2 = Read-ConfigurationBrute -Chemin $tmp
+        $verifie = ($null -ne $b2) -and ($b2.ContainsKey('bg_actif')) -and ($b2['bg_actif'] -is [bool]) -and ($b2['bg_actif'] -eq $Actif)
+        if ($verifie -and ($Dossier.Length -gt 0)) { $verifie = ($b2.ContainsKey('bg_dossier') -and ($b2['bg_dossier'] -ceq $Dossier)) }
+        if ($verifie -and ($Coalition.Length -gt 0)) { $verifie = ($b2.ContainsKey('bg_coalition') -and ($b2['bg_coalition'] -ceq $Coalition)) }
+        if (-not $verifie) { throw 'configuration refusee : relecture differente' }
+        foreach ($cle in 'adresse', 'jeton', 'dossier') { if ($b2[$cle] -cne $b[$cle]) { throw 'configuration refusee : un champ a change' } }
+        [System.IO.File]::Replace($tmp, $r.Config, [NullString]::Value)
+    }
+    catch {
+        $m = [string]$_.Exception.Message
+        try { if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) } } catch { }
+        $null = $L.Add((Get-Texte $Ctx 'inst_config_refusee' @((ConvertTo-MotifLisible $Ctx $m))))
+        return $res
+    }
+    $actifTxt = Get-Texte $Ctx 'non'
+    if ($Actif) { $actifTxt = Get-Texte $Ctx 'oui' }
+    $null = $L.Add((Get-Texte $Ctx 'bg_reglages_ok' @($actifTxt, $r.Config)))
+    $res.Ok = $true
+    return $res
+}
+
+function Get-CandidatsBg {
+    param($Brute, $Instance)
+    # les dossiers ou chercher Config\serverSettings.lua pour le serveur DCS de cette installation : l'instance (et la racine Saved Games) de la configuration en place, comme
+    # l'envoi ; sans configuration, l'instance choisie dans la fenetre
+    $c = @()
+    if (($null -ne $Brute) -and $Brute.ContainsKey('dossier') -and ($Brute['dossier'] -is [string])) {
+        $sg = ''
+        if ($Brute.ContainsKey('saved_games') -and ($Brute['saved_games'] -is [string])) { $sg = [string]$Brute['saved_games'] }
+        $c = @(Get-CalqueCandidatsServeur -Dossier ([string]$Brute['dossier']) -SavedGames $sg)
+    }
+    if (($c.Count -eq 0) -and ($null -ne $Instance)) { $c = @([string]$Instance.Chemin) }
+    return @($c)
+}
+
+function Get-VerifDossierBg {
+    param($Ctx, [string]$Dossier, $Brute, $Instance)
+    # C2 : la ligne sous le champ du dossier, sans aucune connexion a la base : config.json trouve et lisible, la base (<compte>@<hote>:<port>/<base>, JAMAIS le mot de passe),
+    # le serveur DCS de cette installation trouve ou non dans servers, psql trouve ou introuvable. Rend { Ligne ; Config ; Serveur ; Psql }.
+    $res = @{ Ligne = ''; Config = $false; Serveur = $false; Psql = $false }
+    if (-not (Test-ModuleCalque)) { $res.Ligne = (Get-Texte $Ctx 'bg_module_absent'); return $res }
+    $Dossier = ([string]$Dossier).Trim()
+    if ($Dossier.Length -eq 0) { $res.Ligne = (Get-Texte $Ctx 'bg_v_aucun'); return $res }
+    $parts = New-Object System.Collections.ArrayList
+    $bg = Read-BgConfig -Dossier $Dossier -AvecMdp $false
+    if ($bg.Code -eq 'dossier') { $null = $parts.Add((Get-Texte $Ctx 'bg_v_config_absent')) }
+    elseif ($bg.Code -eq 'config') { $null = $parts.Add((Get-Texte $Ctx 'bg_v_config_illisible')) }
+    elseif ($bg.Code -eq 'database') { $null = $parts.Add((Get-Texte $Ctx 'bg_v_config_ok')); $null = $parts.Add((Get-Texte $Ctx 'bg_v_database_hors')) }
+    else {
+        $res.Config = $true
+        $null = $parts.Add((Get-Texte $Ctx 'bg_v_config_ok'))
+        $null = $parts.Add((Get-Texte $Ctx 'bg_v_base' @(($bg.Compte + '@' + $bg.Hote + ':' + $bg.Port + '/' + $bg.Base))))
+    }
+    if (($bg.Code -eq '') -or ($bg.Code -eq 'database')) {
+        $sv = Get-CalqueNomServeurDcs -Candidats @(Get-CandidatsBg -Brute $Brute -Instance $Instance)
+        if (-not $sv.Ok) { $null = $parts.Add((Get-Texte $Ctx 'bg_v_serveur_inconnu')) }
+        else {
+            $trouve = $false
+            foreach ($n in @($bg.Serveurs)) { if ([string]::Equals([string]$n, [string]$sv.Nom, [System.StringComparison]::Ordinal)) { $trouve = $true; break } }
+            $res.Serveur = $trouve
+            if ($trouve) { $null = $parts.Add((Get-Texte $Ctx 'bg_v_serveur_ok' @($sv.Nom))) } else { $null = $parts.Add((Get-Texte $Ctx 'bg_v_serveur_absent' @($sv.Nom))) }
+        }
+    }
+    $psqlConf = (Get-ReglagesBgDeBrute -Brute $Brute).Psql
+    $psql = Find-CalquePsql -Configure $psqlConf
+    if ($psql.Length -gt 0) { $res.Psql = $true; $null = $parts.Add((Get-Texte $Ctx 'bg_v_psql_ok')) } else { $null = $parts.Add((Get-Texte $Ctx 'bg_v_psql_absent')) }
+    $res.Ligne = ($parts.ToArray() -join ' · ')
+    return $res
+}
+
+function Get-MotifBgLisible {
+    param($Ctx, $Lecture)
+    # le motif d'un echec de la lecture du calque, dans la langue de la fenetre (jamais le texte d'un fichier ni d'une adresse ; la premiere ligne d'erreur de psql est deja masquee)
+    $d = [string]$Lecture.Detail
+    switch ([string]$Lecture.Code) {
+        'coalition' { return (Get-Texte $Ctx 'bg_m_coalition') }
+        'dossier' { return (Get-Texte $Ctx 'bg_m_dossier') }
+        'config' { return (Get-Texte $Ctx 'bg_m_config') }
+        'database' { return (Get-Texte $Ctx 'bg_m_database') }
+        'serveur' { return (Get-Texte $Ctx 'bg_m_serveur') }
+        'psql' { return (Get-Texte $Ctx 'bg_m_psql') }
+        'connexion' { return (Get-Texte $Ctx 'bg_m_connexion' @($d)) }
+        'table' { return (Get-Texte $Ctx 'bg_m_table' @($d)) }
+        'sql' { return (Get-Texte $Ctx 'bg_m_sql' @($d)) }
+        'delai' { return (Get-Texte $Ctx 'bg_m_delai') }
+        'sortie' { return (Get-Texte $Ctx 'bg_m_sortie') }
+        'json' { return (Get-Texte $Ctx 'bg_m_json') }
+        'trop' { return (Get-Texte $Ctx 'bg_m_trop') }
+        default { return (Get-Texte $Ctx 'bg_m_autre') }
+    }
+}
+
+function Invoke-EssaiLectureBg {
+    param($Ctx, $Instance, [string]$Dossier, [string]$Coalition, $Brute)
+    # C3 : « Essayer la lecture » : la lecture et la conversion de l'envoi (readyroom_calque.ps1) jusqu'au JSON, SANS rien envoyer ni rien ecrire : « 12 dessins de la
+    # coalition bleue prets a partir (1 ignore) », ou le motif lisible de l'echec. Le JSON du calque et la sortie de psql ne sont gardes nulle part.
+    $res = New-Resultat
+    $L = $res.Lignes
+    if (-not (Test-ModuleCalque)) { $null = $L.Add((Get-Texte $Ctx 'bg_essai_echec' @((Get-Texte $Ctx 'bg_module_absent')))); return $res }
+    try {
+        $cfg = [pscustomobject]@{ BgDossier = ([string]$Dossier).Trim(); BgPsql = [string](Get-ReglagesBgDeBrute -Brute $Brute).Psql }
+        $lec = Get-CalqueLecture -Cfg $cfg -Cote $Coalition -Candidats @(Get-CandidatsBg -Brute $Brute -Instance $Instance)
+        if ($lec.Ok) {
+            $nomCoal = Get-Texte $Ctx 'bg_coal_bleue'
+            if ($Coalition -ceq 'red') { $nomCoal = Get-Texte $Ctx 'bg_coal_rouge' }
+            if ($lec.Objets -eq 0) { $ligne = Get-Texte $Ctx 'bg_essai_zero' @($nomCoal) }
+            elseif ($lec.Objets -eq 1) { $ligne = Get-Texte $Ctx 'bg_essai_un' @($nomCoal) }
+            else { $ligne = Get-Texte $Ctx 'bg_essai_n' @($lec.Objets, $nomCoal) }
+            if ($lec.Ignores -eq 1) { $ligne += ' ' + (Get-Texte $Ctx 'bg_ign_un') }
+            elseif ($lec.Ignores -gt 1) { $ligne += ' ' + (Get-Texte $Ctx 'bg_ign_n' @($lec.Ignores)) }
+            $null = $L.Add($ligne)
+            $res.Ok = $true
+        }
+        else { $null = $L.Add((Get-Texte $Ctx 'bg_essai_echec' @((Get-MotifBgLisible -Ctx $Ctx -Lecture $lec)))) }
+    }
+    catch { $null = $L.Add((Get-Texte $Ctx 'bg_essai_echec' @((Get-Texte $Ctx 'bg_m_autre')))) }
+    return $res
+}
+
 function Test-PrecedenteExiste {
     param($Ctx)
     return [System.IO.File]::Exists([System.IO.Path]::Combine($Ctx.Paquet, 'maj', 'precedente', 'manifeste.json'))
@@ -2076,10 +2312,11 @@ function Get-LignesReglagesEnPlace {
         return @($L.ToArray())
     }
     $null = $L.Add('')
-    $defauts = @{ 'purge_jours' = '30'; 'stable_min' = '15'; 'borne_extinction_s' = '90'; 'maj_mode' = 'prevenir'; 'maj_pilotage' = 'false' }
+    $defauts = @{ 'purge_jours' = '30'; 'stable_min' = '15'; 'borne_extinction_s' = '90'; 'maj_mode' = 'prevenir'; 'maj_pilotage' = 'false'
+        'bg_actif' = 'false'; 'bg_dossier' = (Get-Texte $Ctx 'reg_aucun'); 'bg_coalition' = (Get-Texte $Ctx 'bg_def_coalition'); 'bg_psql' = (Get-Texte $Ctx 'bg_def_psql') }
     $dossier = ''
     if ($b.ContainsKey('dossier') -and ($b['dossier'] -is [string])) { $dossier = [string]$b['dossier'] }
-    foreach ($cle in 'adresse', 'jeton', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s', 'maj_mode', 'maj_pilotage') {
+    foreach ($cle in 'adresse', 'jeton', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s', 'maj_mode', 'maj_pilotage', 'bg_actif', 'bg_dossier', 'bg_coalition', 'bg_psql') {
         if (-not $b.ContainsKey($cle)) {
             if ($cle -eq 'saved_games') { $val = (Get-ValeurSavedGamesAffichee -Ctx $Ctx -SavedGames '' -Dossier $dossier) }
             elseif ($defauts.ContainsKey($cle)) { $val = (Get-Texte $Ctx 'reg_defaut' @($defauts[$cle])) }
@@ -2094,8 +2331,11 @@ function Get-LignesReglagesEnPlace {
         elseif (($cle -eq 'maj_mode') -and (-not (($b[$cle] -ceq 'prevenir') -or ($b[$cle] -ceq 'automatique')))) {
             $val = (Get-Texte $Ctx 'reg_hors_forme' @((Format-ValeurReglage $b[$cle]), 'prevenir'))
         }
-        elseif (($cle -eq 'maj_pilotage') -and ($b[$cle] -isnot [bool])) {
+        elseif ((($cle -eq 'maj_pilotage') -or ($cle -eq 'bg_actif')) -and ($b[$cle] -isnot [bool])) {
             $val = (Get-Texte $Ctx 'reg_hors_forme' @((Format-ValeurReglage $b[$cle]), 'false'))
+        }
+        elseif (($cle -eq 'bg_coalition') -and (-not (($b[$cle] -ceq 'blue') -or ($b[$cle] -ceq 'red')))) {
+            $val = (Get-Texte $Ctx 'reg_hors_forme' @((Format-ValeurReglage $b[$cle]), (Get-Texte $Ctx 'bg_def_coalition')))
         }
         else { $val = (Format-ValeurReglage $b[$cle]) }
         $null = $L.Add($cle.PadRight(20) + ' : ' + $val)

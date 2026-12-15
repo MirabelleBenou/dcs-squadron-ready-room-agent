@@ -1,5 +1,5 @@
 <#
-readyroom_envoi.ps1 -- v1.3.0 -- 13 decembre 2026
+readyroom_envoi.ps1 -- v1.4.0 -- 15 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :
@@ -14,6 +14,10 @@ Version 1.3.0 : a la fin d'une passe (au plus une fois par heure, et apres toute
 quelle version de l'agent est designee ; il ne telecharge et n'installe qu'une release officielle (adresse construite par le code, SHA-256
 donne par la Ready Room), selon les reglages locaux maj_mode et maj_pilotage : tout cela est dans readyroom_maj.ps1 (voir la notice).
 Il n'ecrit alors aussi que sous <paquet>\maj\ et les fichiers de l'agent.
+Version 1.4.0 : si le calque Battleground est active (bg_actif, eteint par defaut), apres les .rrlog et avant la mise a jour (mode periodique seulement),
+il lit les dessins de DCS Battleground dans la base de DCSServerBot (psql, en lecture seule), les convertit et les envoie a la Ready Room, a
+l'adresse de la configuration dont le dernier segment rrlog devient battleground : tout cela est dans readyroom_calque.ps1. Il n'ecrit alors aussi que
+calque\etat.json (a cote de lui). Une panne du calque est une ligne au journal et rien d'autre.
 
 Usage : powershell.exe -NoProfile -ExecutionPolicy Bypass -File readyroom_envoi.ps1 [-Config <chemin>] [-Mode periodique|extinction]
 Codes de sortie : 0 passe faite (meme si des envois ont echoue, ou si une autre passe tient le verrou) ; 2 configuration refusee ;
@@ -40,6 +44,8 @@ $script:JournalEnPanne = $false
 $script:Envoyes = 0
 $script:MajDispo = $false
 $script:MajErreurChargement = ''
+$script:CalqueDispo = $false
+$script:CalqueErreurChargement = ''
 $script:DossierScript = $PSScriptRoot
 if ([string]::IsNullOrEmpty($script:DossierScript)) { $script:DossierScript = Split-Path -Parent $MyInvocation.MyCommand.Path }
 if ([string]::IsNullOrEmpty($Config)) { $Config = Join-Path $script:DossierScript 'readyroom_envoi.json' }
@@ -129,6 +135,28 @@ function Get-ConfigurationEnvoi {
     $majPilotage = $false
     $p = $c.PSObject.Properties['maj_pilotage']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
+    # bg_actif, bg_dossier, bg_coalition et bg_psql (facultatifs, version 1.4.0) : le calque Battleground, eteint par defaut ; une valeur hors forme vaut le defaut
+    # (calque eteint, rien ne part) : le calque ne refuse jamais la configuration. bg_dossier et bg_psql : des chemins absolus.
+    $bgActif = $false
+    $p = $c.PSObject.Properties['bg_actif']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $bgActif = [bool]$p.Value }
+    $bgDossier = ''
+    $p = $c.PSObject.Properties['bg_dossier']
+    if (($null -ne $p) -and ($p.Value -is [string]) -and ($p.Value.Trim().Length -gt 0)) {
+        $b = $p.Value.Trim()
+        if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { $absoluB = ($b -match '^[A-Za-z]:[\\/]') -or ($b -match '^\\\\[^\\/]+[\\/][^\\/]+') } else { $absoluB = $b.StartsWith('/') }
+        if ($absoluB) { $bgDossier = $b }
+    }
+    $bgCoalition = ''
+    $p = $c.PSObject.Properties['bg_coalition']
+    if (($null -ne $p) -and ($p.Value -is [string]) -and (($p.Value -ceq 'blue') -or ($p.Value -ceq 'red'))) { $bgCoalition = [string]$p.Value }
+    $bgPsql = ''
+    $p = $c.PSObject.Properties['bg_psql']
+    if (($null -ne $p) -and ($p.Value -is [string]) -and ($p.Value.Trim().Length -gt 0)) {
+        $b = $p.Value.Trim()
+        if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { $absoluB = ($b -match '^[A-Za-z]:[\\/]') -or ($b -match '^\\\\[^\\/]+[\\/][^\\/]+') } else { $absoluB = $b.StartsWith('/') }
+        if ($absoluB) { $bgPsql = $b }
+    }
     return [pscustomobject]@{
         Adresse     = $a
         Jeton       = $res['jeton']
@@ -139,6 +167,10 @@ function Get-ConfigurationEnvoi {
         BorneS      = $nombres['borne_extinction_s']
         MajMode     = $majMode
         MajPilotage = $majPilotage
+        BgActif     = $bgActif
+        BgDossier   = $bgDossier
+        BgCoalition = $bgCoalition
+        BgPsql      = $bgPsql
     }
 }
 
@@ -564,6 +596,29 @@ function Invoke-EtapeMaj {
     catch { Write-Journal 'maj' ('erreur : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ', rien n est change') }
 }
 
+function Invoke-EtapeCalque {
+    param($Cfg)
+    # le calque Battleground, apres les .rrlog et avant la mise a jour : jamais une erreur ici ne change le code de sortie, les marqueurs ni la mise a jour.
+    # Calque eteint (le defaut) : rien, pas une ligne au journal.
+    try {
+        if (-not $Cfg.BgActif) { return }
+        # le calque Battleground (version 1.4.0) : son code est a cote, dans readyroom_calque.ps1 ; il ne se charge qu'ici (apres les .rrlog, mode periodique, calque
+        # actif) : eteint, ou a l'extinction, le script fait exactement ce qu'il faisait avant ; s'il ne se charge pas, l'envoi continue sans lui
+        try {
+            . (Join-Path $script:DossierScript 'readyroom_calque.ps1')
+            $script:CalqueJournal = { param($t) Write-Journal 'calque' $t }
+            $script:CalqueDispo = $true
+        }
+        catch { $script:CalqueErreurChargement = (Get-ErreurInterne -Ex $_.Exception).GetType().Name }
+        if (-not $script:CalqueDispo) {
+            Write-Journal 'calque' ('calque indisponible : readyroom_calque.ps1 ne se charge pas (' + $script:CalqueErreurChargement + ')')
+            return
+        }
+        Invoke-Calque -Cfg $Cfg -Paquet (Split-Path -Parent $script:DossierScript) -DossierEtat (Join-Path $script:DossierScript 'calque')
+    }
+    catch { Write-Journal 'calque' ('erreur : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ', rien n est envoye') }
+}
+
 function Invoke-Envoi {
     try { $cfg = Get-ConfigurationEnvoi -Chemin $Config }
     catch {
@@ -593,7 +648,10 @@ function Invoke-Envoi {
             return
         }
         Invoke-Passe -Cfg $cfg
-        if ($script:Mode -eq 'periodique') { Invoke-EtapeMaj -Cfg $cfg }
+        if ($script:Mode -eq 'periodique') {
+            Invoke-EtapeCalque -Cfg $cfg
+            Invoke-EtapeMaj -Cfg $cfg
+        }
         $script:CodeSortie = 0
     }
     finally { $verrou.Dispose() }

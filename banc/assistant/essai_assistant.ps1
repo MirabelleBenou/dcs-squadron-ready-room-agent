@@ -62,6 +62,11 @@ try {
                 $r = @{ lignes = @($x | ForEach-Object { Hide-JetonSortie $_ $j }); clair = (Test-ContientJeton ($x -join "`n") $j) }
             }
             'mention' { $r = Get-MentionPilotage -Ctx $ctx }
+            # version 1.4.0 : le calque Battleground
+            'bg_lire' { $x = Get-ReglagesBgDeBrute -Brute (Get-ReglagesMaj -Ctx $ctx).Brute; $r = @{ Actif = $x.Actif; Dossier = $x.Dossier; Coalition = $x.Coalition; Psql = $x.Psql } }
+            'bg_ecrire' { $r = Convert-Resultat (Save-ReglagesBg -Ctx $ctx -Actif ([bool]$op.actif) -Dossier ([string](Get-Opt $op 'dossier' '')) -Coalition ([string](Get-Opt $op 'coalition' ''))) }
+            'bg_verif' { $x = Get-VerifDossierBg -Ctx $ctx -Dossier ([string]$op.dossier) -Brute (Get-ReglagesMaj -Ctx $ctx).Brute -Instance $inst; $r = @{ ligne = $x.Ligne; config = $x.Config; serveur = $x.Serveur; psql = $x.Psql } }
+            'bg_essai' { $r = Convert-Resultat (Invoke-EssaiLectureBg -Ctx $ctx -Instance $inst -Dossier ([string]$op.dossier) -Coalition ([string](Get-Opt $op 'coalition' '')) -Brute (Get-ReglagesMaj -Ctx $ctx).Brute) }
             'fenetre' {
                 foreach ($texteFonction in (Import-FonctionsFenetre -Chemin (Join-Path $assistant 'assistant.ps1') -Noms $script:NomsFonctionsFenetre)) { . ([scriptblock]::Create($texteFonction)) }
                 foreach ($texteFonction in (Import-FonctionsFenetre -Chemin (Join-Path $assistant 'assistant.ps1') -Noms @('Update-Fenetre'))) { . ([scriptblock]::Create($texteFonction.Replace('function Update-Fenetre', 'function Update-FenetreReelle'))) }

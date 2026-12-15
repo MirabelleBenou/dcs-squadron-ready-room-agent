@@ -1,4 +1,4 @@
-# Banc de l'assistant (version 1.3.2) : les fonctions de la FENETRE (assistant.ps1) jouees sans Windows.
+# Banc de l'assistant (version 1.4.0) : les fonctions de la FENETRE (assistant.ps1) jouees sans Windows.
 # Charge par essai_assistant.ps1 (point-virgule : dot-source) pour l'operation « fenetre ». Pas de WinForms : les controles sont des objets factices
 # (Text, Enabled, Checked...) ; les fonctions jouees sont les VRAIES, extraites de assistant.ps1 par l'arbre syntaxique (le fichier n'est jamais execute).
 # Les fonctions qui touchent WinForms (mesure d'un texte, relance des etats, des textes, des geste) sont remplacees par des doublures ci-dessous.
@@ -42,7 +42,9 @@ function Get-TacheEnvoi { param([string]$Nom) $script:NbTache++; return (& $scri
 function Get-ConfigurationEnvoi { param([string]$Chemin) $script:NbValidation++; return (& $script:OrigValidation -Chemin $Chemin) }
 
 $script:NomsFonctionsFenetre = @('T', 'Update-AideJeton', 'Update-BoutonOeil', 'Set-EtatJetonAffiche', 'Set-JetonAffiche', 'Switch-JetonAffiche', 'Update-ReglagesLus', 'Update-ReglagesMajFenetre',
-    'Update-EtatListeMaj', 'Invoke-ChangementPilotage', 'Save-ReglagesDepuisFenetre', 'Set-LangueFenetre', 'Show-Lignes')
+    'Update-EtatListeMaj', 'Invoke-ChangementPilotage', 'Save-ReglagesDepuisFenetre', 'Set-LangueFenetre', 'Show-Lignes',
+    'Update-EtatCadreBg', 'Update-VerifDossierBg', 'Update-ReglagesBgFenetre', 'Get-CoalitionBgChoisie', 'Save-ReglagesBgDepuisFenetre', 'Invoke-ChangementBg', 'Invoke-ChoixDossierBg',
+    'Invoke-EssaiBgDepuisFenetre')
 
 function Initialize-FenetreFactice {
     param($Ctx)
@@ -62,6 +64,16 @@ function Initialize-FenetreFactice {
     $script:ListeMaj = New-Faux @{ Items = (New-Object System.Collections.ArrayList); SelectedIndex = 0; Enabled = $true }
     $script:CaseMajPilotage = New-Faux @{ Checked = $false }
     $script:MentionPilotage = New-Faux @{ Text = ''; Visible = $false }
+    # le cadre « Dessins de Battleground » (1.4.0) : les controles factices que les vraies fonctions de la fenetre lisent et posent
+    $script:EnBgReglages = $false
+    $script:BruteBg = $null
+    $script:CaseBg = New-Faux @{ Checked = $false; Enabled = $true }
+    $script:ChampBgDossier = New-Faux @{ Text = ''; Enabled = $true }
+    $script:BtnBgParcourir = New-Faux @{ Enabled = $true }
+    $script:RadioBgBleue = New-Faux @{ Checked = $false; Enabled = $true }
+    $script:RadioBgRouge = New-Faux @{ Checked = $false; Enabled = $true }
+    $script:BtnBgEssayer = New-Faux @{ Enabled = $true }
+    $script:LigneBgVerif = New-Faux @{ Text = '' }
     $script:Resultat = New-Faux @{ Text = ''; SelectionStart = 0 }
     Add-Member -InputObject $script:Resultat -MemberType ScriptMethod -Name ScrollToCaret -Value { } -Force
     $script:Infobulles = New-Object System.Collections.ArrayList
@@ -94,6 +106,16 @@ function Get-ObservationFenetre {
         liste_active = [bool]$script:ListeMaj.Enabled
         liste_index = [int]$script:ListeMaj.SelectedIndex
         liste_valeurs = @($script:ListeMaj.Items | ForEach-Object { [string]$_ })
+        bg_case = [bool]$script:CaseBg.Checked
+        bg_dossier = [string]$script:ChampBgDossier.Text
+        bg_case_actif = [bool]$script:CaseBg.Enabled
+        bg_champ_actif = [bool]$script:ChampBgDossier.Enabled
+        bg_parcourir_actif = [bool]$script:BtnBgParcourir.Enabled
+        bg_bleue = [bool]$script:RadioBgBleue.Checked
+        bg_rouge = [bool]$script:RadioBgRouge.Checked
+        bg_radios_actifs = [bool]($script:RadioBgBleue.Enabled -and $script:RadioBgRouge.Enabled)
+        bg_essayer_actif = [bool]$script:BtnBgEssayer.Enabled
+        bg_verif = [string]$script:LigneBgVerif.Text
         pilotage = [bool]$script:CaseMajPilotage.Checked
         mention = [string]$script:MentionPilotage.Text
         mention_visible = [bool]$script:MentionPilotage.Visible
@@ -122,6 +144,13 @@ function Invoke-EtapeFenetre {
         'saisir' { $script:ChampJeton.Text = [string]$Etape.texte }
         'pilotage' { $script:CaseMajPilotage.Checked = [bool]$Etape.coche; Invoke-ChangementPilotage }
         'liste' { $script:ListeMaj.SelectedIndex = [int]$Etape.index }      # un choix de la liste (le clic rend Save-ReglagesDepuisFenetre)
+        'bg_case' { $script:CaseBg.Checked = [bool]$Etape.coche; Invoke-ChangementBg }
+        'bg_coalition' {
+            if ([string]$Etape.coalition -eq 'red') { $script:RadioBgRouge.Checked = $true; $script:RadioBgBleue.Checked = $false } else { $script:RadioBgBleue.Checked = $true; $script:RadioBgRouge.Checked = $false }
+            Save-ReglagesBgDepuisFenetre
+        }
+        'bg_dossier' { $script:ChampBgDossier.Text = [string]$Etape.texte; Invoke-ChoixDossierBg }
+        'bg_essayer' { Invoke-EssaiBgDepuisFenetre }
         'liste_choisie' { $script:ListeMaj.SelectedIndex = [int]$Etape.index; Save-ReglagesDepuisFenetre }
         'infobulles' {
             # ce que Update-Fenetre pose : le detail et les faits de la fenetre, de chaque etat, plus l'aide de l'oeil

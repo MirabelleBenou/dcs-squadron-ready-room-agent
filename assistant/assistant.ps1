@@ -1,5 +1,5 @@
 ﻿<#
-assistant.ps1 -- assistant de l'agent Ready Room -- v1.3.2 -- 14 décembre 2026
+assistant.ps1 -- assistant de l'agent Ready Room -- v1.4.0 -- 15 décembre 2026
 La fenetre (WinForms de Windows PowerShell 5.1) : une COUCHE MINCE. Aucune regle de detection, d'etat, d'installation, de
 sonde, de passe, de desinstallation ni de diagnostic n'est ecrite ici : tout est dans noyau.ps1, que ce fichier charge et dont
 il affiche ce qu'il rend. Les textes sont dans textes.ps1.
@@ -113,7 +113,7 @@ function New-Bouton {
     # Invoke-DessinBouton (active ou non) ; sa position et sa largeur, par Set-PositionBoutons, sur le texte de la langue courante.
     param([string]$Cle, [bool]$Gras)
     $b = New-Object System.Windows.Forms.Button
-    $b.Location = New-Object System.Drawing.Point(16, 684)
+    $b.Location = New-Object System.Drawing.Point(16, 824)
     $b.Size = New-Object System.Drawing.Size(120, 32)
     $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $b.UseVisualStyleBackColor = $false
@@ -287,6 +287,7 @@ function Update-ReglagesMajFenetre {
     }
     finally { $script:EnMajReglages = $false }
     Update-EtatListeMaj
+    Update-ReglagesBgFenetre -Brute $r.Brute
 }
 
 function Update-ReglagesLus {
@@ -321,6 +322,137 @@ function Save-ReglagesDepuisFenetre {
         [void](Update-Fenetre)
         Show-Lignes $r.Lignes
     }
+}
+
+function Get-TailleClient {
+    # la taille de la zone utile : la hauteur du contenu, sans depasser l'ecran (la fenetre defile : AutoScroll) ; quand elle defile, la largeur gagne celle de l'ascenseur
+    param([int]$Contenu)
+    $max = [System.Windows.Forms.Screen]::FromControl($script:Form).WorkingArea.Height - 90
+    if ($max -lt 640) { $max = 640 }
+    if ($Contenu -le $max) { return (New-Object System.Drawing.Size(800, $Contenu)) }
+    return (New-Object System.Drawing.Size((800 + [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth), $max))
+}
+
+function Invoke-DessinCadreBg {
+    # le cadre « Dessins de Battleground » : trait fin et lisere or de 4 px a gauche, comme le cadre des etats (sans les filets)
+    param($Ctl, $E)
+    $c = $script:Charte
+    $g = $E.Graphics
+    $trait = New-Object System.Drawing.Pen($c.Trait, [single]1)
+    $g.DrawRectangle($trait, 0, 0, ($Ctl.ClientSize.Width - 1), ($Ctl.ClientSize.Height - 1))
+    $trait.Dispose()
+    $or = New-Object System.Drawing.SolidBrush($c.Or)
+    $g.FillRectangle($or, 0, 0, 4, $Ctl.ClientSize.Height)
+    $or.Dispose()
+}
+
+function Set-PositionBoutonsBg {
+    # « Parcourir… » (a droite du champ) et « Essayer la lecture » (a droite de la rangee de la coalition) : le texte mesure, plus 24 px de marge (au moins 74 px)
+    foreach ($def in @(@($script:BtnBgParcourir, 758, 53), @($script:BtnBgEssayer, 758, 103))) {
+        $b = $def[0]
+        $w = [System.Windows.Forms.TextRenderer]::MeasureText($b.Text, $b.Font).Width + 24
+        if ($w -lt 74) { $w = 74 }
+        $b.Width = $w
+        $b.Left = $def[1] - $w
+        $b.Invalidate()
+    }
+    $script:ChampBgDossier.Width = [Math]::Max(120, ($script:BtnBgParcourir.Left - 6 - $script:ChampBgDossier.Left))
+}
+
+function Update-EtatCadreBg {
+    # C1 : le champ du dossier, « Parcourir… », le choix de la coalition et « Essayer la lecture » sont grises tant que la case est decochee
+    # sans le module du calque, tout le cadre est grise, la case comprise
+    $module = Test-ModuleCalque
+    $script:CaseBg.Enabled = $module
+    $actif = ([bool]$script:CaseBg.Checked) -and $module
+    $script:ChampBgDossier.Enabled = $actif
+    $script:BtnBgParcourir.Enabled = $actif
+    $script:RadioBgBleue.Enabled = $actif
+    $script:RadioBgRouge.Enabled = $actif
+    $script:BtnBgEssayer.Enabled = ($actif -and (-not $script:EnGeste))
+}
+
+function Update-VerifDossierBg {
+    # C2 : la ligne sous le champ, a chaque choix du dossier et a chaque actualisation : config.json, la base sans mot de passe, le serveur DCS, psql ; aucune connexion a la base
+    $v = Get-VerifDossierBg -Ctx $script:Ctx -Dossier ([string]$script:ChampBgDossier.Text) -Brute $script:BruteBg -Instance $script:Instance
+    $script:LigneBgVerif.Text = [string]$v.Ligne
+}
+
+function Update-ReglagesBgFenetre {
+    # le cadre « Dessins de Battleground » relu de la configuration en place (sans declencher son enregistrement) : la case, le dossier, la coalition (aucune au depart)
+    param($Brute)
+    $script:BruteBg = $Brute
+    $r = Get-ReglagesBgDeBrute -Brute $Brute
+    $script:EnBgReglages = $true
+    try {
+        $script:CaseBg.Checked = [bool]$r.Actif
+        $script:ChampBgDossier.Text = [string]$r.Dossier
+        $script:RadioBgBleue.Checked = ($r.Coalition -ceq 'blue')
+        $script:RadioBgRouge.Checked = ($r.Coalition -ceq 'red')
+    }
+    finally { $script:EnBgReglages = $false }
+    Update-EtatCadreBg
+    Update-VerifDossierBg
+}
+
+function Get-CoalitionBgChoisie {
+    if ($script:RadioBgBleue.Checked) { return 'blue' }
+    if ($script:RadioBgRouge.Checked) { return 'red' }
+    return ''
+}
+
+function Save-ReglagesBgDepuisFenetre {
+    # C4 : la case, le choix de la coalition ou le dossier viennent de changer : ecrits par Save-ReglagesBg (le chemin de Save-ReglagesMaj)
+    if ($script:EnBgReglages -or $script:EnGeste) { return }
+    $actif = [bool]$script:CaseBg.Checked
+    $dossier = [string]$script:ChampBgDossier.Text
+    $coalition = Get-CoalitionBgChoisie
+    Invoke-Geste {
+        $r = Save-ReglagesBg -Ctx $script:Ctx -Actif $actif -Dossier $dossier -Coalition $coalition
+        [void](Update-Fenetre)
+        Show-Lignes $r.Lignes
+    }
+}
+
+function Invoke-ChangementBg {
+    # la case « Envoyer les dessins de Battleground... » vient de changer : le cadre se grise ou se reactive tout de suite, puis le choix est ecrit
+    if (-not $script:EnBgReglages) { Update-EtatCadreBg }
+    Save-ReglagesBgDepuisFenetre
+}
+
+function Invoke-ChoixDossierBg {
+    # le dossier vient d'etre choisi (« Parcourir… », ou le champ qui perd le focus) : la ligne de verification, et l'ecriture s'il a change
+    if ($script:EnBgReglages -or $script:EnGeste) { return }
+    $actuel = [string](Get-ReglagesBgDeBrute -Brute $script:BruteBg).Dossier
+    if (([string]$script:ChampBgDossier.Text).Trim() -cne $actuel) { Save-ReglagesBgDepuisFenetre }
+    else { Update-VerifDossierBg }
+}
+
+function Invoke-EssaiBgDepuisFenetre {
+    # C3 : « Essayer la lecture » : la lecture et la conversion de l'envoi, sans rien envoyer ni rien ecrire
+    if ($script:EnGeste) { return }
+    $dossier = [string]$script:ChampBgDossier.Text
+    $coalition = Get-CoalitionBgChoisie
+    Invoke-Geste {
+        $r = Invoke-EssaiLectureBg -Ctx $script:Ctx -Instance $script:Instance -Dossier $dossier -Coalition $coalition -Brute $script:BruteBg
+        Show-Lignes $r.Lignes
+    }
+}
+
+function Show-ParcourirBg {
+    # « Parcourir… » : le selecteur de dossier de Windows
+    $d = New-Object System.Windows.Forms.FolderBrowserDialog
+    $d.Description = (T 'bg_parcourir_titre')
+    $d.ShowNewFolderButton = $false
+    $depart = ([string]$script:ChampBgDossier.Text).Trim()
+    if (($depart.Length -gt 0) -and [System.IO.Directory]::Exists($depart)) { $d.SelectedPath = $depart }
+    try {
+        if ($d.ShowDialog($script:Form) -eq [System.Windows.Forms.DialogResult]::OK) {
+            $script:ChampBgDossier.Text = [string]$d.SelectedPath
+            Invoke-ChoixDossierBg
+        }
+    }
+    finally { $d.Dispose() }
 }
 
 function New-BoutonSimple {
@@ -525,6 +657,7 @@ function Update-Textes {
     Set-PositionLiens
     Set-PositionBoutons
     Set-PositionBoutonsMaj
+    Set-PositionBoutonsBg
     Update-Credit
     Update-Selecteur
 }
@@ -545,7 +678,7 @@ function Update-Credit {
     $script:Credit.Height = $lignes * $hauteur
     $pied = 52 + (($lignes - 1) * $hauteur)
     $script:Pied.Height = $pied
-    $script:Form.ClientSize = New-Object System.Drawing.Size(800, (868 + $pied))
+    $script:Form.ClientSize = Get-TailleClient -Contenu (1008 + $pied)
 }
 
 # ------------------------------------------------------------------ la marque : police, insigne (fichiers a cote du script)
@@ -747,6 +880,7 @@ function Invoke-Geste {
     $script:EnGeste = $true
     foreach ($b in $script:Boutons) { $b.Enabled = $false }
     foreach ($b in $script:BoutonsMaj) { $b.Enabled = $false }
+    $script:BtnBgEssayer.Enabled = $false
     $script:Form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
     $script:Resultat.Text = (T 'ui_attente')
     $script:Form.Refresh()
@@ -758,6 +892,7 @@ function Invoke-Geste {
         foreach ($b in $script:Boutons) { $b.Enabled = $true }
         if ($null -eq $script:Instance) { foreach ($b in @($script:BtnInstaller, $script:BtnTester, $script:BtnPasse, $script:BtnDesinstaller)) { $b.Enabled = $false } }
         Set-EtatBoutonsMaj
+        Update-EtatCadreBg
     }
 }
 
@@ -850,6 +985,8 @@ function Show-Fenetre {
     $script:Boutons = @()
     $script:BoutonsMaj = @()
     $script:EnMajReglages = $false
+    $script:EnBgReglages = $false
+    $script:BruteBg = $null
     $script:JetonAffiche = $false
     $script:CheminConfig = ''
     $script:Textuels = @()
@@ -866,7 +1003,7 @@ function Show-Fenetre {
     $script:Form.Font = [System.Drawing.SystemFonts]::MessageBoxFont
     $script:Form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
     $script:Form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Dpi
-    $script:Form.ClientSize = New-Object System.Drawing.Size(800, 920)
+    $script:Form.ClientSize = New-Object System.Drawing.Size(800, 1060)
     $script:Form.AutoScroll = $true
     $script:Form.BackColor = $c.Papier
     $script:Form.ForeColor = $c.Texte
@@ -1025,6 +1162,55 @@ function Show-Fenetre {
     $script:MentionPilotage.UseMnemonic = $false
     $script:MentionPilotage.Visible = $false
 
+    # ---- le calque Battleground (version 1.4.0) : un cadre sous la rangee de la mise a jour ; les boutons d'action, le resultat et le pied sont descendus de 140 px
+    $script:CadreBg = New-Object System.Windows.Forms.Panel
+    $script:CadreBg.Location = New-Object System.Drawing.Point(16, 686)
+    $script:CadreBg.Size = New-Object System.Drawing.Size(768, 132)
+    $script:CadreBg.BackColor = $c.Carte
+    $script:CadreBg.Add_Paint({ param($s, $e) Invoke-DessinCadreBg $s $e })
+    $script:Form.Controls.Add($script:CadreBg)
+    $titreBg = New-Etiquette '' 14 6 500 18 $true $script:CadreBg
+    Set-CleTexte $titreBg 'bg_cadre'
+    $script:CaseBg = New-Object System.Windows.Forms.CheckBox
+    $script:CaseBg.Checked = $false
+    $script:CaseBg.AutoSize = $true
+    $script:CaseBg.BackColor = $c.Carte
+    $script:CaseBg.Location = New-Object System.Drawing.Point(14, 28)
+    $script:CadreBg.Controls.Add($script:CaseBg)
+    Set-CleTexte $script:CaseBg 'bg_case'
+    $eBgDossier = New-Etiquette '' 14 57 160 20 $false $script:CadreBg
+    Set-CleTexte $eBgDossier 'bg_etiq_dossier'
+    $script:ChampBgDossier = New-Object System.Windows.Forms.TextBox
+    $script:ChampBgDossier.Location = New-Object System.Drawing.Point(178, 54)
+    $script:ChampBgDossier.Size = New-Object System.Drawing.Size(496, 24)
+    $script:ChampBgDossier.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $script:ChampBgDossier.BackColor = $c.Blanc
+    $script:CadreBg.Controls.Add($script:ChampBgDossier)
+    $script:BtnBgParcourir = New-BoutonSimple $script:CadreBg 676 53 82 26 $false
+    Set-CleTexte $script:BtnBgParcourir 'bg_parcourir'
+    $script:LigneBgVerif = New-Etiquette '' 14 82 744 16 $false $script:CadreBg
+    $script:LigneBgVerif.ForeColor = $c.Gris
+    $script:LigneBgVerif.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8)
+    $script:LigneBgVerif.UseMnemonic = $false
+    $eBgCoalition = New-Etiquette '' 14 106 160 20 $false $script:CadreBg
+    Set-CleTexte $eBgCoalition 'bg_etiq_coalition'
+    $script:RadioBgBleue = New-Object System.Windows.Forms.RadioButton
+    $script:RadioBgBleue.AutoSize = $true
+    $script:RadioBgBleue.Checked = $false
+    $script:RadioBgBleue.BackColor = $c.Carte
+    $script:RadioBgBleue.Location = New-Object System.Drawing.Point(178, 104)
+    $script:CadreBg.Controls.Add($script:RadioBgBleue)
+    Set-CleTexte $script:RadioBgBleue 'bg_bleue'
+    $script:RadioBgRouge = New-Object System.Windows.Forms.RadioButton
+    $script:RadioBgRouge.AutoSize = $true
+    $script:RadioBgRouge.Checked = $false
+    $script:RadioBgRouge.BackColor = $c.Carte
+    $script:RadioBgRouge.Location = New-Object System.Drawing.Point(262, 104)
+    $script:CadreBg.Controls.Add($script:RadioBgRouge)
+    Set-CleTexte $script:RadioBgRouge 'bg_rouge'
+    $script:BtnBgEssayer = New-BoutonSimple $script:CadreBg 618 100 140 28 $false
+    Set-CleTexte $script:BtnBgEssayer 'bg_essayer'
+
     # ---- les boutons : le premier, plein bleu nuit et or ; les autres bordes de bleu nuit
     $script:BtnInstaller = New-Bouton 'installer' $true
     $script:BtnTester = New-Bouton 'tester' $false
@@ -1034,7 +1220,7 @@ function Show-Fenetre {
     $script:BtnActualiser = New-Bouton 'actualiser' $false
     $script:Form.AcceptButton = $script:BtnInstaller
 
-    $lr = New-Etiquette '' 16 728 400 22 $false
+    $lr = New-Etiquette '' 16 868 400 22 $false
     $lr.Font = New-PoliceMarque 17
     $lr.UseCompatibleTextRendering = $true
     $lr.ForeColor = $c.Nuit
@@ -1046,13 +1232,13 @@ function Show-Fenetre {
     $script:Resultat.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $script:Resultat.BackColor = $c.Blanc
     $script:Resultat.Font = New-Object System.Drawing.Font('Consolas', 9)
-    $script:Resultat.Location = New-Object System.Drawing.Point(16, 752)
+    $script:Resultat.Location = New-Object System.Drawing.Point(16, 892)
     $script:Resultat.Size = New-Object System.Drawing.Size(768, 104)
     $script:Form.Controls.Add($script:Resultat)
 
     # ---- le pied : trois liens or, la ligne de credit dessous
     $script:Pied = New-Object System.Windows.Forms.Panel
-    $script:Pied.Location = New-Object System.Drawing.Point(0, 868)
+    $script:Pied.Location = New-Object System.Drawing.Point(0, 1008)
     $script:Pied.Size = New-Object System.Drawing.Size(800, 52)
     $script:Pied.BackColor = $c.Nuit
     $script:Form.Controls.Add($script:Pied)
@@ -1155,6 +1341,12 @@ function Show-Fenetre {
     $script:BtnOeil.Add_Click({ Switch-JetonAffiche })
     $script:ListeMaj.Add_SelectedIndexChanged({ Save-ReglagesDepuisFenetre })
     $script:CaseMajPilotage.Add_CheckedChanged({ Invoke-ChangementPilotage })
+    $script:CaseBg.Add_CheckedChanged({ Invoke-ChangementBg })
+    $script:RadioBgBleue.Add_CheckedChanged({ param($s, $e) if ($s.Checked) { Save-ReglagesBgDepuisFenetre } })
+    $script:RadioBgRouge.Add_CheckedChanged({ param($s, $e) if ($s.Checked) { Save-ReglagesBgDepuisFenetre } })
+    $script:ChampBgDossier.Add_Validated({ Invoke-ChoixDossierBg })
+    $script:BtnBgParcourir.Add_Click({ Show-ParcourirBg })
+    $script:BtnBgEssayer.Add_Click({ Invoke-EssaiBgDepuisFenetre })
     $script:EnMajListe = $false
     $script:ListeInstances.Add_SelectedIndexChanged({
             if ($script:EnMajListe) { return }

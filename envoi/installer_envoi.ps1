@@ -1,5 +1,5 @@
 <#
-installer_envoi.ps1 -- v1.3.0 -- 13 decembre 2026
+installer_envoi.ps1 -- v1.4.0 -- 15 decembre 2026
 Enregistre (ou retire) la tache planifiee Windows "ReadyRoom - envoi", qui lance readyroom_envoi.ps1 au demarrage de
 Windows puis toutes les 5 minutes. A lancer UNE FOIS, dans un PowerShell ouvert EN ADMINISTRATEUR, depuis le dossier ou
 vous avez pose envoi\ :
@@ -109,6 +109,28 @@ function Get-ConfigurationEnvoi {
     $majPilotage = $false
     $p = $c.PSObject.Properties['maj_pilotage']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
+    # bg_actif, bg_dossier, bg_coalition et bg_psql (facultatifs, version 1.4.0) : le calque Battleground, eteint par defaut ; une valeur hors forme vaut le defaut
+    # (calque eteint, rien ne part) : le calque ne refuse jamais la configuration. bg_dossier et bg_psql : des chemins absolus.
+    $bgActif = $false
+    $p = $c.PSObject.Properties['bg_actif']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $bgActif = [bool]$p.Value }
+    $bgDossier = ''
+    $p = $c.PSObject.Properties['bg_dossier']
+    if (($null -ne $p) -and ($p.Value -is [string]) -and ($p.Value.Trim().Length -gt 0)) {
+        $b = $p.Value.Trim()
+        if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { $absoluB = ($b -match '^[A-Za-z]:[\\/]') -or ($b -match '^\\\\[^\\/]+[\\/][^\\/]+') } else { $absoluB = $b.StartsWith('/') }
+        if ($absoluB) { $bgDossier = $b }
+    }
+    $bgCoalition = ''
+    $p = $c.PSObject.Properties['bg_coalition']
+    if (($null -ne $p) -and ($p.Value -is [string]) -and (($p.Value -ceq 'blue') -or ($p.Value -ceq 'red'))) { $bgCoalition = [string]$p.Value }
+    $bgPsql = ''
+    $p = $c.PSObject.Properties['bg_psql']
+    if (($null -ne $p) -and ($p.Value -is [string]) -and ($p.Value.Trim().Length -gt 0)) {
+        $b = $p.Value.Trim()
+        if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { $absoluB = ($b -match '^[A-Za-z]:[\\/]') -or ($b -match '^\\\\[^\\/]+[\\/][^\\/]+') } else { $absoluB = $b.StartsWith('/') }
+        if ($absoluB) { $bgPsql = $b }
+    }
     return [pscustomobject]@{
         Adresse     = $a
         Jeton       = $res['jeton']
@@ -119,6 +141,10 @@ function Get-ConfigurationEnvoi {
         BorneS      = $nombres['borne_extinction_s']
         MajMode     = $majMode
         MajPilotage = $majPilotage
+        BgActif     = $bgActif
+        BgDossier   = $bgDossier
+        BgCoalition = $bgCoalition
+        BgPsql      = $bgPsql
     }
 }
 

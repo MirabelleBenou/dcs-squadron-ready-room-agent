@@ -23,6 +23,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y lua5.1
 
+      - name: Install the Upload bench dependencies (mgrs reference library, PostgreSQL binaries)
+        run: |
+          python3 -m pip install mgrs
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+            sudo apt-get install -y postgresql
+          fi
+          ls -d /usr/lib/postgresql/*/bin
+
       - name: Versions
         run: |
           python3 --version

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Banc de l'assistant (versions 0.2.1 à 0.2.3, puis 1.1.0) : joue chaque scenario et imprime le tableau.
+"""Banc de l'assistant (versions 0.2.1 à 0.2.3, puis 1.1.0 ; le calque Battleground en 1.4.0) : joue chaque scenario et imprime le tableau.
 
 Usage : python3 -B portes_assistant.py            (PWSH = chemin de pwsh, par defaut `pwsh`)
 
@@ -32,6 +32,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(ici), "envoi"))
 from faux_serveur import FauxServeur  # noqa: E402
 sys.path.insert(0, ici)
 import masques_temps  # noqa: E402     # addendum 4 : le seul fragment dependant de l'instant dans la comparaison des diagnostics
+sys.path.insert(0, os.path.join(os.path.dirname(ici), "envoi"))
+import fixtures_battleground as fxb  # noqa: E402      # 1.4.0 : les lignes de Battleground (la lecture que le faux psql rend), aux noms neutres
+import reference_bg as refbg  # noqa: E402
+import pg_banc  # noqa: E402   # (le mot de passe repérable du banc)
 
 RACINE = os.environ.get("AGENT_RACINE") or os.path.dirname(os.path.dirname(ici))     # AGENT_RACINE=<copie> : jouer une autre copie (mutations)
 PWSH = os.environ.get("PWSH") or "pwsh"
@@ -73,7 +77,8 @@ def sha256_fichier(chemin):
 _MJ_REPO = json.loads(lire(os.path.join(RACINE, "maj.json"), "r"))
 VER_PAQUET = _MJ_REPO["noyau"]                                                    # ex. 1.3.1
 VER_SUIV = ".".join(VER_PAQUET.split(".")[:2] + [str(int(VER_PAQUET.split(".")[2]) + 1)])      # le patch suivant : la « nouvelle » version simulee
-VER_PREC = ".".join(VER_PAQUET.split(".")[:2] + [str(int(VER_PAQUET.split(".")[2]) - 1)])      # le patch precedent (pour les ecarts de version)
+_VUES = re.findall(r"(?m)^## RRA-V(\d+\.\d+\.\d+)", lire(os.path.join(RACINE, "CHANGELOG.md"), "r"))
+VER_PREC = _VUES[_VUES.index(VER_PAQUET) + 1]      # la version publiee avant (section suivante du CHANGELOG), pour les ecarts de version
 
 
 def rel(p, base):
@@ -1556,12 +1561,15 @@ fonctions = set()
 for f in FICHIERS_ASSISTANT:
     fonctions |= set(ASTS[f]["fonctions"])
 MODULE_MAJ = os.path.join(RACINE, "envoi", "readyroom_maj.ps1")      # 1.3.0 : le module commun a l'envoi et a l'assistant ; ses propres interdits : banc/envoi/portes_maj.py
-fonctions |= set(ast(MODULE_MAJ)["fonctions"]) | {"Get-ErreurInterne"}
+MODULE_CALQUE = os.path.join(RACINE, "envoi", "readyroom_calque.ps1")      # 1.4.0 : la lecture et la conversion du calque, communes a l'envoi et a l'assistant ; ses propres interdits : banc/envoi/portes_envoi.py
+fonctions |= set(ast(MODULE_MAJ)["fonctions"]) | set(ast(MODULE_CALQUE)["fonctions"]) | {"Get-ErreurInterne"}
 hors = sorted({c for f in FICHIERS_ASSISTANT for c in ASTS[f]["commandes"] if c not in OK_CMD and c not in fonctions and c != "<dynamique>"})
 dyn = sorted({f for f in FICHIERS_ASSISTANT if "<dynamique>" in ASTS[f]["commandes"]})
-ok_i = not trouve and not hors
-ajoute("interdits", "ni Invoke-Expression, ni téléchargement, ni Set-ExecutionPolicy, ni écriture au registre ou à la stratégie de groupe ; Register-ScheduledTask et Unregister-ScheduledTask absents d'assistant/",
-       f"motifs interdits : {trouve or 'aucun'} ; commandes hors liste : {hors or 'aucune'} ; appels dynamiques (& $x) : {dyn or 'aucun'} ; Register/Unregister-ScheduledTask dans assistant/ : "
+# 1.4.0 : l'assistant lit et convertit le calque (« Essayer la lecture »), il ne l'envoie jamais : ni Send-Calque, ni Invoke-Calque dans assistant/ (sa seule requete reseau reste la sonde)
+envoie = [f"{n} : {mm.group(0)}" for n, t_ in tout.items() for mm in re.finditer(r"Send-Calque|Invoke-Calque\b", t_)]
+ok_i = not trouve and not hors and not envoie
+ajoute("interdits", "ni Invoke-Expression, ni téléchargement, ni Set-ExecutionPolicy, ni écriture au registre ou à la stratégie de groupe ; Register-ScheduledTask et Unregister-ScheduledTask absents d'assistant/ ; l'assistant ne contient ni Send-Calque, ni Invoke-Calque (il lit le calque, il ne l'envoie jamais)",
+       f"motifs interdits : {trouve or 'aucun'} ; envoi du calque : {envoie or 'aucun'} ; commandes hors liste : {hors or 'aucune'} ; appels dynamiques (& $x) : {dyn or 'aucun'} ; Register/Unregister-ScheduledTask dans assistant/ : "
        f"{any(re.search(r'(Un)?[Rr]egister-ScheduledTask', t_) for t_ in tout.values())}", ok_i)
 
 # ================================================================== presse-papiers (version 0.2.2)
@@ -1587,7 +1595,7 @@ ajoute("crédit", "la ligne d'attribution de la LICENSE (avec l'adresse du dép�
        credit_textes and credit_fenetre and credit_diag)
 
 # ================================================================== intouchables
-INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/readyroom_maj.ps1", "maj.json", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
+INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/readyroom_maj.ps1", "envoi/readyroom_calque.ps1", "maj.json", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
 sha_base = json.load(open(os.path.join(ici, "sha256_base.json"), encoding="utf-8")) if os.path.exists(os.path.join(ici, "sha256_base.json")) else {}
 src = sorted(f for f in os.listdir(os.path.join(RACINE, "banc", "src")))
 ecarts_i = []
@@ -1948,6 +1956,12 @@ def cles_lignes(lignes_):
     return d
 
 
+def dfl_bg(T_):
+    """les quatre cles du calque (1.4.0) d'une configuration qui ne les porte pas : chacune dit sa valeur par defaut"""
+    d = lambda x: T_["reg_defaut"].replace("{0}", x)
+    return {"bg_actif": d("false"), "bg_dossier": d(T_["reg_aucun"]), "bg_coalition": d(T_["bg_def_coalition"]), "bg_psql": d(T_["bg_def_psql"])}
+
+
 cas = []
 for lg in ("fr", "en"):
     T_ = fr_ if lg == "fr" else en_
@@ -1961,7 +1975,7 @@ for lg in ("fr", "en"):
     r_, err = lire_lignes(mm, lg)
     d = cles_lignes(r_["lignes"]) if r_ else {}
     attendu = {"adresse": cfg_j["adresse"], "jeton": BUL + JETON[-4:], "dossier": cfg_j["dossier"], "saved_games": mm.sg, "purge_jours": "45", "stable_min": "10",
-               "borne_extinction_s": "60", "maj_mode": "automatique", "maj_pilotage": "true"}
+               "borne_extinction_s": "60", "maj_mode": "automatique", "maj_pilotage": "true", **dfl_bg(T_)}
     cas.append((f"{lg} : toutes les clés, le jeton masqué", r_ is not None and d == attendu and r_["lignes"][0] == T_["reg_fichier"].replace("{0}", cfg_p) and r_["clair"] is False, f"{d} ; première ligne {r_ and r_['lignes'][0]!r} ; {err or ''}"))
     r_, err = lire_lignes(mm, lg, clair=True)
     d = cles_lignes(r_["lignes"]) if r_ else {}
@@ -1974,7 +1988,7 @@ for lg in ("fr", "en"):
     r_, err = lire_lignes(mm, lg)
     d = cles_lignes(r_["lignes"]) if r_ else {}
     attendu = {"adresse": cfg_j["adresse"], "jeton": BUL + JETON[-4:], "dossier": cfg_j["dossier"], "saved_games": dfl(mm.sg), "purge_jours": dfl("30"), "stable_min": dfl("15"),
-               "borne_extinction_s": dfl("90"), "maj_mode": dfl("prevenir"), "maj_pilotage": dfl("false")}
+               "borne_extinction_s": dfl("90"), "maj_mode": dfl("prevenir"), "maj_pilotage": dfl("false"), **dfl_bg(T_)}
     cas.append((f"{lg} : configuration de la 1.2.0 (sans maj_*, sans saved_games) : les défauts", r_ is not None and d == attendu, f"{d}"))
     # maj_mode hors forme, maj_pilotage hors forme : dit, avec le défaut qui s'applique
     mm = monde_maj(lg, maj_mode="toujours", maj_pilotage="oui")
@@ -1982,6 +1996,18 @@ for lg in ("fr", "en"):
     d = cles_lignes(r_["lignes"]) if r_ else {}
     cas.append((f"{lg} : valeurs hors forme", r_ is not None and d.get("maj_mode") == T_["reg_hors_forme"].replace("{0}", "toujours").replace("{1}", "prevenir")
                 and d.get("maj_pilotage") == T_["reg_hors_forme"].replace("{0}", "oui").replace("{1}", "false"), f"{d.get('maj_mode')} ; {d.get('maj_pilotage')}"))
+    # les clés du calque (1.4.0) posées : leur valeur ; hors forme : dit, avec le défaut qui s'applique
+    bgd, bgp = os.path.join(tempfile.gettempdir(), "bg-du-banc"), os.path.join(tempfile.gettempdir(), "psql-du-banc")
+    mm = monde_maj(lg, bg_actif=True, bg_dossier=bgd, bg_coalition="red", bg_psql=bgp)
+    r_, err = lire_lignes(mm, lg)
+    d = cles_lignes(r_["lignes"]) if r_ else {}
+    cas.append((f"{lg} : clés du calque posées", r_ is not None and d.get("bg_actif") == "true" and d.get("bg_dossier") == bgd and d.get("bg_coalition") == "red"
+                and d.get("bg_psql") == bgp, f"{ {k: v for k, v in d.items() if k.startswith('bg_')} }"))
+    mm = monde_maj(lg, bg_actif="oui", bg_coalition="verte")
+    r_, err = lire_lignes(mm, lg)
+    d = cles_lignes(r_["lignes"]) if r_ else {}
+    cas.append((f"{lg} : clés du calque hors forme", r_ is not None and d.get("bg_actif") == T_["reg_hors_forme"].replace("{0}", "oui").replace("{1}", "false")
+                and d.get("bg_coalition") == T_["reg_hors_forme"].replace("{0}", "verte").replace("{1}", T_["bg_def_coalition"]), f"{d.get('bg_actif')} ; {d.get('bg_coalition')}"))
     # sans configuration lisible : le motif lisible
     for nom, contenu, motif in (("absente", None, T_["motif_fichier_absent"]), ("illisible", b"{", T_["motif_json"]), ("pas un objet", b"[1]", T_["motif_json"])):
         mm = monde_maj(lg)
@@ -2013,6 +2039,10 @@ for lg in ("fr", "en"):
                 and T_["fait_maj_reglages"].replace("{0}", "automatique").replace("{1}", oui) in ff and T_["fait_config"].replace("{0}", cfg_p) in ff and T_["fait_jeton_present"] not in ff
                 and not any(JETON in x for x in ff) and T_["fait_adresse"].replace("{0}", cfg_j["adresse"]) in ff and T_["fait_dossier"].replace("{0}", cfg_j["dossier"]) in ff,
                 f"{ff}"))
+    # 1.4.0 : l'infobulle de la ligne « Envoi » liste aussi les quatre clés du calque, avec « (défaut : ... ) » pour une clé absente
+    lignes_bg = [x for x in ff if x.startswith("bg_")]
+    cas.append((f"{lg} : infobulle « Envoi » : les quatre clés du calque, par défaut", s_["ok"] and sorted(k.split(" : ")[0].strip() for k in lignes_bg) == ["bg_actif", "bg_coalition", "bg_dossier", "bg_psql"]
+                and all(v in "".join(lignes_bg) for v in dfl_bg(T_).values()), f"{lignes_bg}"))
     # le diagnostic ne change pas : « présent (jamais affiché) », ni jeton masqué, ni racine
     cas.append((f"{lg} : les faits du diagnostic sont ceux d'avant", T_["fait_jeton_present"] in fd and not any(BUL in x for x in fd)
                 and fd == [T_["fait_config"].replace("{0}", cfg_p), T_["fait_adresse"].replace("{0}", cfg_j["adresse"]), T_["fait_dossier"].replace("{0}", cfg_j["dossier"]), T_["fait_jeton_present"]], f"{fd}"))
@@ -2177,13 +2207,322 @@ if base:
            all(ident.values()) and all(a >= 1 and a == b for a, b in masque_vu.values()) and avant_d["fr"][0] == 0 and avant_d["en"][0] == 0 and len(apres_d["fr"][1]) > 20 and all(len(x[1]) > 1 and x[1][1] == CREDIT for x in apres_d.values())
            and sha256_fichier(os.path.join(base, "assistant", "assistant.ps1")) != sha256_fichier(os.path.join(RACINE, "assistant", "assistant.ps1")))
 else:
-    ajoute("diagnostic : identique à la base", f"-Diagnostic comparé à celui du commit de base {BASE_SHA[:7]}", d_base, False)
+    ajoute("diagnostic : identique à la base", f"-Diagnostic comparé à celui de la base (arbre {BASE_ARBRE[:7]}, commits {', '.join(c[:7] for c in BASE_COMMITS)})", d_base + " : ce banc a besoin d'un dépôt git qui connaît l'un de ces commits (git fetch origin), ou d'AGENT_BASE=<dossier de la base>", False)
 
 # addendum 4 : le masque de l'âge, sous un décalage d'horloge simulé de part et d'autre d'une minute (les deux diagnostics à 3 h 00 et 3 h 01 passent ; une vraie différence échoue)
 essais_t = masques_temps.essai()
 ajoute("diagnostic : horloge", "deux diagnostics séparés par un changement de minute (3 h 00 / 3 h 01, fr et en) comparés égaux ; un âge hors de 3 h 00 à 3 h 05, une autre ligne ou une autre valeur reste une différence",
        f"{sum(1 for _, v in essais_t if v)}/{len(essais_t)} cas : " + " ; ".join(n for n, v in essais_t if not v) if not all(v for _, v in essais_t) else f"{len(essais_t)}/{len(essais_t)} cas OK",
        all(v for _, v in essais_t))
+
+# ================================================================== version 1.4.0 : le calque Battleground (C1 a C4)
+# L'assistant verifie le dossier de Battleground (C2), « Essaie la lecture » (C3), ecrit les reglages (C4) et montre le cadre (C1). Le faux psql du banc rend une lecture toute
+# faite (les lignes de la fixture, sans base : la vraie base est celle de banc/envoi/portes_calque.py) et note ce qu'il recoit. Le mot de passe repérable du banc ne doit
+# apparaitre dans aucune sortie : ni la ligne de verification, ni le resultat, ni le journal, ni un fichier ecrit.
+MDP, MDP_URL = pg_banc.MDP_COMPTE, pg_banc.MDP_COMPTE_URL
+JETONS_A_CHERCHER.update({MDP, MDP_URL, "MdpBanc-", "postgres://"})
+FAUX_PSQL_SRC = os.path.join(ENVOI_BANC, "faux_psql.py")
+SERV = fxb.SERVEUR
+FIX_BG = fxb.construire()
+
+
+def lecture_toute_faite(f=FIX_BG, serveur=SERV, ids_geo=None):
+    """Ce que psql imprimerait pour ce serveur (le json_build_object du module) : les lignes de la fixture."""
+    geo, mis = fxb.lignes_serveur(f, serveur)
+    if ids_geo is not None:          # seulement ces lignes de geometrie (aucune mission)
+        geo = [r for r in geo if r[0] in ids_geo]
+        mis = []
+    idm = {r[0] for r in mis}
+    corps = {"geometry": [{"id": i, "time": t, "data": d} for (i, _s, d, t) in sorted(geo, key=lambda r: r[0])],
+             "missions": [{"id": i, "time": t, "data": d} for (i, _s, d, t) in sorted(mis, key=lambda r: r[0])],
+             "tasks": [{"id": i, "id_mission": im, "data": d} for (i, im, d) in sorted(f["taches"], key=lambda r: r[0]) if im in idm]}
+    return (json.dumps(corps, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def monde_bg(langue="fr", dossier=True, lua=True, psql=True, mode="sortie", config_bg=None, nom_serveur=SERV, lecture=None, texte_erreur="", **cfg):
+    """Un monde d'assistant avec un dossier de Battleground (config.json), serverSettings.lua dans l'instance, un faux psql et sa lecture toute faite."""
+    mm = Monde(langue=langue)
+    mm.hook_en_place()
+    os.makedirs(os.path.join(mm.inst_chemin(), "Logs", "ReadyRoom"), exist_ok=True)
+    mm.bg = os.path.join(mm.racine, "bg")
+    mm.cp = os.path.join(mm.ctrl, "psql")           # sous ctrl : hors de l'audit des fichiers
+    os.makedirs(mm.bg)
+    os.makedirs(mm.cp)
+    mm.psql = os.path.join(mm.racine, "bin", "psql")
+    os.makedirs(os.path.dirname(mm.psql))
+    shutil.copy(FAUX_PSQL_SRC, mm.psql)
+    os.chmod(mm.psql, os.stat(mm.psql).st_mode | 0o111)
+    ecrire(os.path.join(mm.cp, "lecture.json"), lecture if lecture is not None else lecture_toute_faite(serveur=nom_serveur))
+    reglage = {"mode": mode, "fichier": os.path.join(mm.cp, "lecture.json"), "texte": texte_erreur}
+    with open(os.path.join(mm.cp, "mode.json"), "w", encoding="utf-8") as f:
+        json.dump(reglage, f)
+    cfgbg = config_bg if config_bg is not None else {"database": "postgres://%s:%s@127.0.0.1:5432/%s" % (pg_banc.COMPTE, MDP_URL, pg_banc.BASE),
+                                                     "servers": [{"dcsname": "Un autre serveur"}, {"dcsname": nom_serveur}]}
+    if cfgbg is not False:
+        ecrire(os.path.join(mm.bg, "config.json"), cfgbg if isinstance(cfgbg, bytes) else json.dumps(cfgbg, ensure_ascii=False).encode("utf-8"))
+    if lua:
+        ecrire(os.path.join(mm.inst_chemin(), "Config", "serverSettings.lua"), ('cfg = {\n    ["name"] = "%s",\n    ["port"] = 10308,\n}\n' % nom_serveur.replace("\\", "\\\\").replace('"', '\\"')).encode("utf-8"))
+    c = {}
+    if dossier:
+        c["bg_dossier"] = mm.bg
+    if psql:
+        c["bg_psql"] = mm.psql
+    c.update(cfg)
+    mm.config_paquet(**c)
+    mm.tache()
+    mm.processus(("DCS_server", 2 * H))
+    mm.env_extra["RR_FAUX_PSQL"] = mm.cp
+    return mm
+
+
+def appels_psql(mm):
+    p = os.path.join(mm.cp, "appels.jsonl")
+    return [json.loads(l) for l in open(p, encoding="utf-8")] if os.path.exists(p) else []
+
+
+def config_texte(mm):
+    return lire(os.path.join(mm.paquet, "envoi", "readyroom_envoi.json"), "r")
+
+
+def sans_mdp(*textes):
+    return not any(("MdpBanc" in t_ or MDP in t_ or MDP_URL in t_ or "postgres://" in t_) for t_ in textes)
+
+
+ATT_BLEU, IGN_BLEU = refbg.attendu(FIX_BG, SERV, "blue")
+ATT_ROUGE, IGN_ROUGE = refbg.attendu(FIX_BG, SERV, "red")
+NB_BLEU, NB_ROUGE = len(ATT_BLEU), len(ATT_ROUGE)
+
+
+def phrase_essai(T_, n, coalition, ign):
+    nom = T_["bg_coal_bleue"] if coalition == "blue" else T_["bg_coal_rouge"]
+    if n == 0:
+        t_ = T_["bg_essai_zero"].replace("{0}", nom)
+    elif n == 1:
+        t_ = T_["bg_essai_un"].replace("{0}", nom)
+    else:
+        t_ = T_["bg_essai_n"].replace("{0}", str(n)).replace("{1}", nom)
+    if ign == 1:
+        t_ += " " + T_["bg_ign_un"]
+    elif ign > 1:
+        t_ += " " + T_["bg_ign_n"].replace("{0}", str(ign))
+    return t_
+
+
+# ---- C2 : la verification du dossier, en une ligne, sans mot de passe, sans connexion a la base
+cas, vus = [], []
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    mm = monde_bg(lg)
+    s_, d_, brut_ = mm.jouer([{"op": "bg_verif", "dossier": mm.bg, "instance": "DCS.server"}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"ligne": "", "config": False, "serveur": False, "psql": False}
+    vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+    base_att = "%s@127.0.0.1:5432/%s" % (pg_banc.COMPTE, pg_banc.BASE)
+    cas.append((f"{lg} : tout est là : config.json, la base sans mot de passe, le serveur DCS dans servers, psql", s_["ok"] and r_["config"] and r_["serveur"] and r_["psql"]
+                and T_["bg_v_config_ok"] in r_["ligne"] and T_["bg_v_base"].replace("{0}", base_att) in r_["ligne"] and T_["bg_v_serveur_ok"].replace("{0}", SERV) in r_["ligne"]
+                and T_["bg_v_psql_ok"] in r_["ligne"] and "\n" not in r_["ligne"], r_["ligne"]))
+    cas.append((f"{lg} : psql n'est pas lancé, aucune connexion à la base (le faux psql n'a rien reçu)", not appels_psql(mm) and not d_, f"{len(appels_psql(mm))} appel(s), fichiers changés {len(d_)}"))
+    pire = [("dossier vide", dict(), "", T_["bg_v_aucun"], None),
+            ("dossier sans config.json", dict(config_bg=False), None, T_["bg_v_config_absent"], None),
+            ("config.json illisible", dict(config_bg=b"{pas du json"), None, T_["bg_v_config_illisible"], None),
+            ("sans clé database", dict(config_bg={"servers": [{"dcsname": SERV}]}), None, T_["bg_v_database_hors"], None),
+            ("database d'une autre forme (mysql://)", dict(config_bg={"database": "mysql://u:%s@h/b" % MDP_URL, "servers": [{"dcsname": SERV}]}), None, T_["bg_v_database_hors"], None),
+            ("le serveur DCS n'est pas dans servers", dict(config_bg={"database": "postgres://u:%s@h/b" % MDP_URL, "servers": [{"dcsname": "Un autre"}]}), None, T_["bg_v_serveur_absent"].replace("{0}", SERV), None),
+            ("serverSettings.lua absent", dict(lua=False), None, T_["bg_v_serveur_inconnu"], None),
+            ("psql introuvable", dict(psql=False), None, T_["bg_v_psql_absent"], None)]
+    for nom, kw, dossier, morceau, _ in pire:
+        mm2 = monde_bg(lg, **kw)
+        s2, d2, brut2 = mm2.jouer([{"op": "bg_verif", "dossier": mm2.bg if dossier is None else dossier, "instance": "DCS.server"}])
+        r2 = s2["sorties"][0]["r"] if s2["ok"] else {"ligne": "?"}
+        vus.append(brut2 + json.dumps(s2, ensure_ascii=False))
+        cas.append((f"{lg} : {nom}", s2["ok"] and morceau in r2["ligne"] and not appels_psql(mm2), r2["ligne"]))
+cas.append(("jamais le mot de passe ni l'adresse database, dans aucune ligne", sans_mdp(*vus), ""))
+TEXTE_VU.extend(vus)
+ajoute("calque : vérification du dossier (C2)", "une ligne sous le champ : config.json trouvé et lisible, la base sous la forme <compte>@<hôte>:<port>/<base> sans mot de passe, le serveur DCS de cette instance trouvé ou non dans servers, psql trouvé ou « psql introuvable » ; dossier vide, sans config.json, config.json illisible, sans clé database, database d'une autre forme, serveur absent de servers, serverSettings.lua absent, psql introuvable : chacun le dit ; aucune connexion à la base (psql n'est pas lancé) ; fr et en ; jamais le mot de passe ni l'adresse database",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2][:200]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- C3 : « Essayer la lecture » : B2 a B4 sans rien envoyer ni rien ecrire
+cas, vus = [], []
+srv_c3 = serveur()
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    for cote, att_n, att_i in (("blue", NB_BLEU, IGN_BLEU), ("red", NB_ROUGE, IGN_ROUGE)):
+        mm = monde_bg(lg, adresse=srv_c3.adresse)
+        s_, d_, brut_ = mm.jouer([{"op": "bg_essai", "dossier": mm.bg, "coalition": cote, "instance": "DCS.server"}])
+        r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": False, "Lignes": ["?"]}
+        vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+        a_ = appels_psql(mm)
+        cas.append((f"{lg} : coalition {cote} : le compte, avec les ignorés", s_["ok"] and r_["Ok"] and r_["Lignes"] == [phrase_essai(T_, att_n, cote, att_i)], f"{r_['Lignes']} (attendu {att_n} objets, {att_i} ignorés)"))
+        cas.append((f"{lg} : coalition {cote} : rien d'écrit sur le disque, un seul psql, le mot de passe dans son environnement seul",
+                    not d_ and len(a_) == 1 and a_[0]["pg"].get("PGPASSWORD") == MDP and MDP not in " ".join(a_[0]["argv"]) and MDP_URL not in " ".join(a_[0]["argv"]) and MDP not in a_[0]["entree"]
+                    and a_[0]["pg"].get("PGOPTIONS") == "-c default_transaction_read_only=on", f"fichiers changés {sorted(d_)} ; appels {len(a_)}"))
+    # un seul dessin et un ignoré (singulier), aucun dessin (calque vide), aucune coalition choisie
+    mm = monde_bg(lg, adresse=srv_c3.adresse, lecture=lecture_toute_faite(ids_geo=(101, 111)))
+    s_, d_, brut_ = mm.jouer([{"op": "bg_essai", "dossier": mm.bg, "coalition": "blue", "instance": "DCS.server"}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Lignes": ["?"]}
+    vus.append(brut_)
+    sub, sub_ign = refbg.attendu(dict(FIX_BG, geometrie=[r for r in FIX_BG["geometrie"] if r[0] in (101, 111)], missions=[], taches=[]), SERV, "blue")
+    cas.append((f"{lg} : un dessin et un ignoré : le singulier", (len(sub), sub_ign) == (1, 1) and r_["Lignes"] == [phrase_essai(T_, 1, "blue", 1)], f"{r_['Lignes']} (référence : {len(sub)} objet, {sub_ign} ignoré)"))
+    mm = monde_bg(lg, adresse=srv_c3.adresse, lecture=lecture_toute_faite(ids_geo=()))
+    s_, d_, brut_ = mm.jouer([{"op": "bg_essai", "dossier": mm.bg, "coalition": "blue", "instance": "DCS.server"}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Lignes": ["?"]}
+    vus.append(brut_)
+    cas.append((f"{lg} : aucun dessin : un calque vide partirait", r_["Lignes"] == [phrase_essai(T_, 0, "blue", 0)], f"{r_['Lignes']}"))
+    echecs = [("aucune coalition choisie", dict(), "", T_["bg_m_coalition"], False),
+              ("dossier sans config.json", dict(config_bg=False), "blue", T_["bg_m_dossier"], False),
+              ("config.json illisible", dict(config_bg=b"{x"), "blue", T_["bg_m_config"], False),
+              ("sans clé database", dict(config_bg={"servers": []}), "blue", T_["bg_m_database"], False),
+              ("serveur DCS absent de servers", dict(config_bg={"database": "postgres://u:p@h/b", "servers": [{"dcsname": "x"}]}), "blue", T_["bg_m_serveur"], False),
+              ("psql introuvable", dict(psql=False), "blue", T_["bg_m_psql"], False),
+              ("psql qui sort en erreur (le mot de passe dans son texte)", dict(mode="erreur", texte_erreur='psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL: password authentication failed for user "' + pg_banc.COMPTE + '" ' + MDP + " " + MDP_URL), "blue",
+               T_["bg_m_connexion"].replace(" ({0})", "").replace("({0})", ""), True),
+              ("table absente", dict(mode="erreur", texte_erreur='ERROR:  relation "bg_task" does not exist'), "blue", T_["bg_m_table"].replace(" ({0})", "").replace("({0})", ""), True),
+              ("une sortie illisible", dict(lecture=b"pas du json\n"), "blue", T_["bg_m_json"], False)]
+    for nom, kw, cote, morceau, avec_detail in echecs:
+        mm = monde_bg(lg, adresse=srv_c3.adresse, **kw)
+        s_, d_, brut_ = mm.jouer([{"op": "bg_essai", "dossier": mm.bg, "coalition": cote, "instance": "DCS.server"}])
+        r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": True, "Lignes": ["?"]}
+        vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+        ligne = " ".join(r_["Lignes"])
+        cas.append((f"{lg} : échec « {nom} » : le motif lisible", s_["ok"] and not r_["Ok"] and ligne.startswith(T_["bg_essai_echec"].replace("{0}", "")) and morceau.rstrip(".") in ligne and not d_, ligne[:160]))
+cas.append(("rien n'est parti : le faux serveur de la Ready Room n'a reçu aucune requête (ni calque, ni .rrlog)", not srv_c3.recus, f"{len(srv_c3.recus)} requête(s)"))
+cas.append(("jamais le mot de passe ni l'adresse database, dans aucune sortie", sans_mdp(*vus), ""))
+TEXTE_VU.extend(vus)
+srv_c3.arreter()
+ajoute("calque : « Essayer la lecture » (C3)", "la lecture et la conversion de l'envoi, sans rien envoyer : « 66 dessins de la coalition bleue prêts à partir (6 ignorés) » (les nombres de la conversion de référence, fr et en, bleu et rouge, singulier, aucun dessin), ou le motif lisible (aucune coalition, dossier, config.json, database, serveur DCS, psql introuvable, erreur de psql, table absente, sortie illisible) ; rien d'écrit sur le disque, aucune requête vers la Ready Room, un seul psql (mot de passe dans son environnement seul, base en lecture seule) ; jamais le mot de passe",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2][:200]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- C4 : l'ecriture des reglages (le chemin de Save-ReglagesMaj), et leur reprise a l'installation
+cas = []
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    mm = monde_bg(lg, dossier=False, psql=False)
+    avant_t = config_texte(mm)
+    s_, d_, _ = mm.jouer([{"op": "bg_ecrire", "actif": True, "dossier": mm.bg, "coalition": "blue", "instance": "DCS.server"}, {"op": "bg_lire"}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": False, "Lignes": []}
+    apres_t = config_texte(mm)
+    j_av, j_ap = json.loads(avant_t), json.loads(apres_t)
+    prefixe = avant_t[:avant_t.rindex("}")].rstrip()
+    cas.append((f"{lg} : case cochée, dossier et coalition : écrits par insertion, le reste du texte n'est pas reformaté", s_["ok"] and r_["Ok"] and apres_t.startswith(prefixe) and apres_t.count('"bg_actif"') == 1
+                and j_ap == {**j_av, "bg_actif": True, "bg_dossier": mm.bg, "bg_coalition": "blue"} and not os.path.exists(os.path.join(mm.paquet, "envoi", "readyroom_envoi.json.tmp"))
+                and s_["sorties"][1]["r"] == {"Actif": True, "Dossier": mm.bg, "Coalition": "blue", "Psql": ""}, f"{r_['Lignes']}"))
+    s2, d2, _ = mm.jouer([{"op": "bg_ecrire", "actif": False, "dossier": mm.bg, "coalition": "", "instance": "DCS.server"}])
+    t2 = config_texte(mm)
+    cas.append((f"{lg} : décochée : seule la valeur de bg_actif change (le dossier et la coalition restent)", s2["ok"] and t2 == apres_t.replace('"bg_actif": true', '"bg_actif": false'), f"{s2['sorties'][0]['r']['Lignes']}"))
+    s3, d3, _ = mm.jouer([{"op": "bg_ecrire", "actif": True, "dossier": mm.bg, "coalition": "red", "instance": "DCS.server"}])
+    t3 = config_texte(mm)
+    cas.append((f"{lg} : la coalition change : rouge", s3["ok"] and json.loads(t3)["bg_coalition"] == "red" and json.loads(t3)["bg_actif"] is True, ""))
+    # refus : rien n'est ecrit
+    for nom, args in (("dossier relatif", {"actif": True, "dossier": "bg/dossier", "coalition": "blue"}), ("coalition inconnue", {"actif": True, "dossier": mm.bg, "coalition": "verte"})):
+        avant_r = config_texte(mm)
+        sr, dr, _ = mm.jouer([{"op": "bg_ecrire", **args, "instance": "DCS.server"}])
+        rr = sr["sorties"][0]["r"] if sr["ok"] else {"Ok": True, "Lignes": ["?"]}
+        cas.append((f"{lg} : refus « {nom} » : rien d'écrit", sr["ok"] and not rr["Ok"] and config_texte(mm) == avant_r and not dr and bool(rr["Lignes"]), f"{rr['Lignes']}"))
+    # sans configuration, ou illisible : rien n'est ecrit
+    for nom, contenu in (("sans configuration", None), ("configuration illisible", b"{pas du json")):
+        mmx = monde_bg(lg, dossier=False, psql=False)
+        pcfg = os.path.join(mmx.paquet, "envoi", "readyroom_envoi.json")
+        if contenu is None:
+            os.remove(pcfg)
+        else:
+            ecrire(pcfg, contenu)
+        av = lire(pcfg) if os.path.exists(pcfg) else None
+        sx, dx, _ = mmx.jouer([{"op": "bg_ecrire", "actif": True, "dossier": mmx.bg, "coalition": "blue", "instance": "DCS.server"}])
+        rx = sx["sorties"][0]["r"] if sx["ok"] else {"Ok": True, "Lignes": ["?"]}
+        cas.append((f"{lg} : {nom} : rien d'écrit", sx["ok"] and not rx["Ok"] and (lire(pcfg) if os.path.exists(pcfg) else None) == av and not dx, f"{rx['Lignes']}"))
+    # une reinstallation garde les cles bg_* (New-TexteConfiguration)
+    srv_i = serveur()
+    mmi = monde_bg(lg, bg_actif=True, bg_coalition="red", adresse=srv_i.adresse, purge_jours=10)
+    avant_i = json.loads(config_texte(mmi))
+    si, di, _ = mmi.jouer([{"op": "installer", "instance": "DCS.server", "adresse": srv_i.adresse, "jeton": "", "agent": True, "envoi": True}])
+    ri = si["sorties"][0]["r"] if si["ok"] else {"Ok": False, "Lignes": []}
+    apres_i = json.loads(config_texte(mmi))
+    cas.append((f"{lg} : une réinstallation garde bg_actif, bg_dossier, bg_coalition et bg_psql", si["ok"] and ri["Ok"] and all(apres_i.get(k) == avant_i.get(k) for k in ("bg_actif", "bg_dossier", "bg_coalition", "bg_psql"))
+                and apres_i["bg_actif"] is True and apres_i["purge_jours"] == 10, f"{ {k: v for k, v in apres_i.items() if k.startswith('bg_')} } {ri['Lignes'][:2]}"))
+    srv_i.arreter()
+    # une configuration sans cles bg_* ne gagne aucune cle bg_* a la reinstallation (la forme d'avant est gardee)
+    srv_i = serveur()
+    mmj = monde_bg(lg, dossier=False, psql=False, adresse=srv_i.adresse)
+    sj, dj, _ = mmj.jouer([{"op": "installer", "instance": "DCS.server", "adresse": srv_i.adresse, "jeton": "", "agent": True, "envoi": True}])
+    cas.append((f"{lg} : une configuration sans clés du calque n'en gagne pas à la réinstallation", sj["ok"] and not any(k.startswith("bg_") for k in json.loads(config_texte(mmj))), ""))
+    srv_i.arreter()
+ajoute("calque : écriture des réglages (C4)", "case, dossier et coalition s'écrivent dans readyroom_envoi.json par le chemin de Save-ReglagesMaj : insertion ou remplacement de la valeur (le reste du texte n'est pas reformaté), fichier à côté validé par Get-ConfigurationEnvoi, relu, remplacé ; un dossier relatif ou une coalition inconnue sont refusés, sans configuration lisible rien n'est écrit ; une réinstallation garde bg_actif, bg_dossier, bg_coalition et bg_psql, et n'en ajoute pas à une configuration qui n'en avait pas ; fr et en",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2][:200]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- C1 : le cadre, grisé tant que la case est décochée ; aucune coalition choisie au départ (les vraies fonctions de la fenêtre, sur des contrôles factices)
+cas, vus = [], []
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    srv_f = serveur()
+    mm = monde_bg(lg, dossier=False, psql=True, adresse=srv_f.adresse)
+    pcfg = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+    etapes = [{"a": "ouvrir"}, {"a": "bg_case", "coche": True}, {"a": "bg_coalition", "coalition": "red"}, {"a": "bg_coalition", "coalition": "blue"}, {"a": "bg_dossier", "texte": mm.bg},
+              {"a": "bg_essayer"}, {"a": "bg_dossier", "texte": "dossier/relatif"}, {"a": "bg_case", "coche": False}, {"a": "actualiser"}, {"a": "bg_case", "coche": True}, {"a": "actualiser"}]
+    s_, d_, brut_ = mm.jouer([{"op": "fenetre", "jeton": JETON, "etapes": etapes, "instance": "DCS.server"}])
+    fen = s_["sorties"][0]["r"] if s_["ok"] else {"observations": [{}] * len(etapes)}
+    o = fen["observations"]
+    vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+    cfgs = json.loads(config_texte(mm))
+    cas.append((f"{lg} : à l'ouverture : case décochée, champ, « Parcourir… », choix et « Essayer la lecture » grisés, aucune coalition choisie, ligne « aucun dossier »",
+                s_["ok"] and o[0].get("bg_case") is False and o[0].get("bg_champ_actif") is False and o[0].get("bg_parcourir_actif") is False and o[0].get("bg_radios_actifs") is False
+                and o[0].get("bg_essayer_actif") is False and o[0].get("bg_bleue") is False and o[0].get("bg_rouge") is False and o[0].get("bg_verif") == T_["bg_v_aucun"],
+                f"{ {k: v for k, v in (o[0] if o else {}).items() if k.startswith('bg_')} }"))
+    cas.append((f"{lg} : la case cochée dégrise tout, et s'écrit (bg_actif) ; toujours aucune coalition", o[1].get("bg_case") is True and o[1].get("bg_champ_actif") is True and o[1].get("bg_parcourir_actif") is True
+                and o[1].get("bg_radios_actifs") is True and o[1].get("bg_essayer_actif") is True and o[1].get("bg_bleue") is False and o[1].get("bg_rouge") is False
+                and T_["bg_reglages_ok"].replace("{0}", T_["oui"]).split(" {1}")[0] in o[1].get("resultat", ""), f"{o[1].get('resultat', '')[:120]}"))
+    cas.append((f"{lg} : le choix de la coalition : un seul à la fois, écrit (rouge, puis bleue)", o[2].get("bg_rouge") is True and o[2].get("bg_bleue") is False and o[3].get("bg_bleue") is True and o[3].get("bg_rouge") is False and cfgs.get("bg_coalition") == "blue", f"{cfgs.get('bg_coalition')}"))
+    cas.append((f"{lg} : le dossier choisi s'écrit et la ligne de vérification suit (config.json, base sans mot de passe, serveur DCS, psql)",
+                cfgs.get("bg_dossier") != "dossier/relatif" and o[4].get("bg_dossier") == mm.bg and T_["bg_v_config_ok"] in o[4].get("bg_verif", "") and "%s@127.0.0.1:5432/%s" % (pg_banc.COMPTE, pg_banc.BASE) in o[4].get("bg_verif", "")
+                and T_["bg_v_serveur_ok"].replace("{0}", SERV) in o[4].get("bg_verif", "") and T_["bg_v_psql_ok"] in o[4].get("bg_verif", ""), f"{o[4].get('bg_verif', '')[:200]}"))
+    cas.append((f"{lg} : « Essayer la lecture » : le compte dans le résultat, rien n'est parti", phrase_essai(T_, NB_BLEU, "blue", IGN_BLEU) == o[5].get("resultat") and not srv_f.recus, f"{o[5].get('resultat', '')[:120]} ; {len(srv_f.recus)} requête(s)"))
+    cas.append((f"{lg} : un dossier relatif est refusé (message), la valeur écrite revient dans le champ", o[6].get("resultat") == T_["bg_reglages_relatif"] and o[6].get("bg_dossier") == mm.bg, f"{o[6].get('resultat', '')[:100]} ; {o[6].get('bg_dossier')}"))
+    cas.append((f"{lg} : décochée, tout se grise de nouveau et la valeur écrite reste (relue à l'actualisation) ; recochée : dégrisé", o[7].get("bg_champ_actif") is False and o[7].get("bg_essayer_actif") is False and o[8].get("bg_case") is False and o[8].get("bg_dossier") == mm.bg
+                and o[8].get("bg_champ_actif") is False and o[9].get("bg_champ_actif") is True and o[10].get("bg_case") is True and o[10].get("bg_bleue") is True and o[10].get("bg_champ_actif") is True, ""))
+    cas.append((f"{lg} : le mot de passe n'est nulle part dans ce que la fenêtre montre", sans_mdp(json.dumps(o, ensure_ascii=False), brut_), ""))
+    srv_f.arreter()
+# le code : les controles, les textes et la mise en page (le rendu se juge sous Windows)
+src_n = tout["noyau.ps1"]
+cas.append(("code : le cadre est sous la rangée de la mise à jour ; case décochée, aucun choix de coalition, Parcourir par FolderBrowserDialog, bouton Essayer la lecture", all(x in src_a for x in (
+    "$script:CaseBg.Checked = $false", "$script:RadioBgBleue.Checked = $false", "$script:RadioBgRouge.Checked = $false", "FolderBrowserDialog", "New-BoutonSimple $script:CadreBg", "'bg_essayer'", "'bg_parcourir'",
+    "Set-CleTexte $script:CaseBg 'bg_case'", "Set-CleTexte $script:RadioBgBleue 'bg_bleue'", "Set-CleTexte $script:RadioBgRouge 'bg_rouge'", "$script:CadreBg.Location = New-Object System.Drawing.Point(16, 686)")), ""))
+cas.append(("code : les boutons d'action, le résultat et le pied descendent d'un bloc de 140 px, sans que rien d'autre ne bouge ni ne rétrécisse (rangée de la mise à jour 614 à 676, boutons 824, résultat 868 et 892 de 104 de haut, pied 1008)",
+            all(x in src_a for x in ("New-Object System.Drawing.Point(16, 824)", "New-Etiquette '' 16 868 400 22", "New-Object System.Drawing.Point(16, 892)", "New-Object System.Drawing.Size(768, 104)", "New-Object System.Drawing.Point(0, 1008)",
+                                     "New-Object System.Drawing.Point(190, 614)", "New-Object System.Drawing.Point(16, 644)", "New-Etiquette '' 400 652 200 16", "New-Object System.Drawing.Size(768, 306)", "New-Object System.Drawing.Point(16, 160)")), ""))
+cas.append(("code : la fenêtre ne dépasse pas l'écran (elle défile, AutoScroll) : Get-TailleClient", "AutoScroll = $true" in src_a and "Get-TailleClient -Contenu (1008 + $pied)" in src_a and "WorkingArea" in F.get("Get-TailleClient", ""), ""))
+cas.append(("code : « Essayer la lecture » n'envoie jamais (ni Send-Calque, ni Invoke-Calque) et ne garde ni le JSON ni la sortie de psql", "Send-Calque" not in src_a + src_n and "Invoke-Calque" not in src_a + src_n
+            and "$lec.Json" not in src_n and "WriteAllText" not in ASTS["noyau.ps1"]["textes"].get("Invoke-EssaiLectureBg", ""), ""))
+cles_bg = sorted(set(re.findall(r"'(bg_[a-z_]+)'", src_a + src_n)) - {"bg_actif", "bg_dossier", "bg_coalition", "bg_psql"})
+absentes_bg = [k for k in cles_bg if k not in fr_ or k not in en_]
+cas.append((f"textes : les {len(cles_bg)} clés « bg_ » utilisées existent en français et en anglais, avec les mêmes marques", not absentes_bg and len(cles_bg) > 30 and all(sorted(re.findall(r"\{\d\}", fr_[k])) == sorted(re.findall(r"\{\d\}", en_[k])) for k in cles_bg if k in fr_ and k in en_), f"absentes : {absentes_bg}"))
+TEXTE_VU.extend(vus)
+ajoute("calque : le cadre de l'assistant (C1)", "le cadre « Dessins de Battleground » sous la rangée de la mise à jour : la case « Envoyer les dessins de Battleground à la Ready Room » (décochée), le champ du dossier avec « Parcourir… », le choix « Bleue » / « Rouge » sans aucun choisi au départ, « Essayer la lecture » ; champ, choix et bouton grisés tant que la case est décochée ; case, coalition et dossier s'écrivent à chaque geste, la ligne de vérification suit le dossier ; les boutons d'action, le résultat et le pied descendent d'un bloc, aucun autre contrôle ne bouge ni ne rétrécit ; fr et en",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2][:200]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- le module du calque absent ou cassé : l'assistant s'ouvre, le cadre est grisé avec la mention
+cas = []
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    for nom, casse in (("absent", None), ("illisible", b"function Get-CalqueLecture { ((( \n")):
+        srv_f = serveur()
+        mm = monde_bg(lg, dossier=True, psql=True, adresse=srv_f.adresse, bg_actif=True, bg_coalition="blue")
+        mod = os.path.join(mm.paquet, "envoi", "readyroom_calque.ps1")
+        if casse is None:
+            os.remove(mod)
+        else:
+            ecrire(mod, casse)
+        etapes = [{"a": "ouvrir"}, {"a": "actualiser"}, {"a": "bg_essayer"}]
+        s_, d_, brut_ = mm.jouer([{"op": "fenetre", "jeton": JETON, "etapes": etapes, "instance": "DCS.server"}])
+        fen = s_["sorties"][0]["r"] if s_["ok"] else {"observations": [{}] * len(etapes)}
+        o = fen["observations"]
+        cas.append((f"{lg} : module {nom} : la fenêtre s'ouvre, case, champ, Parcourir, choix et Essayer grisés, mention « {T_['bg_module_absent']} »",
+                    s_["ok"] and all(o[i].get("bg_case_actif") is False and o[i].get("bg_champ_actif") is False and o[i].get("bg_parcourir_actif") is False and o[i].get("bg_radios_actifs") is False
+                                     and o[i].get("bg_essayer_actif") is False and o[i].get("bg_verif") == T_["bg_module_absent"] for i in (0, 1)) and not appels_psql(mm),
+                    f"{ {k: v for k, v in (o[1] if len(o) > 1 else {}).items() if k.startswith('bg_')} }"))
+        srv_f.arreter()
+cas.append(("la ligne de la mention existe en français et en anglais", fr_.get("bg_module_absent") == "module du calque absent" and en_.get("bg_module_absent", "").strip() != "", ""))
+cas.append(("le chargement du module est dans un try, celui de la mise à jour reste nu", "readyroom_calque.ps1'))\n    if" in src_n and "$script:ModuleCalque = $false\ntry {" in src_n
+            and re.search(r"(?m)^\. \(\[System\.IO\.Path\]::Combine\(\$PSScriptRoot, '\.\.', 'envoi', 'readyroom_maj\.ps1'\)\)$", src_n) is not None, ""))
+ajoute("calque : l'assistant sans le module", "le module readyroom_calque.ps1 absent ou cassé (fr et en) : l'assistant s'ouvre quand même, tout le cadre « Dessins de Battleground » est grisé (case comprise) avec la mention « module du calque absent » ; aucun appel à psql ; le chargement de readyroom_maj.ps1 n'est pas touché",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2][:200]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
 # ================================================================== la porte « ce qu'il touche », complétée
 tout_texte = "\n".join(TEXTE_VU)

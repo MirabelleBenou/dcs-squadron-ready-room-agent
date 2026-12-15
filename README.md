@@ -64,6 +64,8 @@ nothing itself, and a file in which no player connected is not sent. Nothing is 
 downloaded, and without the upload script nothing leaves the server. Sent files are deleted from the server 30 days
 after they were sent; a file that was not sent is never deleted.
 
+**The Battleground layer (optional, off by default, from 1.4.0).** If you tick the box in the assistant, the upload script also reads the DCS Battleground drawings of your server from the DCSServerBot database, **read-only**, through the server's own `psql.exe`, keeps only the coalition you choose, and sends them to the same Ready Room as one map layer. What leaves: the title, shape, position, colour and notes of each drawing, its author's name as typed in Battleground, its time of last change. What never leaves: the database address, account and password (read at each pass, never stored, never on a command line, in the log or in a file), hidden drawings, the other coalition, avatar addresses, non-HTTPS links, the other servers' rows, the users table. Details: [`README_ADMIN.md`](README_ADMIN.md), §9.
+
 ## Uninstalling
 
 With the assistant: **Uninstall** (it asks what to remove: the task, the agent and, if you tick it, the upload

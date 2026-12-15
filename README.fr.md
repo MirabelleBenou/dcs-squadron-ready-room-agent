@@ -66,6 +66,8 @@ n'envoie rien lui-même, et un fichier où aucun joueur ne s'est connecté ne pa
 code n'est téléchargé, et sans le script d'envoi rien ne quitte le serveur. Un fichier envoyé est supprimé du serveur
 30 jours après son envoi ; un fichier qui n'est pas parti n'est jamais supprimé.
 
+**Le calque Battleground (facultatif, éteint par défaut, à partir de la 1.4.0).** Si vous cochez la case de l'assistant, le script d'envoi lit aussi les dessins de DCS Battleground de votre serveur dans la base de DCSServerBot, **en lecture seule**, par le `psql.exe` du serveur lui-même, ne garde que la coalition que vous choisissez, et les envoie à la même Ready Room en un calque de carte. Ce qui part : le titre, la forme, la position, la couleur et les notes de chaque dessin, le nom de son auteur tel qu'il est saisi dans Battleground, l'heure de sa dernière modification. Ce qui ne part jamais : l'adresse, le compte et le mot de passe de la base (lus à chaque passe, jamais gardés, jamais sur une ligne de commande, au journal ou dans un fichier), les dessins masqués, l'autre coalition, les adresses des avatars, les liens non HTTPS, les lignes des autres serveurs, la table des utilisateurs. Détails : [`README_ADMIN.fr.md`](README_ADMIN.fr.md), §9.
+
 ## Désinstallation
 
 Avec l'assistant : **Désinstaller** (il demande ce qu'il faut retirer : la tâche, l'agent et, si vous le cochez, la

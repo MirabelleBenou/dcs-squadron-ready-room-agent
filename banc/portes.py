@@ -157,7 +157,7 @@ if r:
     hczf = (c.get("H"), c.get("C"), c.get("Z", 0), c.get("F"))
     h = de_type(r, "H")[0]
     ftot = de_type(r, "F")[0][4]
-    ajoute("H / C / Z / F", "1 / 9 / 0 / 1, F raison fin et totaux finissant par ,M=1,A=21, H version 6 et agent 1.3.1, deux champs de fin (enregistrement = nom du fichier, partie 1), F à 6 champs dont la cause vide",
+    ajoute("H / C / Z / F", "1 / 9 / 0 / 1, F raison fin et totaux finissant par ,M=1,A=21, H version 6 et agent = la version courante, deux champs de fin (enregistrement = nom du fichier, partie 1), F à 6 champs dont la cause vide",
            f"{hczf[0]} / {hczf[1]} / {hczf[2]} / {hczf[3]}, F raison {fin_raison(r)!r} totaux ...{ftot[-12:]}, H version {h[2]!r} agent {h[3]!r} enregistrement {h[9]!r} partie {h[10]!r}",
            hczf == (1, 9, 0, 1) and fin_raison(r) == "fin" and ftot.endswith(",M=1,A=21") and h[2] == "6" and h[3] == VER
            and len(h) == 11 and h[10] == "1" and h[9] + ".rrlog" == os.path.basename(rrlogs("ref")[0]) and len(de_type(r, "F")[0]) == 6 and de_type(r, "F")[0][5] == "")

@@ -27,6 +27,7 @@ RACINE = os.path.dirname(os.path.dirname(ici))
 ENVOI = os.environ.get("ENVOI") or os.path.join(RACINE, "envoi")      # ENVOI=<dossier> : jouer une autre copie de envoi/ (mutations)
 SCRIPT = os.path.join(ENVOI, "readyroom_envoi.ps1")
 INSTALLEUR = os.path.join(ENVOI, "installer_envoi.ps1")
+CALQUE = os.path.join(ENVOI, "readyroom_calque.ps1")        # le module du calque Battleground (1.4.0)
 EXEMPLE = os.path.join(ENVOI, "readyroom_envoi.exemple.json")
 PWSH = os.environ.get("PWSH") or "pwsh"
 JETON = "JETON-DU-BANC-0123456789"
@@ -268,10 +269,13 @@ def ast(chemin):
 
 A_MAIN, A_INST = ast(SCRIPT), ast(INSTALLEUR)
 T_MAIN, T_INST = open(SCRIPT, "rb").read(), open(INSTALLEUR, "rb").read()
+CALQUE_PRESENT = os.path.exists(CALQUE)
+A_CAL = ast(CALQUE) if CALQUE_PRESENT else {"erreurs": ["module absent"], "types": [], "params": [], "commandes": [], "fonctions": [], "jetons": [], "clean": False, "textes": {}}
+T_CAL = open(CALQUE, "rb").read() if CALQUE_PRESENT else b""
 
-ajoute("syntaxe", "le parseur de PowerShell lit les deux scripts sans erreur",
-       f"readyroom_envoi.ps1 : {len(A_MAIN['erreurs'])} erreur(s) ; installer_envoi.ps1 : {len(A_INST['erreurs'])} erreur(s)",
-       not A_MAIN["erreurs"] and not A_INST["erreurs"])
+ajoute("syntaxe", "le parseur de PowerShell lit les deux scripts et le module du calque sans erreur",
+       f"readyroom_envoi.ps1 : {len(A_MAIN['erreurs'])} erreur(s) ; installer_envoi.ps1 : {len(A_INST['erreurs'])} erreur(s) ; readyroom_calque.ps1 : {len(A_CAL['erreurs'])} erreur(s)",
+       not A_MAIN["erreurs"] and not A_INST["erreurs"] and not A_CAL["erreurs"])
 
 PS7_TYPES = {"TernaryExpressionAst", "PipelineChainAst", "NullConditionalMemberAccessAst", "NullConditionalIndexExpressionAst"}
 PS7_JETONS = {"QuestionQuestion", "QuestionQuestionEquals", "QuestionDot", "QuestionLBracket", "AndAnd", "OrOr", "Question"}
@@ -280,7 +284,7 @@ PS7_PARAMS = {"Parallel", "SkipCertificateCheck", "SkipHttpErrorCheck", "AsHasht
 PS7_TEXTE = [r"ToHexString", r"HashData", r"\[(System\.)?IO\.Path\]::Join\(", r"GetRelativePath", r"\$IsWindows", r"\$IsLinux",
              r"\$IsMacOS", r"\$IsCoreCLR", r"\$PSStyle", r"Get-Error", r"Join-String", r"Test-Json", r"utf8NoBOM", r"::Move\([^)]*,[^)]*,"]
 mauvais = []
-for nom, a, t in (("envoi", A_MAIN, T_MAIN), ("installateur", A_INST, T_INST)):
+for nom, a, t in (("envoi", A_MAIN, T_MAIN), ("installateur", A_INST, T_INST), ("calque", A_CAL, T_CAL)):
     for k in sorted(PS7_TYPES & set(a["types"])):
         mauvais.append(f"{nom} : {k}")
     for k in sorted(PS7_JETONS & set(a["jetons"])):
@@ -297,7 +301,7 @@ for nom, a, t in (("envoi", A_MAIN, T_MAIN), ("installateur", A_INST, T_INST)):
         mauvais.append(f"{nom} : octet hors ASCII (PowerShell 5.1 lit un fichier sans BOM dans la page de code du systeme)")
     if t.startswith(b"\xef\xbb\xbf"):
         mauvais.append(f"{nom} : BOM")
-ajoute("5.1", "l'arbre syntaxique des deux scripts n'a aucune construction propre à PowerShell 7 (ni ?? ?. ternaire && || -Parallel -SkipCertificateCheck -SkipHttpErrorCheck…), ni API .NET absente de 5.1, et le texte est en ASCII pur",
+ajoute("5.1", "l'arbre syntaxique des deux scripts et du module du calque n'a aucune construction propre à PowerShell 7 (ni ?? ?. ternaire && || -Parallel -SkipCertificateCheck -SkipHttpErrorCheck…), ni API .NET absente de 5.1, et le texte est en ASCII pur",
        "aucune" if not mauvais else "; ".join(mauvais), not mauvais)
 
 # ================================================================== envoyé / déjà reçu
@@ -504,17 +508,20 @@ ajoute("extinction", "un fichier sans F écrit à l'instant, personne ne l'ouvre
 s.arreter()
 
 # ================================================================== borne
-s = serveur(retard=5.0)
-m = Monde(s, borne_extinction_s=6)
+s = serveur(retard=6.0)
+m = Monde(s, borne_extinction_s=10)
 noms = ["rr_20261110-220001_B1.rrlog", "rr_20261110-220002_B2.rrlog", "rr_20261110-220003_B3.rrlog"]
 for k, n_ in enumerate(noms):
     ecrit(os.path.join(m.rr, n_), contenu_rrlog(graine=40 + k), age_s=(3 - k) * H)
+t_lancement = time.monotonic()
 r = m.lancer("extinction")
 envoyes = [urllib.parse.unquote(x["entetes"]["X-RR-Fichier"]) for x in s.recus]
 debuts = [round(x["t"] - s.recus[0]["t"], 1) for x in s.recus]
+# delai du lancement au premier POST (le second envoi ne part que si ce delai reste sous 4 s : 10 - 6)
+t_premier = f"{s.recus[0]['t'] - t_lancement:.1f} s du lancement" if s.recus else "aucune requete recue"
 ok = (r.rc == 0 and envoyes == noms[:2] and m.marqueurs() == sorted(n_ + ".envoye" for n_ in noms[:2]))
-ajoute("borne", "mode extinction, borne_extinction_s = 6, serveur qui répond en 5 s, trois fichiers : deux envoyés, le troisième non tenté",
-       f"rc {r.rc} ; durée {r.duree:.1f} s ; requêtes reçues {len(envoyes)} ({', '.join(e[-6:-6 + 2] for e in envoyes)}) à t+{debuts} s ; marqueurs {[x[-18:] for x in m.marqueurs()]}", ok)
+ajoute("borne", "mode extinction, borne_extinction_s = 10, serveur qui répond en 6 s, trois fichiers : deux envoyés, le troisième non tenté",
+       f"rc {r.rc} ; durée {r.duree:.1f} s ; requêtes reçues {len(envoyes)} ({', '.join(e[-6:-6 + 2] for e in envoyes)}) à t+{debuts} s ; premier envoi à t₀ = {t_premier} ; marqueurs {[x[-18:] for x in m.marqueurs()]}", ok)
 s.arreter()
 
 # ================================================================== tenu ouvert (addendum 2, point 1)
@@ -591,10 +598,14 @@ m = Monde(s)
 a = "rr_20261110-200000_Verrou.rrlog"
 ecrit(os.path.join(m.rr, a), contenu_rrlog(graine=50), age_s=2 * MIN)
 p1 = m.lancer_async()
+# la seconde passe ne part que lorsque la premiere tient le verrou et que sa requete est chez le serveur (signal du banc, pas un delai : la requete dure 4 s)
+t_limite = time.monotonic() + 90
+while len(s.recus) < 1 and p1.poll() is None and time.monotonic() < t_limite:
+    time.sleep(0.05)
 p2 = m.lancer_async()
 res = m.finir_async([p1, p2])
 ok = (len(s.recus) == 1 and all(x.rc == 0 for x in res) and m.marqueurs() == [a + ".envoye"] and "une autre passe est en cours" in m.journal())
-ajoute("verrou", "deux passes lancées ensemble, un fichier : un seul envoi",
+ajoute("verrou", "deux passes qui se chevauchent (la seconde part quand la première a sa requête chez le serveur, signal du banc), un fichier : un seul envoi",
        f"{len(s.recus)} requête ; codes de sortie {[x.rc for x in res]} ; journal : « une autre passe est en cours » : {'une autre passe est en cours' in m.journal()}", ok)
 s.arreter()
 
@@ -703,16 +714,23 @@ cfg_fichier("ok_saved_games", saved_games=td)
 cfg_fichier("ko_saved_games_relatif", saved_games="saved")
 cfg_fichier("ko_saved_games_absent", saved_games=os.path.join(td, "n_existe_pas"))
 cfg_fichier("ko_saved_games_nombre", saved_games=12)
-attendu_ok = [True, True, True, True, False, False, False, True, True, False, False, False]
+cfg_fichier("ok_bg_pose", bg_actif=True, bg_dossier=os.path.join(td, "dossier"), bg_coalition="red", bg_psql=os.path.join(td, "dossier", "psql"))    # 13 : les cles du calque (1.4.0)
+cfg_fichier("ok_bg_hors_forme", bg_actif="oui", bg_dossier="relatif", bg_coalition="Blue", bg_psql=5)                                                  # 14 : hors forme = le defaut, jamais un refus
+cfg_fichier("ok_bg_absent", bg_actif=None)                                                                                                            # 15 : sans cle = calque eteint
+attendu_ok = [True, True, True, True, False, False, False, True, True, False, False, False, True, True, True]
 json.dump(["/chemin/absent.json"] + cfgs, open(os.path.join(td, "liste.json"), "w"))
 attendu_ok = [False] + attendu_ok
 rc, out = pwsh_json(["-File", os.path.join(ici, "essai_config.ps1"), INSTALLEUR, os.path.join(td, "liste.json"), os.path.join(td, "sortie.json")])
 res = json.load(open(os.path.join(td, "sortie.json"), encoding="utf-8-sig")) if os.path.exists(os.path.join(td, "sortie.json")) else []
 verdicts = [x["ok"] for x in res]
-defauts_ok = bool(res) and len(res) == 13 and res[9]["sg"] == td and res[1]["sg"] == "" and res[4]["purge"] == 7 and res[4]["stable"] == 2.5 and res[4]["borne"] == 30 and res[1]["purge"] == 30 and res[1]["stable"] == 15 and res[1]["borne"] == 90
-ajoute("configuration commune (hors cadrage)", "le contrôle de la configuration est le même texte dans les trois scripts (readyroom_envoi.ps1, installer_envoi.ps1, assistant/noyau.ps1) ; il accepte une configuration valide (https, adresse du banc, nombres) et refuse l'exemple tel quel, une adresse http distante, un nombre booléen",
-       f"texte identique : {identique} ; verdicts {verdicts} (attendus {attendu_ok}) ; défauts 30/15/90 et valeurs posées lues : {defauts_ok}",
-       identique and verdicts == attendu_ok and defauts_ok)
+bg_ok = (bool(res) and len(res) == 16 and res[13]["bgActif"] is True and res[13]["bgDossier"] == os.path.join(td, "dossier") and res[13]["bgCoalition"] == "red" and res[13]["bgPsql"] == os.path.join(td, "dossier", "psql")
+         and res[14]["bgActif"] is False and res[14]["bgDossier"] == "" and res[14]["bgCoalition"] == "" and res[14]["bgPsql"] == ""
+         and res[15]["bgActif"] is False and res[15]["bgDossier"] == "" and res[15]["bgCoalition"] == "" and res[15]["bgPsql"] == ""
+         and res[1]["bgActif"] is False)
+defauts_ok = bool(res) and len(res) == 16 and res[9]["sg"] == td and res[1]["sg"] == "" and res[4]["purge"] == 7 and res[4]["stable"] == 2.5 and res[4]["borne"] == 30 and res[1]["purge"] == 30 and res[1]["stable"] == 15 and res[1]["borne"] == 90
+ajoute("configuration commune (hors cadrage)", "le contrôle de la configuration est le même texte dans les trois scripts (readyroom_envoi.ps1, installer_envoi.ps1, assistant/noyau.ps1) ; il accepte une configuration valide (https, adresse du banc, nombres) et refuse l'exemple tel quel, une adresse http distante, un nombre booléen ; les clés bg_actif, bg_dossier, bg_coalition, bg_psql : lues si elles sont bien formées, sinon le défaut (calque éteint), jamais un refus",
+       f"texte identique : {identique} ; verdicts {verdicts} (attendus {attendu_ok}) ; défauts 30/15/90 et valeurs posées lues : {defauts_ok} ; clés bg_* : posées lues, hors forme = défaut sans refus, absentes = calque éteint : {bg_ok}",
+       identique and verdicts == attendu_ok and defauts_ok and bg_ok)
 
 # ================================================================== installateur (extra)
 def installateur(args, existe=False, echec_sans_duree=False, echec_autre=False, dossier_envoi=None):
@@ -801,18 +819,21 @@ ajoute("installateur : -Desinstaller (hors cadrage)", "retire la tâche « Ready
 
 # ================================================================== interdits (extra) : liste blanche des commandes
 OK_MAIN = {"Set-StrictMode", "Split-Path", "Join-Path", "Add-Type", "New-Object", "ConvertFrom-Json", "Where-Object", "Sort-Object", "Write-Host",
-           "Invoke-MajSurPasse", "<dynamique>"} | set(A_MAIN["fonctions"])   # la mise a jour : le point-source du module commun (porte « maj : l'envoi » de portes_maj.py)
+           "Invoke-MajSurPasse", "Invoke-Calque", "<dynamique>"} | set(A_MAIN["fonctions"])   # la mise a jour : le point-source du module commun (porte « maj : l'envoi » de portes_maj.py)
 OK_INST = {"Set-StrictMode", "Split-Path", "Join-Path", "New-Object", "ConvertFrom-Json", "Write-Host", "Get-ScheduledTask", "Unregister-ScheduledTask",
            "New-ScheduledTaskAction", "New-ScheduledTaskPrincipal", "New-ScheduledTaskSettingsSet", "New-ScheduledTaskTrigger",
            "Register-ScheduledTask", "New-TimeSpan", "Get-Date"} | set(A_INST["fonctions"])
-hors = [f"envoi : {c}" for c in A_MAIN["commandes"] if c not in OK_MAIN] + [f"installateur : {c}" for c in A_INST["commandes"] if c not in OK_INST]
+OK_CAL = {"Add-Type", "New-Object", "ConvertFrom-Json", "ForEach-Object", "Sort-Object", "Get-ErreurInterne", "<dynamique>"} | set(A_CAL["fonctions"])   # le module du calque : ses fonctions, Get-ErreurInterne (celle du script d'envoi) et quatre commandes de base ; ni Set-Content, Out-File, New-Item, Copy-Item, Move-Item, Remove-Item, Start-Process, Invoke-* : ses seules ecritures sont .NET (l'etat, le JSON en memoire)
+hors = ([f"envoi : {c}" for c in A_MAIN["commandes"] if c not in OK_MAIN] + [f"installateur : {c}" for c in A_INST["commandes"] if c not in OK_INST]
+        + [f"calque : {c}" for c in A_CAL["commandes"] if c not in OK_CAL])
 interdit_txt = re.compile(r"Invoke-Expression|\biex\b|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|Start-Process|DownloadString|DownloadFile|WebClient|"
                           r"Set-ExecutionPolicy|RunAs|Remove-Item|Net\.Sockets|TcpClient|Invoke-Command|Enable-PSRemoting|Get-Credential|ConvertTo-SecureString|-Verb")
-trouve = [f"{n} : {mm.group(0)}" for n, t in (("envoi", T_MAIN), ("installateur", T_INST)) for mm in interdit_txt.finditer(t.decode("utf-8"))]
+trouve = [f"{n} : {mm.group(0)}" for n, t in (("envoi", T_MAIN), ("installateur", T_INST), ("calque", T_CAL)) for mm in interdit_txt.finditer(t.decode("utf-8"))]
 nb_send = T_MAIN.decode("utf-8").count(".SendAsync(")
-ok_i = not hors and not trouve and nb_send == 1
-ajoute("interdits (hors cadrage)", "aucune commande hors liste blanche ; ni Invoke-Expression, ni code téléchargé, ni élévation, ni suppression hors de la purge (File.Delete) ; un seul appel réseau dans le script d'envoi (le POST)",
-       f"commandes hors liste : {hors or 'aucune'} ; motifs interdits : {trouve or 'aucun'} ; appels réseau (SendAsync) : {nb_send}", ok_i)
+nb_send_cal = T_CAL.decode("utf-8").count(".SendAsync(")
+ok_i = not hors and not trouve and nb_send == 1 and nb_send_cal == 1 and CALQUE_PRESENT
+ajoute("interdits (hors cadrage)", "aucune commande hors liste blanche ; ni Invoke-Expression, ni code téléchargé, ni élévation, ni suppression hors de la purge (File.Delete) ; un seul appel réseau dans le script d'envoi (le POST des .rrlog) et un seul dans le module du calque (le POST du calque) ; le module n'écrit que par .NET (aucune commande d'écriture de fichier)",
+       f"commandes hors liste : {hors or 'aucune'} ; motifs interdits : {trouve or 'aucun'} ; appels réseau (SendAsync) : envoi {nb_send}, calque {nb_send_cal}", ok_i)
 
 # ================================================================== version 1.1.0 : plusieurs instances
 import stat as _stat  # noqa: E402
