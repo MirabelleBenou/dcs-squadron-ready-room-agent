@@ -1,4 +1,4 @@
-﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.4.0 -- 15 décembre 2026
+﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.4.1 -- 16 décembre 2026
 # Toute la logique de l'assistant (detection, etats, installation, desinstallation, sonde, passe, diagnostic), SANS WinForms.
 # Charge par '.' (dot-source) par assistant.ps1 (la fenetre, une couche mince) et par le banc (banc/assistant/).
 # Windows PowerShell 5.1 et PowerShell 7, sans module. Fichier en UTF-8 avec BOM (les textes accentues sont dans textes.ps1).
@@ -271,7 +271,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.4.0'
+        Version  = '1.4.1'
     }
 }
 
@@ -1887,24 +1887,25 @@ function Get-CandidatsBg {
 
 function Get-VerifDossierBg {
     param($Ctx, [string]$Dossier, $Brute, $Instance)
-    # C2 : la ligne sous le champ du dossier, sans aucune connexion a la base : config.json trouve et lisible, la base (<compte>@<hote>:<port>/<base>, JAMAIS le mot de passe),
+    # C2 : la ligne sous le champ du dossier, sans aucune connexion a la base : le fichier de configuration trouve dans le dossier (son nom, quel qu'il soit : un .json qui porte database et
+    # servers ; le nom du serveur DCS de cette installation aide a choisir entre plusieurs), la base (<compte>@<hote>:<port>/<base>, JAMAIS le mot de passe),
     # le serveur DCS de cette installation trouve ou non dans servers, psql trouve ou introuvable. Rend { Ligne ; Config ; Serveur ; Psql }.
     $res = @{ Ligne = ''; Config = $false; Serveur = $false; Psql = $false }
     if (-not (Test-ModuleCalque)) { $res.Ligne = (Get-Texte $Ctx 'bg_module_absent'); return $res }
     $Dossier = ([string]$Dossier).Trim()
     if ($Dossier.Length -eq 0) { $res.Ligne = (Get-Texte $Ctx 'bg_v_aucun'); return $res }
     $parts = New-Object System.Collections.ArrayList
-    $bg = Read-BgConfig -Dossier $Dossier -AvecMdp $false
-    if ($bg.Code -eq 'dossier') { $null = $parts.Add((Get-Texte $Ctx 'bg_v_config_absent')) }
-    elseif ($bg.Code -eq 'config') { $null = $parts.Add((Get-Texte $Ctx 'bg_v_config_illisible')) }
-    elseif ($bg.Code -eq 'database') { $null = $parts.Add((Get-Texte $Ctx 'bg_v_config_ok')); $null = $parts.Add((Get-Texte $Ctx 'bg_v_database_hors')) }
+    $sv = Get-CalqueNomServeurDcs -Candidats @(Get-CandidatsBg -Brute $Brute -Instance $Instance)
+    $nomConnu = ''
+    if ($sv.Ok) { $nomConnu = [string]$sv.Nom }
+    $bg = Read-BgConfig -Dossier $Dossier -AvecMdp $false -NomServeur $nomConnu
+    if ($bg.Code -eq 'dossier') { $null = $parts.Add((Get-Texte $Ctx 'bg_v_dossier')) }
+    elseif ($bg.Code -eq 'aucun') { $null = $parts.Add((Get-Texte $Ctx 'bg_v_sans_conf')) }
+    elseif ($bg.Code -eq 'plusieurs') { $null = $parts.Add((Get-Texte $Ctx 'bg_v_plusieurs' @((Join-BgNoms -Noms @($bg.Fichiers) -Autres (Get-Texte $Ctx 'bg_noms_autres'))))) }
     else {
         $res.Config = $true
-        $null = $parts.Add((Get-Texte $Ctx 'bg_v_config_ok'))
+        $null = $parts.Add((Get-Texte $Ctx 'bg_v_config_ok' @([string]$bg.Fichier)))
         $null = $parts.Add((Get-Texte $Ctx 'bg_v_base' @(($bg.Compte + '@' + $bg.Hote + ':' + $bg.Port + '/' + $bg.Base))))
-    }
-    if (($bg.Code -eq '') -or ($bg.Code -eq 'database')) {
-        $sv = Get-CalqueNomServeurDcs -Candidats @(Get-CandidatsBg -Brute $Brute -Instance $Instance)
         if (-not $sv.Ok) { $null = $parts.Add((Get-Texte $Ctx 'bg_v_serveur_inconnu')) }
         else {
             $trouve = $false
@@ -1927,8 +1928,8 @@ function Get-MotifBgLisible {
     switch ([string]$Lecture.Code) {
         'coalition' { return (Get-Texte $Ctx 'bg_m_coalition') }
         'dossier' { return (Get-Texte $Ctx 'bg_m_dossier') }
-        'config' { return (Get-Texte $Ctx 'bg_m_config') }
-        'database' { return (Get-Texte $Ctx 'bg_m_database') }
+        'aucun' { return (Get-Texte $Ctx 'bg_m_aucun') }
+        'plusieurs' { return (Get-Texte $Ctx 'bg_m_plusieurs' @((Join-BgNoms -Noms @($Lecture.Fichiers) -Autres (Get-Texte $Ctx 'bg_noms_autres')))) }
         'serveur' { return (Get-Texte $Ctx 'bg_m_serveur') }
         'psql' { return (Get-Texte $Ctx 'bg_m_psql') }
         'connexion' { return (Get-Texte $Ctx 'bg_m_connexion' @($d)) }

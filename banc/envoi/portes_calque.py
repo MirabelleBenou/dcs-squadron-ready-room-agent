@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Banc du calque Battleground (version 1.4.0) : joue chaque scenario contre une VRAIE base PostgreSQL de banc et un
+"""Banc du calque Battleground (version 1.4.0, la configuration trouvee par son contenu en 1.4.1) : joue chaque scenario contre une VRAIE base PostgreSQL de banc et un
 faux serveur de la Ready Room, et imprime le tableau.
 
 Usage : python3 -B portes_calque.py            (PWSH = chemin de pwsh, par defaut `pwsh`)
@@ -9,7 +9,7 @@ initdb, pg_ctl, postgres, psql). Binaires absents : les portes du calque ECHOUEN
 Chaque scenario vit dans un dossier temporaire neuf (le « monde ») :
   <monde>/paquet/          le paquet : maj.json (selon le scenario), envoi\\ (le vrai script d'envoi, le vrai module du calque, la configuration)
   <monde>/saved/           la racine Saved Games : DCS.inst\\Config\\serverSettings.lua et DCS.inst\\Logs\\ReadyRoom (les .rrlog)
-  <monde>/bg/              le dossier de Battleground : config.json (l'adresse de la base du banc, avec le mot de passe repérable)
+  <monde>/bg/              le dossier de Battleground : config.json (l'adresse de la base du banc, avec le mot de passe repérable), ou les fichiers .json du scénario
   <racine>/ctrl/           l'etat du faux psql (hors du monde : hors de l'audit)
 PowerShell est lance avec un environnement vide (TZ=Europe/Paris : l'heure locale des colonnes timestamp) et un HOME hors du monde.
 Code de sortie : 1 s'il reste au moins un ecart.
@@ -128,7 +128,7 @@ class Monde:
     """Un monde de banc. cfg : surcharges de la configuration de l'envoi (None : la cle est retiree)."""
 
     def __init__(self, srv, pg=None, actif=True, coalition="blue", psql="reel", avec_module=True, avec_maj=False, nom_serveur=fx.SERVEUR, lua_nom=None,
-                 servers=None, config_bg=None, cfg=None, module_texte=None, rrlog=True, avec_lua=True):
+                 servers=None, config_bg=None, cfg=None, module_texte=None, rrlog=True, avec_lua=True, fichiers_bg=None):
         self.srv, self.pg = srv, pg
         self.racine = tempfile.mkdtemp(prefix="rrcalque_")
         TMPS.append(self.racine)
@@ -166,6 +166,10 @@ class Monde:
             echappe = nom_lua.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
             ecrire(os.path.join(self.inst, "Config", "serverSettings.lua"), ('cfg = \n{\n    ["advanced"] = \n    {\n        ["pause_without_clients"] = false,\n    }, -- end of ["advanced"]\n'
                                                                            '    ["name"] = "%s",\n    ["port"] = 10308,\n}\n' % echappe).encode("utf-8"))
+        if fichiers_bg is not None:       # les fichiers du dossier de Battleground : nom (sous-dossier permis) -> objet JSON ou octets ; pas de config.json par defaut
+            for nom_f, contenu_f in fichiers_bg.items():
+                ecrire(os.path.join(self.bg, nom_f), contenu_f if isinstance(contenu_f, bytes) else json.dumps(contenu_f, ensure_ascii=False).encode("utf-8"))
+            config_bg = False
         if config_bg is None:
             config_bg = {"database": pg.url() if pg else "postgres://x:y@127.0.0.1:9/z",
                          "servers": [{"dcsname": "Un autre serveur"}, {"dcsname": nom_serveur}] if servers is None else servers}
@@ -594,8 +598,9 @@ if PG is not None:
     m = Monde(s, PG, avec_maj=True, config_bg={"database": PG.url(mdp_url="Mauvais-0000"), "servers": [{"dcsname": fx.SERVEUR}]})
     r = m.lancer(); pannes.append(("mauvais mot de passe",) + verifie_a1(m, s, r, r"connexion impossible")); s.arreter()
     # config.json illisible / absent / sans database
-    for lib, cfgbg, motif in (("config.json illisible", b"{pas du json", r"JSON invalide"), ("config.json absent", False, r"illisible"), ("sans clé database", {"servers": [{"dcsname": fx.SERVEUR}]}, r"database absente"),
-                              ("database hors forme", {"database": "mysql://x@y/z", "servers": [{"dcsname": fx.SERVEUR}]}, r"database absente ou hors forme")):
+    for lib, cfgbg, motif in (("config.json illisible", b"{pas du json", r"aucune configuration de Battleground"), ("config.json absent", False, r"aucune configuration de Battleground"),
+                              ("sans clé database", {"servers": [{"dcsname": fx.SERVEUR}]}, r"aucune configuration de Battleground"),
+                              ("database hors forme", {"database": "mysql://x@y/z", "servers": [{"dcsname": fx.SERVEUR}]}, r"aucune configuration de Battleground")):
         s = serveur(); s.regler_version(json={"version": None, "sha256": None})
         m = Monde(s, PG, avec_maj=True, config_bg=cfgbg)
         r = m.lancer(); pannes.append((lib,) + verifie_a1(m, s, r, motif)); s.arreter()
@@ -607,7 +612,7 @@ if PG is not None:
     # bg_dossier absent
     s = serveur(); s.regler_version(json={"version": None, "sha256": None})
     m = Monde(s, PG, avec_maj=True, cfg={"bg_dossier": os.path.join(tempfile.gettempdir(), "nulle-part-bg")})
-    r = m.lancer(); pannes.append(("bg_dossier absent",) + verifie_a1(m, s, r, r"illisible")); s.arreter()
+    r = m.lancer(); pannes.append(("bg_dossier absent",) + verifie_a1(m, s, r, r"dossier de Battleground illisible")); s.arreter()
     # table absente
     s = serveur(); s.regler_version(json={"version": None, "sha256": None})
     m = Monde(s, PG, avec_maj=True)
@@ -693,6 +698,176 @@ if PG is not None:
     ok = ok_a and ok_b and ok_c and ok_d and ok_e
     ajoute("calque : serveur DCS (B2)", "<instance>\\Config\\serverSettings.lua, [\"name\"] = \"…\" avec les échappements Lua (\\\" \\\\ \\n) décodés ; l'entrée de servers dont dcsname est ce nom, à l'octet (la casse, un espace de plus : rien ne part, le journal le dit) ; plusieurs entrées : la première ; serverSettings.lua absent : rien ne part",
            " ; ".join(det), ok)
+
+    # ============================================================ B1, B2 : la configuration de Battleground trouvee par son contenu, quel que soit son nom
+    MDP_A, MDP_B = "MdpEcarteA-0001", "MdpEcarteB-0002"          # les mots de passe des fichiers ecartes : nulle part, jamais
+    URL_BONNE = PG.url()
+    URL_A = PG.url(mdp_url=MDP_A, base="base_a")
+    URL_B = PG.url(mdp_url=MDP_B, base="base_b")
+    MDP_SEPT = ["MdpEcarteN%d-000%d" % (i, i) for i in range(1, 8)]         # sept fichiers en conflit, chacun sa base et son mot de passe
+    SERVEUR_AUTRE = "Autre serveur de banc"
+
+    def conf(url, noms=None, **extra):
+        d = {"database": url, "servers": [{"dcsname": n, "port": 10308} for n in (noms if noms is not None else (SERVEUR_AUTRE, fx.SERVEUR))]}
+        d.update(extra)
+        return d
+
+    def gros(url, noms, octets):
+        """une configuration valide, completee d'une cle de bourrage jusqu'a `octets` octets exactement"""
+        base = json.dumps(conf(url, noms, bourrage=""), ensure_ascii=False)
+        return (base[:-2] + "x" * (octets - len(base.encode("utf-8"))) + base[-2:]).encode("utf-8")
+
+    # ---- la lecture seule (sans psql) : le choix, cas par cas, par le harnais
+    cas_h = []          # (libelle, ops, controle) ; les dossiers sont crees d'abord
+
+    def dossier_h(fichiers):
+        d = tempfile.mkdtemp(prefix="rrcalqueb_")
+        TMPS.append(d)
+        for nom_f, contenu_f in fichiers.items():
+            ecrire(os.path.join(d, nom_f), contenu_f if isinstance(contenu_f, bytes) else json.dumps(contenu_f, ensure_ascii=False).encode("utf-8"))
+        return d
+
+    def cas(libelle, fichiers, controle, avec_mdp=True, nom_serveur="", dossier=None):
+        cas_h.append((libelle, {"op": "lecture_config", "bg_dossier": dossier if dossier is not None else dossier_h(fichiers), "avec_mdp": avec_mdp, "nom_serveur": nom_serveur}, controle))
+
+    ordinaire = lambda r: r["ok"] and r["code"] == ""
+    cas("DCSBattleground.json seul (clés en plus, sslmode)", {"DCSBattleground.json": conf(URL_BONNE + "?sslmode=disable", extra_cle={"a": [1, {"b": None}]}, port_web=8080)},
+        lambda r: ordinaire(r) and r["fichier"] == "DCSBattleground.json" and r["compte"] == pg_banc.COMPTE and r["base"] == pg_banc.BASE and r["mdp"] == pg_banc.MDP_COMPTE and r["serveurs"] == [SERVEUR_AUTRE, fx.SERVEUR])
+    cas("config.json seul (compatibilité de la 1.4.0)", {"config.json": conf(URL_BONNE)}, lambda r: ordinaire(r) and r["fichier"] == "config.json" and r["mdp"] == pg_banc.MDP_COMPTE)
+    cas("sans mot de passe demandé : Mdp vide", {"c.json": conf(URL_BONNE)}, lambda r: ordinaire(r) and r["mdp"] == "" and r["compte"] == pg_banc.COMPTE, avec_mdp=False)
+    cas("BOM UTF-8 toléré", {"bom.json": b"\xef\xbb\xbf" + json.dumps(conf(URL_BONNE)).encode("utf-8")}, lambda r: ordinaire(r) and r["fichier"] == "bom.json")
+    cas("extension en capitales (.JSON)", {"Conf.JSON": conf(URL_BONNE)}, lambda r: ordinaire(r) and r["fichier"] == "Conf.JSON")
+    cas("un .json valide, des fichiers qui n'en sont pas (.json.bak, .txt, .jsonc)", {"a.json.bak": conf(URL_A), "b.txt": conf(URL_B), "c.jsonc": conf(URL_B), "z.json": conf(URL_BONNE)},
+        lambda r: ordinaire(r) and r["fichier"] == "z.json")
+    cas("un .json invalide, un sans servers, un servers qui n'est pas une liste, une database d'une autre forme, un JSON qui n'est pas un objet, un fichier binaire, et un valide",
+        {"a_invalide.json": b"{pas du json", "b_sans_servers.json": {"database": URL_A}, "c_servers_objet.json": {"database": URL_A, "servers": {"dcsname": fx.SERVEUR}},
+         "d_mysql.json": {"database": "mysql://u:%s@h/b" % MDP_B, "servers": []}, "e_liste.json": [conf(URL_B)], "f_nul.json": b"null", "g_binaire.json": b"\xff\xfe\x00\x01\x02" * 40,
+         "h_database_nombre.json": {"database": 12, "servers": []}, "z_valide.json": conf(URL_BONNE)},
+        lambda r: ordinaire(r) and r["fichier"] == "z_valide.json" and r["mdp"] == pg_banc.MDP_COMPTE)
+    cas("servers vide (une liste) : valide", {"a.json": {"database": URL_BONNE, "servers": []}}, lambda r: ordinaire(r) and r["serveurs"] == [])
+    cas("un fichier d'exactement 1 Mio est ouvert", {"a.json": gros(URL_BONNE, [fx.SERVEUR], 1048576)}, lambda r: ordinaire(r) and r["fichier"] == "a.json")
+    cas("un fichier de 1 Mio + 1 octet n'est pas ouvert", {"a.json": gros(URL_BONNE, [fx.SERVEUR], 1048577)}, lambda r: (not r["ok"]) and r["code"] == "aucun")
+    cas("un gros fichier valide d'une autre base, et un valide : le gros n'est pas ouvert (sinon : plusieurs)", {"a_gros.json": gros(URL_A, [fx.SERVEUR], 1300000), "b.json": conf(URL_BONNE, [fx.SERVEUR])},
+        lambda r: ordinaire(r) and r["fichier"] == "b.json", nom_serveur=fx.SERVEUR)
+    cas("aucun .json (un .txt)", {"config.txt": conf(URL_BONNE)}, lambda r: (not r["ok"]) and r["code"] == "aucun" and r["mdp"] == "")
+    cas("dossier vide", {}, lambda r: (not r["ok"]) and r["code"] == "aucun")
+    cas("un sous-dossier qui contient un .json valide : on ne descend pas", {"sous/config.json": conf(URL_BONNE), "sous/DCSBattleground.json": conf(URL_BONNE)}, lambda r: (not r["ok"]) and r["code"] == "aucun")
+    d_rep = dossier_h({"dossier.json/config.json": conf(URL_BONNE)})
+    cas("un dossier nommé x.json n'est pas un fichier", None, lambda r: (not r["ok"]) and r["code"] == "aucun", dossier=d_rep)
+    cas("dossier absent", None, lambda r: (not r["ok"]) and r["code"] == "dossier", dossier=os.path.join(tempfile.gettempdir(), "rrcalqueb-nulle-part"))
+    f_seul = dossier_h({"fichier.txt": b"x"})
+    cas("le chemin désigne un fichier, pas un dossier", None, lambda r: (not r["ok"]) and r["code"] == "dossier", dossier=os.path.join(f_seul, "fichier.txt"))
+    cas("chemin vide", None, lambda r: (not r["ok"]) and r["code"] == "dossier", dossier="")
+    # l'ordre ordinal, les capitales avant les minuscules
+    cas("trois fichiers de la même base : le premier dans l'ordre ordinal (B avant a avant b)", {"b.json": conf(URL_BONNE), "B.json": conf(URL_BONNE), "a.json": conf(URL_BONNE)},
+        lambda r: ordinaire(r) and r["fichier"] == "B.json")
+    # 100 fichiers au plus
+    cent = {"f%03d.json" % i: b"{pas du json" for i in range(100)}
+    cent_un = dict(cent, **{"g.json": conf(URL_BONNE)})
+    quatre_vingt_dix_neuf = {"f%03d.json" % i: b"{pas du json" for i in range(99)}
+    quatre_vingt_dix_neuf["f099.json"] = conf(URL_BONNE)
+    quatre_vingt_dix_neuf["f100.json"] = conf(URL_A)
+    cas("101e fichier : au-delà des 100 premiers, un valide n'est pas vu", cent_un, lambda r: (not r["ok"]) and r["code"] == "aucun")
+    cas("100e fichier : un valide est vu (le 101e, d'une autre base, ne compte pas)", quatre_vingt_dix_neuf, lambda r: ordinaire(r) and r["fichier"] == "f099.json")
+    # le choix : le nom du serveur DCS
+    cas("deux valides, bases différentes, un seul nomme le serveur : celui-là (même s'il est second)", {"a.json": conf(URL_A, [SERVEUR_AUTRE]), "b.json": conf(URL_BONNE, [fx.SERVEUR])},
+        lambda r: ordinaire(r) and r["fichier"] == "b.json" and r["mdp"] == pg_banc.MDP_COMPTE, nom_serveur=fx.SERVEUR)
+    cas("deux valides, bases différentes, un seul nomme le serveur : celui-là (premier)", {"a.json": conf(URL_BONNE, [fx.SERVEUR]), "b.json": conf(URL_A, [SERVEUR_AUTRE])},
+        lambda r: ordinaire(r) and r["fichier"] == "a.json", nom_serveur=fx.SERVEUR)
+    cas("la casse du nom du serveur compte (à l'octet)", {"a.json": conf(URL_A, [fx.SERVEUR.upper()]), "b.json": conf(URL_BONNE, [fx.SERVEUR])}, lambda r: ordinaire(r) and r["fichier"] == "b.json", nom_serveur=fx.SERVEUR)
+    cas("deux valides, même base : le premier dans l'ordre", {"b.json": conf(URL_BONNE, [fx.SERVEUR]), "a.json": conf(URL_BONNE, [SERVEUR_AUTRE, fx.SERVEUR])},
+        lambda r: ordinaire(r) and r["fichier"] == "a.json", nom_serveur=fx.SERVEUR)
+    cas("deux valides, même base, aucun ne nomme le serveur : le premier dans l'ordre", {"b.json": conf(URL_BONNE, ["X"]), "a.json": conf(URL_BONNE + "?sslmode=disable", ["Y"])},
+        lambda r: ordinaire(r) and r["fichier"] == "a.json", nom_serveur=fx.SERVEUR)
+    cas("deux valides, même base, nom du serveur inconnu : le premier dans l'ordre", {"b.json": conf(URL_BONNE), "a.json": conf(URL_BONNE)}, lambda r: ordinaire(r) and r["fichier"] == "a.json", nom_serveur="")
+    cas("deux valides, bases différentes, aucun ne nomme le serveur : plusieurs", {"a.json": conf(URL_A, ["X"]), "b.json": conf(URL_B, ["Y"])},
+        lambda r: (not r["ok"]) and r["code"] == "plusieurs" and r["fichiers"] == ["a.json", "b.json"] and r["mdp"] == "" and r["compte"] == "" and r["base"] == "", nom_serveur=fx.SERVEUR)
+    cas("deux valides, bases différentes, nom du serveur inconnu : plusieurs", {"a.json": conf(URL_A), "b.json": conf(URL_B)},
+        lambda r: (not r["ok"]) and r["code"] == "plusieurs" and r["fichiers"] == ["a.json", "b.json"], nom_serveur="")
+    cas("deux valides, bases différentes, les deux nomment le serveur : plusieurs", {"a.json": conf(URL_A, [fx.SERVEUR]), "b.json": conf(URL_B, [fx.SERVEUR])},
+        lambda r: (not r["ok"]) and r["code"] == "plusieurs" and r["fichiers"] == ["a.json", "b.json"], nom_serveur=fx.SERVEUR)
+    cas("la même base à un mot de passe près : bases différentes", {"a.json": conf(PG.url(mdp_url=MDP_A)), "b.json": conf(PG.url(mdp_url=MDP_B))},
+        lambda r: (not r["ok"]) and r["code"] == "plusieurs", nom_serveur=fx.SERVEUR)
+    cas("trois valides : seuls les deux qui nomment le serveur restent en cause", {"a.json": conf(URL_A, ["X"]), "b.json": conf(URL_B, [fx.SERVEUR]), "c.json": conf(PG.url(base="base_c"), [fx.SERVEUR])},
+        lambda r: (not r["ok"]) and r["code"] == "plusieurs" and r["fichiers"] == ["b.json", "c.json"], nom_serveur=fx.SERVEUR)
+    cas("trois valides : les deux qui nomment le serveur ont la même base : le premier des deux", {"a.json": conf(URL_A, ["X"]), "b.json": conf(URL_BONNE, [fx.SERVEUR]), "c.json": conf(URL_BONNE, [fx.SERVEUR])},
+        lambda r: ordinaire(r) and r["fichier"] == "b.json", nom_serveur=fx.SERVEUR)
+    sept_h = {"f%d.json" % i: conf(PG.url(mdp_url=MDP_SEPT[i - 1], base="base_%d" % i), ["X"]) for i in range(1, 8)}
+    cas("sept valides de bases différentes, aucun ne nomme le serveur : plusieurs, et la liste complète des noms reste au résultat", sept_h,
+        lambda r: (not r["ok"]) and r["code"] == "plusieurs" and r["fichiers"] == ["f%d.json" % i for i in range(1, 8)] and r["mdp"] == "", nom_serveur=fx.SERVEUR)
+    sorties_h, _ = harnais([c[1] for c in cas_h], timeout=300)
+    pas_ok = [(c[0], s_) for c, s_ in zip(cas_h, sorties_h) if not c[2](s_)]
+    fuite_h = [c[0] for c, s_ in zip(cas_h, sorties_h) if any(m_ in json.dumps(s_) for m_ in [MDP_A, MDP_B] + MDP_SEPT)]
+    ajoute("calque : la configuration trouvée par son contenu (B1, B2)", "dans le dossier de Battleground, sans descendre dans les sous-dossiers : les fichiers dont le nom finit par .json (casse ignorée), dans l'ordre ordinal, 100 au plus, un fichier de plus de 1 Mio n'est pas ouvert, un BOM est toléré ; est valide un objet JSON dont database est une adresse postgres lisible et dont servers est une liste, tout le reste est écarté sans bruit ; aucun valide : « aucun » ; dossier absent, vide de chemin ou qui est un fichier : « dossier » ; un seul valide : lui ; plusieurs : ceux dont servers[].dcsname contient le nom du serveur DCS (à l'octet) s'il en reste, sinon tous ; puis le premier dans l'ordre si tous donnent la même base (compte, hôte, port, base, mot de passe), sinon « plusieurs » avec les noms en cause, sans compte ni mot de passe ; DCSBattleground.json seul et config.json seul se lisent",
+           f"{len(cas_h)} cas ; écarts : {[x[0] for x in pas_ok] or 'aucun'} ; mot de passe d'un fichier écarté dans un résultat : {fuite_h or 'nulle part'}", not pas_ok and not fuite_h)
+
+    # ---- de bout en bout : une vraie passe de l'envoi, une vraie base, un faux serveur de la Ready Room
+    def ou_sont_les_mots_de_passe(m_, r_, mots):
+        """les endroits ou l'un des mots de passe `mots` se retrouve : sortie, journal, ligne de commande et entree de psql, tout fichier ecrit pendant la passe"""
+        trouves = []
+        ap = m_.appels_psql()
+        for ou, texte in (("sortie", r_.sortie), ("journal", m_.journal()), ("ligne de commande de psql", " ".join(" ".join(a["argv"]) for a in ap)), ("entrée de psql", " ".join(a.get("entree", "") for a in ap))):
+            trouves += [f"{ou}:{mot[:8]}" for mot in mots if mot and mot in texte]
+        return trouves
+
+    def passe_bg(fichiers, **kw):
+        charger()
+        s_ = serveur()
+        m_ = Monde(s_, PG, fichiers_bg=fichiers, **kw)
+        avant_bg = {n: lire(os.path.join(m_.bg, n)) for n in os.listdir(m_.bg) if os.path.isfile(os.path.join(m_.bg, n))}
+        inst_avant = instantane(m_.bg)
+        r_ = m_.lancer()
+        intacts = instantane(m_.bg) == inst_avant and all(lire(os.path.join(m_.bg, n)) == c for n, c in avant_bg.items())
+        mots = MDP_SEPT + [MDP_A, MDP_B, MDP_A.replace("-", "%2D"), pg_banc.MDP_COMPTE, pg_banc.MDP_COMPTE_URL, "MdpBanc"]
+        fuite = ou_sont_les_mots_de_passe(m_, r_, mots)
+        ap = m_.appels_psql()
+        pgpw = [a["pg"].get("PGPASSWORD") for a in ap]
+        envoye = len(m_.requetes_bg()) == 1 and m_.requetes_bg()[0]["code"] == 201
+        n_items = len(decompresse_dernier(s_)["layers"][0]["items"]) if m_.requetes_bg() else None
+        res_ = {"m": m_, "r": r_, "envoye": envoye, "items": n_items, "intacts": intacts, "fuite": fuite, "pgpw": pgpw, "lc": m_.lignes_calque(), "appels": len(ap),
+                "marque": m_.marqueurs() == [m_.nom_rrlog + ".envoye"], "bg_reqs": len(m_.requetes_bg())}
+        s_.arreter()
+        return res_
+
+    det_bg, ok_bg = [], True
+    # une porte par cas du cadrage ; chacune joue une vraie passe
+    cas_bg = [
+        ("DCSBattleground.json seul (sslmode, clés en plus)", {"DCSBattleground.json": conf(URL_BONNE + "?sslmode=disable", servers_en_plus=[1, 2], web={"port": 8080})}, "lu"),
+        ("config.json seul", {"config.json": conf(URL_BONNE)}, "lu"),
+        ("un .json invalide, un sans servers, un de plus de 1 Mio (valide, autre base, nomme le serveur), un .json.bak, et un valide",
+         {"a_invalide.json": b"{pas du json", "b_sans_servers.json": {"database": URL_A}, "c_gros.json": gros(URL_A, [fx.SERVEUR], 1300000), "d.json.bak": conf(URL_B, [fx.SERVEUR]), "e_valide.json": conf(URL_BONNE)}, "lu"),
+        ("deux valides, bases différentes, seul le second nomme le serveur DCS", {"a_autre.json": conf(URL_A, [SERVEUR_AUTRE]), "b_ce_serveur.json": conf(URL_BONNE, [fx.SERVEUR])}, "lu"),
+        ("deux valides, bases différentes, seul le premier nomme le serveur DCS", {"a_ce_serveur.json": conf(URL_BONNE, [fx.SERVEUR]), "b_autre.json": conf(URL_B, [SERVEUR_AUTRE])}, "lu"),
+        ("deux valides, même base", {"a.json": conf(URL_BONNE, [fx.SERVEUR]), "b.json": conf(URL_BONNE + "?sslmode=disable", [SERVEUR_AUTRE, fx.SERVEUR])}, "lu"),
+    ]
+    for lib, fichiers, attendu in cas_bg:
+        x = passe_bg(fichiers)
+        ok_ = (x["r"].rc == 0 and x["envoye"] and x["items"] == 66 and x["intacts"] and x["marque"] and x["pgpw"] == [pg_banc.MDP_COMPTE] and not x["fuite"] and x["appels"] == 1
+               and len(x["lc"]) == 1 and x["lc"][0].startswith("envoye 201 : 66 objets"))
+        ok_bg = ok_bg and ok_
+        det_bg.append(f"{lib} : {'OK' if ok_ else 'ECART'} (envoyé {x['envoye']}, {x['items']} objets, dossier intact {x['intacts']}, psql {x['appels']} fois, mots de passe retrouvés dans {x['fuite'] or 'nulle part'}, journal {x['lc']})")
+    ajoute("calque : la configuration d'un autre nom, de bout en bout (B1, B2)", "une vraie passe de l'envoi contre la base du banc : DCSBattleground.json seul (avec sslmode et des clés en plus) est lu et le calque part (66 objets, 201) ; config.json seul de même ; au milieu d'un .json invalide, d'un .json sans servers, d'un .json de plus de 1 Mio et d'un .json.bak, le seul valide est lu ; deux valides de bases différentes dont un seul nomme le serveur DCS (second ou premier) : celui-là ; deux valides de même base : le calque part ; le fichier de Battleground n'est ni renommé ni modifié (le dossier est identique avant et après) ; psql n'est lancé qu'une fois, avec dans son environnement le seul mot de passe du fichier choisi",
+           " ; ".join(det_bg), ok_bg)
+
+    # plusieurs, aucun, dossier : rien ne part, aucun psql
+    det_rien, ok_rien = [], True
+    cas_rien = [
+        ("deux valides, bases différentes, aucun ne nomme le serveur DCS", {"a_base.json": conf(URL_A, ["X"]), "b_base.json": conf(URL_B, ["Y"])}, r"plusieurs configurations de Battleground pour des bases differentes : a_base\.json, b_base\.json : rien ne part"),
+        ("deux valides, bases différentes, les deux nomment le serveur DCS", {"a_base.json": conf(URL_A, [fx.SERVEUR]), "b_base.json": conf(URL_B, [fx.SERVEUR])}, r"a_base\.json, b_base\.json : rien ne part"),
+        ("sept valides de bases différentes, aucune ne nomme le serveur DCS : cinq noms puis « et 2 autres »", {"f%d.json" % i: conf(PG.url(mdp_url=MDP_SEPT[i - 1], base="base_%d" % i), ["X"]) for i in range(1, 8)},
+         r"bases differentes : f1\.json, f2\.json, f3\.json, f4\.json, f5\.json et 2 autres : rien ne part$"),
+        ("aucun .json", {"config.txt": conf(URL_BONNE), "notes.md": b"x"}, r"aucune configuration de Battleground dans ce dossier \(un fichier \.json avec database et servers\) : rien ne part"),
+        ("un sous-dossier qui contient un .json valide", {"sous/DCSBattleground.json": conf(URL_BONNE), "sous/config.json": conf(URL_BONNE)}, r"aucune configuration de Battleground"),
+        ("que des .json hors forme", {"a.json": b"{pas du json", "b.json": {"servers": []}, "c.json": {"database": URL_BONNE}}, r"aucune configuration de Battleground"),
+    ]
+    for lib, fichiers, motif in cas_rien:
+        x = passe_bg(fichiers)
+        ok_ = (x["r"].rc == 0 and not x["envoye"] and x["bg_reqs"] == 0 and x["appels"] == 0 and x["marque"] and x["intacts"] and not x["fuite"] and len(x["lc"]) == 1 and re.search(motif, x["lc"][0]) is not None
+               and not ("f6.json" in x["lc"][0] or "f7.json" in x["lc"][0]))
+        ok_rien = ok_rien and ok_
+        det_rien.append(f"{lib} : {'OK' if ok_ else 'ECART'} (« {x['lc'][0][:110] if x['lc'] else None} », psql {x['appels']} fois, requêtes {x['bg_reqs']}, mots de passe retrouvés dans {x['fuite'] or 'nulle part'})")
+    ajoute("calque : plusieurs, aucune, ou un dossier sans configuration (B2, B4)", "deux valides de bases différentes sans moyen de choisir (aucun ne nomme le serveur DCS, ou les deux le nomment) : rien ne part, aucun appel à psql, une ligne « calque » qui dit « plusieurs configurations de Battleground pour des bases differentes » et nomme les deux fichiers (leurs noms seuls) ; aucun .json, un .json qui n'est que dans un sous-dossier, ou que des .json hors forme : « aucune configuration de Battleground dans ce dossier » ; dans chaque cas le .rrlog part, le dossier de Battleground est intact et aucun mot de passe, choisi ou écarté, n'est ni dans la sortie ni dans le journal",
+           " ; ".join(det_rien), ok_rien)
 
     # l'adresse de la base : l'encodage pourcent, le port par défaut
     sorties, _ = harnais([{"op": "adresse_base", "adresse": "postgres://u%40x:p%2Fw%3A%25%21@db.exemple.invalid/ma_base"},

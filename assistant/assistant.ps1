@@ -1,5 +1,5 @@
 ﻿<#
-assistant.ps1 -- assistant de l'agent Ready Room -- v1.4.0 -- 15 décembre 2026
+assistant.ps1 -- assistant de l'agent Ready Room -- v1.4.1 -- 16 décembre 2026
 La fenetre (WinForms de Windows PowerShell 5.1) : une COUCHE MINCE. Aucune regle de detection, d'etat, d'installation, de
 sonde, de passe, de desinstallation ni de diagnostic n'est ecrite ici : tout est dans noyau.ps1, que ce fichier charge et dont
 il affiche ce qu'il rend. Les textes sont dans textes.ps1.
@@ -373,7 +373,7 @@ function Update-EtatCadreBg {
 }
 
 function Update-VerifDossierBg {
-    # C2 : la ligne sous le champ, a chaque choix du dossier et a chaque actualisation : config.json, la base sans mot de passe, le serveur DCS, psql ; aucune connexion a la base
+    # C2 : la ligne sous le champ, a chaque choix du dossier et a chaque actualisation : le fichier de configuration trouve (son nom), la base sans mot de passe, le serveur DCS, psql ; aucune connexion a la base
     $v = Get-VerifDossierBg -Ctx $script:Ctx -Dossier ([string]$script:ChampBgDossier.Text) -Brute $script:BruteBg -Instance $script:Instance
     $script:LigneBgVerif.Text = [string]$v.Ligne
 }

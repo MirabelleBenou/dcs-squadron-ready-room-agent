@@ -12,6 +12,14 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 
 The components of the package carry the version of the release: the agent core `readyroom_agent_noyau.lua` (written in the first line of every recording), the upload script, its update module and its installer in `envoi\`, and the assistant (shown in its diagnostic). `maj.json`, at the root of the package, states the version, the revision of the scheduled task (1) and the revision of the loader (1); a test checks that it matches the code before any release. In `RRA-V1.3.0` all of them are at 1.3.0; the loader `readyroom_agent.lua`, which almost never changes, keeps its own number (loader 1). The `.rrlog` format has its own number, currently 6 (`FORMAT_RRLOG_v6.md`), which is the second field of the first line of every recording.
 
+## RRA-V1.4.1 — 2026-12-16
+
+**Battleground drawings: the configuration file is found whatever its name**
+- The agent no longer requires Battleground's configuration to be named `config.json`: in the chosen folder it looks at the `.json` files and uses the one that holds a `database` address and a `servers` list (for example `DCSBattleground.json`). The file is never renamed nor changed.
+- If several files fit, the one that names this DCS server wins; files pointing to different databases with no way to choose are refused, and nothing is sent.
+
+**Version numbers only**: loader rev 1, task rev 1, `.rrlog` format v6 unchanged.
+
 ## RRA-V1.4.0 — 2026-12-15
 
 **Battleground drawings sent to the Ready Room (optional, off by default)**

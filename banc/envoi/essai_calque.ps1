@@ -31,11 +31,11 @@ try {
             'lecture' {
                 $cfg = [pscustomobject]@{ BgDossier = [string]$op.bg_dossier; BgPsql = [string](Get-Opt $op 'bg_psql' '') }
                 $x = Get-CalqueLecture -Cfg $cfg -Cote ([string]$op.coalition) -Candidats @($op.candidats | ForEach-Object { [string]$_ })
-                $r = @{ ok = $x.Ok; code = $x.Code; detail = $x.Detail; objets = $x.Objets; ignores = $x.Ignores; serveur = $x.Serveur; octets = $x.Octets; compte = $x.Compte; hote = $x.Hote; port = $x.Port; base = $x.Base; json = $x.Json }
+                $r = @{ ok = $x.Ok; code = $x.Code; detail = $x.Detail; objets = $x.Objets; ignores = $x.Ignores; serveur = $x.Serveur; octets = $x.Octets; compte = $x.Compte; hote = $x.Hote; port = $x.Port; base = $x.Base; json = $x.Json; fichier = $x.Fichier; fichiers = @($x.Fichiers) }
             }
             'lecture_config' {
-                $x = Read-BgConfig -Dossier ([string]$op.bg_dossier) -AvecMdp ([bool](Get-Opt $op 'avec_mdp' $false))
-                $r = @{ ok = $x.Ok; code = $x.Code; compte = $x.Compte; hote = $x.Hote; port = $x.Port; base = $x.Base; mdp = $x.Mdp; serveurs = @($x.Serveurs) }
+                $x = Read-BgConfig -Dossier ([string]$op.bg_dossier) -AvecMdp ([bool](Get-Opt $op 'avec_mdp' $false)) -NomServeur ([string](Get-Opt $op 'nom_serveur' ''))
+                $r = @{ ok = $x.Ok; code = $x.Code; fichier = $x.Fichier; fichiers = @($x.Fichiers); compte = $x.Compte; hote = $x.Hote; port = $x.Port; base = $x.Base; mdp = $x.Mdp; serveurs = @($x.Serveurs) }
             }
             'adresse_base' {
                 $x = ConvertFrom-BgAdresseBase -Adresse ([string]$op.adresse)

@@ -1,12 +1,14 @@
 <#
-readyroom_calque.ps1 -- v1.4.0 -- 15 decembre 2026
+readyroom_calque.ps1 -- v1.4.1 -- 16 decembre 2026
 Le calque Battleground : lire les dessins de DCS Battleground dans la base de DCSServerBot, les convertir et les envoyer a la Ready Room.
 Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee : lecture, conversion, envoi) et par assistant\noyau.ps1
 (la verification du dossier et " Essayer la lecture " : lecture et conversion, jamais d'envoi). Ce fichier ne s'execute pas seul.
 
 Ce qu'il fait, a chaque passage et seulement si le calque est active (bg_actif) :
-  - relit <bg_dossier>\config.json de Battleground : la cle "database" (jamais copiee, jamais ecrite : ni au journal, ni dans un fichier, ni
-    dans un message) et le tableau "servers" ; le nom du serveur DCS vient de <instance>\Config\serverSettings.lua ;
+  - cherche dans <bg_dossier> la configuration de Battleground, quel que soit le nom du fichier (les .json du dossier, sans les sous-dossiers : le
+    fichier qui porte une cle "database" lisible et un tableau "servers" ; le fichier n'est jamais renomme ni modifie) : la cle "database" (jamais
+    copiee, jamais ecrite : ni au journal, ni dans un fichier, ni dans un message) et le tableau "servers" ; le nom du serveur DCS vient de
+    <instance>\Config\serverSettings.lua ;
   - lance psql.exe (de l'installation PostgreSQL du serveur) : une transaction READ ONLY, UN SEUL SELECT sur bg_geometry2, bg_missions et
     bg_task ; le mot de passe ne passe que par PGPASSWORD, dans l'environnement du seul processus de psql ;
   - convertit les dessins de la coalition choisie au format dcs-layers-v1 (FORMAT_CALQUE_BATTLEGROUND) et les envoie, un seul calque, en
@@ -28,6 +30,9 @@ $script:CalqueJsonMax = 1048576            # 1 Mio : le JSON envoye
 $script:CalqueDelaiEnvoiS = 60
 $script:CalqueSuspensionS = 3600           # apres un 403 ou un 404 : plus d'envoi pendant une heure
 $script:CalqueLiensMax = 10
+$script:CalqueConfigsMax = 100              # les fichiers .json d'un dossier de Battleground regardes (dans l'ordre ordinal de leur nom)
+$script:CalqueConfigOctetsMax = 1048576    # 1 Mio : un fichier .json plus gros n'est pas ouvert
+$script:CalqueNomsMax = 5                  # plusieurs : au plus 5 noms de fichiers dans une ligne, puis et <n> autres
 $script:CalqueTachesMax = 20
 $script:CalqueJournal = $null
 $script:CalqueDerniereErreur = ''
@@ -56,8 +61,9 @@ function Get-CalqueHeure {
 
 function New-CalqueResultat {
     param([bool]$Ok, [string]$Code, [string]$Detail)
-    # Code : '' si Ok ; sinon config | coalition | dossier | database | serveur | psql | connexion | table | sql | delai | sortie | json | trop | ...
-    return [pscustomobject]@{ Ok = $Ok; Code = $Code; Detail = $Detail; Nom = ''; Compte = ''; Hote = ''; Port = 0; Base = ''; Json = $null; Objets = 0; Ignores = 0; Octets = 0; Serveur = '' }
+    # Code : '' si Ok ; sinon coalition | dossier | aucun | plusieurs | serveur | psql | connexion | table | sql | delai | sortie | json | trop | ...
+    # Fichier : le nom (seul) du fichier de configuration choisi ; Fichiers : les noms en cause quand le code est plusieurs
+    return [pscustomobject]@{ Ok = $Ok; Code = $Code; Detail = $Detail; Nom = ''; Compte = ''; Hote = ''; Port = 0; Base = ''; Json = $null; Objets = 0; Ignores = 0; Octets = 0; Serveur = ''; Fichier = ''; Fichiers = @() }
 }
 
 # ------------------------------------------------------------------ le JSON de Battleground (lecture) : petits outils
@@ -418,7 +424,7 @@ function ConvertTo-CalqueJson {
     return (ConvertTo-CalqueChaineJson ([string]$V))
 }
 
-# ------------------------------------------------------------------ B2 : config.json de Battleground, le nom du serveur DCS
+# ------------------------------------------------------------------ B2 : la configuration de Battleground (le .json du dossier), le nom du serveur DCS
 function ConvertFrom-BgAdresseBase {
     param([string]$Adresse)
     # postgres://<compte>:<mot de passe>@<hote>:<port>/<base> -> { Compte ; Mdp ; Hote ; Port ; Base } (elements decodes de l'encodage pourcent, port 5432 par
@@ -443,42 +449,109 @@ function ConvertFrom-BgAdresseBase {
     return [pscustomobject]@{ Compte = $compte; Mdp = $mdp; Hote = $hote; Port = $port; Base = $base }
 }
 
-function Read-BgConfig {
-    param([string]$Dossier, [bool]$AvecMdp = $true)
-    # relit <Dossier>\config.json. Rend { Ok ; Code ; Compte ; Hote ; Port ; Base ; Mdp ('' sans AvecMdp) ; Serveurs (les dcsname) }
-    $res = [pscustomobject]@{ Ok = $false; Code = 'dossier'; Compte = ''; Hote = ''; Port = 0; Base = ''; Mdp = ''; Serveurs = @() }
-    if ([string]::IsNullOrEmpty($Dossier)) { return $res }
-    $f = [System.IO.Path]::Combine($Dossier, 'config.json')
-    $texte = $null
+function Join-BgNoms {
+    param([string[]]$Noms, [string]$Autres = 'et {0} autres')
+    # les noms de fichiers d'une ligne (journal ou assistant) : cinq au plus, separes par une virgule, puis $Autres ({0} : le nombre des autres) s'il y en a davantage
+    $liste = @($Noms)
+    $gardes = New-Object System.Collections.ArrayList
+    for ($i = 0; ($i -lt $liste.Count) -and ($i -lt $script:CalqueNomsMax); $i++) { $null = $gardes.Add([string]$liste[$i]) }
+    $t = ($gardes.ToArray() -join ', ')
+    if ($liste.Count -gt $script:CalqueNomsMax) { $t += ' ' + [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, $Autres, ($liste.Count - $script:CalqueNomsMax)) }
+    return $t
+}
+
+function Read-BgConfigFichier {
+    param([string]$Chemin, [string]$Nom)
+    # un fichier .json : { Fichier (son nom, tel que donne) ; Compte ; Mdp ; Hote ; Port ; Base ; Serveurs (les dcsname) } s'il a la forme d'une configuration de Battleground (un objet JSON dont "database" est
+    # une adresse postgres lisible par ConvertFrom-BgAdresseBase et dont "servers" est une liste) ; $null sinon (illisible, trop gros, hors forme, incomplet). Jamais d'erreur levee.
     try {
-        if (-not [System.IO.File]::Exists($f)) { return $res }
-        $texte = [System.IO.File]::ReadAllText($f, (New-Object System.Text.UTF8Encoding($false)))
+        $fi = New-Object System.IO.FileInfo($Chemin)
+        if ((-not $fi.Exists) -or ($fi.Length -gt $script:CalqueConfigOctetsMax)) { return $null }
+        $texte = [System.IO.File]::ReadAllText($Chemin, (New-Object System.Text.UTF8Encoding($false)))
+        if ($texte.Length -gt $script:CalqueConfigOctetsMax) { return $null }
+        # un objet JSON : ConvertFrom-Json deplie un tableau a un seul element en cet element, donc la forme se lit sur le texte
+        if (-not [regex]::IsMatch($texte, '\A\s*\{')) { return $null }
+        $c = ConvertFrom-Json -InputObject $texte
     }
-    catch { return $res }
-    $res.Code = 'config'
-    try { $c = ConvertFrom-Json -InputObject $texte }
-    catch { return $res }
+    catch { return $null }
     $texte = $null
-    if (($null -eq $c) -or ($c -isnot [System.Management.Automation.PSCustomObject])) { return $res }
+    if (($null -eq $c) -or ($c -isnot [System.Management.Automation.PSCustomObject])) { return $null }
     $adr = Get-BgProp $c 'database'
-    $noms = New-Object System.Collections.ArrayList
     $sv = Get-BgProp $c 'servers'
-    if ($sv -is [System.Array]) {
-        foreach ($s in @($sv)) {
-            $n = Get-BgProp $s 'dcsname'
-            if ($n -is [string]) { $null = $noms.Add([string]$n) }
-        }
-    }
-    $res.Serveurs = @($noms.ToArray())
-    if ($adr -isnot [string]) { $res.Code = 'database'; return $res }
+    if (($adr -isnot [string]) -or ($sv -isnot [System.Array])) { return $null }
     $b = ConvertFrom-BgAdresseBase -Adresse ([string]$adr)
     $adr = $null
-    if ($null -eq $b) { $res.Code = 'database'; return $res }
-    $res.Compte = $b.Compte
-    $res.Hote = $b.Hote
-    $res.Port = $b.Port
-    $res.Base = $b.Base
-    if ($AvecMdp) { $res.Mdp = $b.Mdp }
+    if ($null -eq $b) { return $null }
+    $noms = New-Object System.Collections.ArrayList
+    foreach ($s in @($sv)) {
+        $n = Get-BgProp $s 'dcsname'
+        if ($n -is [string]) { $null = $noms.Add([string]$n) }
+    }
+    return [pscustomobject]@{ Fichier = $Nom; Compte = $b.Compte; Mdp = $b.Mdp; Hote = $b.Hote; Port = $b.Port; Base = $b.Base; Serveurs = @($noms.ToArray()) }
+}
+
+function Read-BgConfig {
+    param([string]$Dossier, [bool]$AvecMdp = $true, [string]$NomServeur = '')
+    # cherche la configuration de Battleground dans <Dossier>, quel que soit le nom du fichier : les fichiers dont le nom finit par .json (casse ignoree), sans les sous-dossiers, dans
+    # l'ordre ordinal de leur nom, 100 au plus ; un fichier de plus de 1 Mio n'est pas ouvert ; est valide celui que Read-BgConfigFichier accepte. Le choix :
+    #   un seul valide : lui ; plusieurs : ceux dont servers[].dcsname contient $NomServeur (le nom du serveur DCS de cette instance, quand il est connu) s'il en reste, puis,
+    #   s'il en reste plusieurs, le premier si tous donnent la meme base (compte, hote, port, base, mot de passe), sinon le code plusieurs (jamais une base au hasard).
+    # Rend { Ok ; Code ('' | dossier | aucun | plusieurs) ; Fichier (le nom seul) ; Fichiers (les noms en cause, pour plusieurs) ; Compte ; Hote ; Port ; Base ; Mdp ('' sans AvecMdp) ; Serveurs (les dcsname) }.
+    # Le mot de passe d'un fichier ecarte n'est garde nulle part, pas meme dans le resultat.
+    $res = [pscustomobject]@{ Ok = $false; Code = 'dossier'; Fichier = ''; Fichiers = @(); Compte = ''; Hote = ''; Port = 0; Base = ''; Mdp = ''; Serveurs = @() }
+    if ([string]::IsNullOrEmpty($Dossier)) { return $res }
+    $noms = New-Object 'System.Collections.Generic.List[string]'
+    try {
+        if (-not [System.IO.Directory]::Exists($Dossier)) { return $res }
+        foreach ($chemin in [System.IO.Directory]::GetFiles($Dossier)) {
+            $nom = [System.IO.Path]::GetFileName([string]$chemin)
+            if ($nom.EndsWith('.json', [System.StringComparison]::OrdinalIgnoreCase)) { $noms.Add($nom) }
+        }
+    }
+    catch { return $res }
+    $res.Code = 'aucun'
+    $noms.Sort([System.StringComparer]::Ordinal)
+    $valides = New-Object System.Collections.ArrayList
+    $vus = 0
+    foreach ($nom in $noms) {
+        if ($vus -ge $script:CalqueConfigsMax) { break }
+        $vus++
+        $v = Read-BgConfigFichier -Chemin ([System.IO.Path]::Combine($Dossier, $nom)) -Nom $nom
+        if ($null -ne $v) { $null = $valides.Add($v) }
+    }
+    if ($valides.Count -eq 0) { return $res }
+    $choix = @($valides.ToArray())
+    if (($choix.Count -gt 1) -and (-not [string]::IsNullOrEmpty($NomServeur))) {
+        $nomme = New-Object System.Collections.ArrayList
+        foreach ($v in $choix) {
+            foreach ($s in @($v.Serveurs)) {
+                if ([string]::Equals([string]$s, $NomServeur, [System.StringComparison]::Ordinal)) { $null = $nomme.Add($v); break }
+            }
+        }
+        if ($nomme.Count -gt 0) { $choix = @($nomme.ToArray()) }
+    }
+    $choisi = $choix[0]
+    if ($choix.Count -gt 1) {
+        $meme = $true
+        for ($i = 1; $i -lt $choix.Count; $i++) {
+            $a = $choix[$i]
+            if (($a.Compte -cne $choisi.Compte) -or ($a.Hote -cne $choisi.Hote) -or ($a.Port -ne $choisi.Port) -or ($a.Base -cne $choisi.Base) -or ($a.Mdp -cne $choisi.Mdp)) { $meme = $false; break }
+        }
+        if (-not $meme) {
+            $res.Code = 'plusieurs'
+            $res.Fichiers = @($choix | ForEach-Object { [string]$_.Fichier })
+            foreach ($v in $valides) { $v.Mdp = '' }
+            return $res
+        }
+    }
+    $res.Fichier = [string]$choisi.Fichier
+    $res.Serveurs = @($choisi.Serveurs)
+    $res.Compte = $choisi.Compte
+    $res.Hote = $choisi.Hote
+    $res.Port = $choisi.Port
+    $res.Base = $choisi.Base
+    if ($AvecMdp) { $res.Mdp = $choisi.Mdp }
+    foreach ($v in $valides) { $v.Mdp = '' }
     $res.Ok = $true
     $res.Code = ''
     return $res
@@ -742,11 +815,21 @@ function Invoke-CalquePsql {
 function Get-CalqueLecture {
     param($Cfg, [string]$Cote, [string[]]$Candidats, [bool]$GarderMasques = $false)
     # $Cfg : BgDossier, BgPsql. $Cote : blue | red. $Candidats : les dossiers ou chercher serverSettings.lua.
-    # rend { Ok ; Code ; Detail ; Json (texte) ; Objets ; Ignores ; Serveur ; Octets }. Le mot de passe est ajoute aux masques du journal pendant l'appel.
-    $res = New-CalqueResultat $false 'config' ''
+    # rend { Ok ; Code ; Detail ; Json (texte) ; Objets ; Ignores ; Serveur ; Octets ; Fichier (le nom du fichier de configuration choisi) ; Fichiers (les noms en cause pour plusieurs) }. Le mot de passe est ajoute aux masques du journal pendant l'appel.
+    $res = New-CalqueResultat $false 'aucun' ''
     if (($Cote -cne 'blue') -and ($Cote -cne 'red')) { $res.Code = 'coalition'; return $res }
-    $bg = Read-BgConfig -Dossier $Cfg.BgDossier -AvecMdp $true
-    if (-not $bg.Ok) { $res.Code = $bg.Code; return $res }
+    # le nom du serveur DCS d'abord : il aide a choisir entre plusieurs fichiers de configuration (il ne porte aucun secret)
+    $sv = Get-CalqueNomServeurDcs -Candidats $Candidats
+    $nomConnu = ''
+    if ($sv.Ok) { $nomConnu = [string]$sv.Nom }
+    $bg = Read-BgConfig -Dossier $Cfg.BgDossier -AvecMdp $true -NomServeur $nomConnu
+    if (-not $bg.Ok) {
+        $res.Code = $bg.Code
+        $res.Fichiers = @($bg.Fichiers)
+        if ($bg.Code -ceq 'plusieurs') { $res.Detail = (Join-BgNoms -Noms @($bg.Fichiers)) }
+        return $res
+    }
+    $res.Fichier = [string]$bg.Fichier
     $mdp = [string]$bg.Mdp
     # le mot de passe d'abord (le plus long avant le plus court : la forme encodee, puis le texte), puis les trois autres morceaux de l'adresse
     $masques = New-Object System.Collections.ArrayList
@@ -759,7 +842,6 @@ function Get-CalqueLecture {
     $res.Port = $bg.Port
     $res.Base = $bg.Base
     try {
-        $sv = Get-CalqueNomServeurDcs -Candidats $Candidats
         if (-not $sv.Ok) { $res.Code = 'serveur'; $res.Detail = $sv.Motif; return $res }
         $nom = $sv.Nom
         $trouve = $false
@@ -965,9 +1047,9 @@ function Get-CalqueMotif {
     param([string]$Code, [string]$Detail)
     switch ($Code) {
         'coalition' { return 'bg_coalition absente ou hors forme (blue ou red) : rien ne part' }
-        'dossier' { return 'dossier de Battleground ou config.json illisible : rien ne part' }
-        'config' { return 'config.json de Battleground : JSON invalide : rien ne part' }
-        'database' { return 'config.json de Battleground : cle database absente ou hors forme : rien ne part' }
+        'dossier' { return 'dossier de Battleground illisible : rien ne part' }
+        'aucun' { return 'aucune configuration de Battleground dans ce dossier (un fichier .json avec database et servers) : rien ne part' }
+        'plusieurs' { return ('plusieurs configurations de Battleground pour des bases differentes : ' + $Detail + ' : rien ne part') }
         'serveur' { return ('serveur DCS : ' + $Detail + ' : rien ne part') }
         'psql' { return ($Detail + ' : rien ne part') }
         'connexion' { return ('base : connexion impossible (' + $Detail + ') : rien ne part') }

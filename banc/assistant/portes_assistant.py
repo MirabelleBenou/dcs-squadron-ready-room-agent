@@ -2239,8 +2239,8 @@ def lecture_toute_faite(f=FIX_BG, serveur=SERV, ids_geo=None):
     return (json.dumps(corps, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def monde_bg(langue="fr", dossier=True, lua=True, psql=True, mode="sortie", config_bg=None, nom_serveur=SERV, lecture=None, texte_erreur="", **cfg):
-    """Un monde d'assistant avec un dossier de Battleground (config.json), serverSettings.lua dans l'instance, un faux psql et sa lecture toute faite."""
+def monde_bg(langue="fr", dossier=True, lua=True, psql=True, mode="sortie", config_bg=None, nom_serveur=SERV, lecture=None, texte_erreur="", fichiers_bg=None, **cfg):
+    """Un monde d'assistant avec un dossier de Battleground (config.json, ou les fichiers .json de fichiers_bg : nom -> objet JSON ou octets), serverSettings.lua dans l'instance, un faux psql et sa lecture toute faite."""
     mm = Monde(langue=langue)
     mm.hook_en_place()
     os.makedirs(os.path.join(mm.inst_chemin(), "Logs", "ReadyRoom"), exist_ok=True)
@@ -2258,7 +2258,10 @@ def monde_bg(langue="fr", dossier=True, lua=True, psql=True, mode="sortie", conf
         json.dump(reglage, f)
     cfgbg = config_bg if config_bg is not None else {"database": "postgres://%s:%s@127.0.0.1:5432/%s" % (pg_banc.COMPTE, MDP_URL, pg_banc.BASE),
                                                      "servers": [{"dcsname": "Un autre serveur"}, {"dcsname": nom_serveur}]}
-    if cfgbg is not False:
+    if fichiers_bg is not None:
+        for nom_f, contenu_f in fichiers_bg.items():
+            ecrire(os.path.join(mm.bg, nom_f), contenu_f if isinstance(contenu_f, bytes) else json.dumps(contenu_f, ensure_ascii=False).encode("utf-8"))
+    elif cfgbg is not False:
         ecrire(os.path.join(mm.bg, "config.json"), cfgbg if isinstance(cfgbg, bytes) else json.dumps(cfgbg, ensure_ascii=False).encode("utf-8"))
     if lua:
         ecrire(os.path.join(mm.inst_chemin(), "Config", "serverSettings.lua"), ('cfg = {\n    ["name"] = "%s",\n    ["port"] = 10308,\n}\n' % nom_serveur.replace("\\", "\\\\").replace('"', '\\"')).encode("utf-8"))
@@ -2318,14 +2321,15 @@ for lg in ("fr", "en"):
     vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
     base_att = "%s@127.0.0.1:5432/%s" % (pg_banc.COMPTE, pg_banc.BASE)
     cas.append((f"{lg} : tout est là : config.json, la base sans mot de passe, le serveur DCS dans servers, psql", s_["ok"] and r_["config"] and r_["serveur"] and r_["psql"]
-                and T_["bg_v_config_ok"] in r_["ligne"] and T_["bg_v_base"].replace("{0}", base_att) in r_["ligne"] and T_["bg_v_serveur_ok"].replace("{0}", SERV) in r_["ligne"]
+                and r_["ligne"].startswith(T_["bg_v_config_ok"].replace("{0}", "config.json")) and T_["bg_v_base"].replace("{0}", base_att) in r_["ligne"] and T_["bg_v_serveur_ok"].replace("{0}", SERV) in r_["ligne"]
                 and T_["bg_v_psql_ok"] in r_["ligne"] and "\n" not in r_["ligne"], r_["ligne"]))
     cas.append((f"{lg} : psql n'est pas lancé, aucune connexion à la base (le faux psql n'a rien reçu)", not appels_psql(mm) and not d_, f"{len(appels_psql(mm))} appel(s), fichiers changés {len(d_)}"))
     pire = [("dossier vide", dict(), "", T_["bg_v_aucun"], None),
-            ("dossier sans config.json", dict(config_bg=False), None, T_["bg_v_config_absent"], None),
-            ("config.json illisible", dict(config_bg=b"{pas du json"), None, T_["bg_v_config_illisible"], None),
-            ("sans clé database", dict(config_bg={"servers": [{"dcsname": SERV}]}), None, T_["bg_v_database_hors"], None),
-            ("database d'une autre forme (mysql://)", dict(config_bg={"database": "mysql://u:%s@h/b" % MDP_URL, "servers": [{"dcsname": SERV}]}), None, T_["bg_v_database_hors"], None),
+            ("dossier sans config.json", dict(config_bg=False), None, T_["bg_v_sans_conf"], None),
+            ("config.json illisible", dict(config_bg=b"{pas du json"), None, T_["bg_v_sans_conf"], None),
+            ("sans clé database", dict(config_bg={"servers": [{"dcsname": SERV}]}), None, T_["bg_v_sans_conf"], None),
+            ("database d'une autre forme (mysql://)", dict(config_bg={"database": "mysql://u:%s@h/b" % MDP_URL, "servers": [{"dcsname": SERV}]}), None, T_["bg_v_sans_conf"], None),
+            ("dossier introuvable", dict(), os.path.join(tempfile.gettempdir(), "rrassistant-nulle-part"), T_["bg_v_dossier"], None),
             ("le serveur DCS n'est pas dans servers", dict(config_bg={"database": "postgres://u:%s@h/b" % MDP_URL, "servers": [{"dcsname": "Un autre"}]}), None, T_["bg_v_serveur_absent"].replace("{0}", SERV), None),
             ("serverSettings.lua absent", dict(lua=False), None, T_["bg_v_serveur_inconnu"], None),
             ("psql introuvable", dict(psql=False), None, T_["bg_v_psql_absent"], None)]
@@ -2368,9 +2372,9 @@ for lg in ("fr", "en"):
     vus.append(brut_)
     cas.append((f"{lg} : aucun dessin : un calque vide partirait", r_["Lignes"] == [phrase_essai(T_, 0, "blue", 0)], f"{r_['Lignes']}"))
     echecs = [("aucune coalition choisie", dict(), "", T_["bg_m_coalition"], False),
-              ("dossier sans config.json", dict(config_bg=False), "blue", T_["bg_m_dossier"], False),
-              ("config.json illisible", dict(config_bg=b"{x"), "blue", T_["bg_m_config"], False),
-              ("sans clé database", dict(config_bg={"servers": []}), "blue", T_["bg_m_database"], False),
+              ("dossier sans config.json", dict(config_bg=False), "blue", T_["bg_m_aucun"], False),
+              ("config.json illisible", dict(config_bg=b"{x"), "blue", T_["bg_m_aucun"], False),
+              ("sans clé database", dict(config_bg={"servers": []}), "blue", T_["bg_m_aucun"], False),
               ("serveur DCS absent de servers", dict(config_bg={"database": "postgres://u:p@h/b", "servers": [{"dcsname": "x"}]}), "blue", T_["bg_m_serveur"], False),
               ("psql introuvable", dict(psql=False), "blue", T_["bg_m_psql"], False),
               ("psql qui sort en erreur (le mot de passe dans son texte)", dict(mode="erreur", texte_erreur='psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL: password authentication failed for user "' + pg_banc.COMPTE + '" ' + MDP + " " + MDP_URL), "blue",
@@ -2389,6 +2393,84 @@ cas.append(("jamais le mot de passe ni l'adresse database, dans aucune sortie", 
 TEXTE_VU.extend(vus)
 srv_c3.arreter()
 ajoute("calque : « Essayer la lecture » (C3)", "la lecture et la conversion de l'envoi, sans rien envoyer : « 66 dessins de la coalition bleue prêts à partir (6 ignorés) » (les nombres de la conversion de référence, fr et en, bleu et rouge, singulier, aucun dessin), ou le motif lisible (aucune coalition, dossier, config.json, database, serveur DCS, psql introuvable, erreur de psql, table absente, sortie illisible) ; rien d'écrit sur le disque, aucune requête vers la Ready Room, un seul psql (mot de passe dans son environnement seul, base en lecture seule) ; jamais le mot de passe",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2][:200]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- 1.4.1, C1 et C2 : la configuration de Battleground, quel que soit son nom : la ligne sous le champ, « Essayer la lecture », le titre du dialogue, le texte de « plusieurs »
+cas, vus = [], []
+MDP_E_A, MDP_E_B = "MdpEcarteA-0001", "MdpEcarteB-0002"
+JETONS_A_CHERCHER.update({MDP_E_A, MDP_E_B})
+URL_BG = "postgres://%s:%s@127.0.0.1:5432/%s" % (pg_banc.COMPTE, MDP_URL, pg_banc.BASE)
+
+
+def conf_bg(url, noms):
+    return {"database": url, "servers": [{"dcsname": n, "extra": 1} for n in noms], "autres_cles": {"x": [1, 2]}}
+
+
+srv_c1 = serveur()
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    base_att = "%s@127.0.0.1:5432/%s" % (pg_banc.COMPTE, pg_banc.BASE)
+    # DCSBattleground.json seul : « <nom> trouvé », puis la suite inchangée
+    mm = monde_bg(lg, fichiers_bg={"DCSBattleground.json": conf_bg(URL_BG + "?sslmode=disable", ["Un autre serveur", SERV])}, adresse=srv_c1.adresse)
+    s_, d_, brut_ = mm.jouer([{"op": "bg_verif", "dossier": mm.bg, "instance": "DCS.server"}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"ligne": "", "config": False, "serveur": False, "psql": False}
+    vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+    debut = T_["bg_v_config_ok"].replace("{0}", "DCSBattleground.json")
+    cas.append((f"{lg} : DCSBattleground.json seul : la ligne commence par « {debut} », puis la base sans mot de passe, le serveur DCS, psql",
+                s_["ok"] and r_["ligne"].startswith(debut) and r_["config"] and r_["serveur"] and r_["psql"] and T_["bg_v_base"].replace("{0}", base_att) in r_["ligne"]
+                and T_["bg_v_serveur_ok"].replace("{0}", SERV) in r_["ligne"] and T_["bg_v_psql_ok"] in r_["ligne"] and "config.json" not in r_["ligne"] and "\n" not in r_["ligne"]
+                and not appels_psql(mm) and not d_, r_["ligne"]))
+    # « Essayer la lecture » avec ce fichier : le compte habituel
+    s_, d_, brut_ = mm.jouer([{"op": "bg_essai", "dossier": mm.bg, "coalition": "blue", "instance": "DCS.server"}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": False, "Lignes": ["?"]}
+    vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+    a_ = appels_psql(mm)
+    cas.append((f"{lg} : DCSBattleground.json seul : « Essayer la lecture » donne le compte, un seul psql avec le mot de passe de ce fichier, rien d'écrit",
+                s_["ok"] and r_["Ok"] and r_["Lignes"] == [phrase_essai(T_, NB_BLEU, "blue", IGN_BLEU)] and len(a_) == 1 and a_[0]["pg"].get("PGPASSWORD") == MDP and not d_, f"{r_['Lignes']} ; appels {len(a_)}"))
+    # plusieurs valides : le nom du serveur DCS choisit, le premier fichier ne l'emporte pas
+    mm = monde_bg(lg, fichiers_bg={"a_autre.json": conf_bg("postgres://u:%s@h:5432/b" % MDP_E_A, ["Un autre serveur"]), "b_ce_serveur.json": conf_bg(URL_BG, [SERV])})
+    s_, d_, brut_ = mm.jouer([{"op": "bg_verif", "dossier": mm.bg, "instance": "DCS.server"}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"ligne": "", "config": False, "serveur": False}
+    vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+    cas.append((f"{lg} : deux valides, un seul nomme le serveur DCS : la ligne dit celui-là", s_["ok"] and r_["ligne"].startswith(T_["bg_v_config_ok"].replace("{0}", "b_ce_serveur.json")) and r_["serveur"] and "a_autre.json" not in r_["ligne"] and not appels_psql(mm), r_["ligne"]))
+    # plusieurs valides, bases différentes, aucun ne nomme le serveur : le texte de « plusieurs », avec les noms des fichiers, et rien d'autre
+    deux = {"a_base.json": conf_bg("postgres://u:%s@h:5432/ba" % MDP_E_A, ["X"]), "b_base.json": conf_bg("postgres://u:%s@h:5432/bb" % MDP_E_B, ["Y"])}
+    mm = monde_bg(lg, fichiers_bg=deux, adresse=srv_c1.adresse)
+    s_, d_, brut_ = mm.jouer([{"op": "bg_verif", "dossier": mm.bg, "instance": "DCS.server"}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"ligne": "", "config": True}
+    vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+    att = T_["bg_v_plusieurs"].replace("{0}", "a_base.json, b_base.json")
+    cas.append((f"{lg} : plusieurs configurations de bases différentes : la ligne dit « {att} »", s_["ok"] and att in r_["ligne"] and r_["config"] is False and (".json " + T_["bg_v_config_ok"].replace("{0}", "").strip()) not in r_["ligne"] and r_["ligne"].startswith(att)
+                and not appels_psql(mm) and not d_, r_["ligne"]))
+    s_, d_, brut_ = mm.jouer([{"op": "bg_essai", "dossier": mm.bg, "coalition": "blue", "instance": "DCS.server"}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": True, "Lignes": ["?"]}
+    vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+    attm = T_["bg_m_plusieurs"].replace("{0}", "a_base.json, b_base.json")
+    cas.append((f"{lg} : « Essayer la lecture » : le texte de « plusieurs », aucun psql, rien d'écrit", s_["ok"] and not r_["Ok"] and r_["Lignes"] == [T_["bg_essai_echec"].replace("{0}", attm)] and not appels_psql(mm) and not d_, " ".join(r_["Lignes"])[:200]))
+    # sept configurations en conflit : cinq noms au plus, puis « et 2 autres » / « and 2 more » (la ligne comme l'echec de « Essayer la lecture »)
+    mdp7 = ["MdpEcarteN%d-000%d" % (i, i) for i in range(1, 8)]
+    JETONS_A_CHERCHER.update(mdp7)
+    sept = {"f%d.json" % i: conf_bg("postgres://u:%s@h:5432/b%d" % (mdp7[i - 1], i), ["X"]) for i in range(1, 8)}
+    mm = monde_bg(lg, fichiers_bg=sept, adresse=srv_c1.adresse)
+    s_, d_, brut_ = mm.jouer([{"op": "bg_verif", "dossier": mm.bg, "instance": "DCS.server"}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"ligne": ""}
+    vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+    cinq = "f1.json, f2.json, f3.json, f4.json, f5.json " + T_["bg_noms_autres"].replace("{0}", "2")
+    cas.append((f"{lg} : sept configurations en conflit : la ligne dit cinq noms puis « {T_['bg_noms_autres'].replace('{0}', '2')} »", s_["ok"] and T_["bg_v_plusieurs"].replace("{0}", cinq) in r_["ligne"] and "f6.json" not in r_["ligne"] and "f7.json" not in r_["ligne"], r_["ligne"]))
+    s_, d_, brut_ = mm.jouer([{"op": "bg_essai", "dossier": mm.bg, "coalition": "blue", "instance": "DCS.server"}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": True, "Lignes": ["?"]}
+    vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+    cas.append((f"{lg} : sept configurations en conflit : « Essayer la lecture » dit cinq noms puis « {T_['bg_noms_autres'].replace('{0}', '2')} », aucun psql",
+                s_["ok"] and not r_["Ok"] and r_["Lignes"] == [T_["bg_essai_echec"].replace("{0}", T_["bg_m_plusieurs"].replace("{0}", cinq))] and not appels_psql(mm), " ".join(r_["Lignes"])[:200]))
+    # le titre du dialogue de choix du dossier
+    titre = T_["bg_parcourir_titre"]
+    cas.append((f"{lg} : le titre du dialogue de choix du dossier parle de son fichier de configuration .json (plus de config.json)", ("celui de son fichier de configuration .json" in titre if lg == "fr" else "its .json configuration file" in titre) and "config.json" not in titre, titre))
+cas.append(("l'ancien texte de « config.json introuvable / illisible » et de « database hors forme » n'existe plus (clés bg_v_config_absent, bg_v_config_illisible, bg_v_database_hors, bg_m_config, bg_m_database)",
+            not any(k in d for d in (fr_, en_) for k in ("bg_v_config_absent", "bg_v_config_illisible", "bg_v_database_hors", "bg_m_config", "bg_m_database")), ""))
+cas.append(("rien n'est parti vers la Ready Room, et aucun mot de passe (celui du fichier choisi ou ceux des fichiers écartés) ni adresse database dans aucune sortie", not srv_c1.recus and sans_mdp(*vus) and not any(m_ in v for v in vus for m_ in (MDP_E_A, MDP_E_B, *mdp7)), f"{len(srv_c1.recus)} requête(s)"))
+TEXTE_VU.extend(vus)
+srv_c1.arreter()
+ajoute("calque : la configuration trouvée par son contenu (C1, C2)", "la ligne sous le champ commence par « <nom du fichier> trouvé » (DCSBattleground.json), puis la base sans mot de passe, le serveur DCS, psql ; avec plusieurs fichiers valides, le serveur DCS de cette installation choisit ; des bases différentes sans moyen de choisir : le texte « plusieurs configurations de Battleground pour des bases différentes : <noms> » (fr et en), sur la ligne comme en échec de « Essayer la lecture » ; « Essayer la lecture » lit avec ce fichier (même compte, un seul psql, le mot de passe du seul fichier choisi) ; le titre du dialogue dit « le dossier de Battleground (celui de son fichier de configuration .json) » ; aucun mot de passe, choisi ou écarté, dans aucune sortie",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2][:200]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
 # ---- C4 : l'ecriture des reglages (le chemin de Save-ReglagesMaj), et leur reprise a l'installation
@@ -2471,7 +2553,7 @@ for lg in ("fr", "en"):
                 and T_["bg_reglages_ok"].replace("{0}", T_["oui"]).split(" {1}")[0] in o[1].get("resultat", ""), f"{o[1].get('resultat', '')[:120]}"))
     cas.append((f"{lg} : le choix de la coalition : un seul à la fois, écrit (rouge, puis bleue)", o[2].get("bg_rouge") is True and o[2].get("bg_bleue") is False and o[3].get("bg_bleue") is True and o[3].get("bg_rouge") is False and cfgs.get("bg_coalition") == "blue", f"{cfgs.get('bg_coalition')}"))
     cas.append((f"{lg} : le dossier choisi s'écrit et la ligne de vérification suit (config.json, base sans mot de passe, serveur DCS, psql)",
-                cfgs.get("bg_dossier") != "dossier/relatif" and o[4].get("bg_dossier") == mm.bg and T_["bg_v_config_ok"] in o[4].get("bg_verif", "") and "%s@127.0.0.1:5432/%s" % (pg_banc.COMPTE, pg_banc.BASE) in o[4].get("bg_verif", "")
+                cfgs.get("bg_dossier") != "dossier/relatif" and o[4].get("bg_dossier") == mm.bg and T_["bg_v_config_ok"].replace("{0}", "config.json") in o[4].get("bg_verif", "") and "%s@127.0.0.1:5432/%s" % (pg_banc.COMPTE, pg_banc.BASE) in o[4].get("bg_verif", "")
                 and T_["bg_v_serveur_ok"].replace("{0}", SERV) in o[4].get("bg_verif", "") and T_["bg_v_psql_ok"] in o[4].get("bg_verif", ""), f"{o[4].get('bg_verif', '')[:200]}"))
     cas.append((f"{lg} : « Essayer la lecture » : le compte dans le résultat, rien n'est parti", phrase_essai(T_, NB_BLEU, "blue", IGN_BLEU) == o[5].get("resultat") and not srv_f.recus, f"{o[5].get('resultat', '')[:120]} ; {len(srv_f.recus)} requête(s)"))
     cas.append((f"{lg} : un dossier relatif est refusé (message), la valeur écrite revient dans le champ", o[6].get("resultat") == T_["bg_reglages_relatif"] and o[6].get("bg_dossier") == mm.bg, f"{o[6].get('resultat', '')[:100]} ; {o[6].get('bg_dossier')}"))

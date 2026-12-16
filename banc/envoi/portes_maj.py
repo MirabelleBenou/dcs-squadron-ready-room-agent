@@ -131,7 +131,7 @@ class Monde:
         fichiers = fichiers_release(version, srv.port, tache=tache, chargeur=chargeur, marque="installee", schema=schema, hotes=hotes, noyau_v=NOYAU_INST)
         fichiers["envoi/readyroom_maj.ps1"] = module_banc(srv.port, schema, hotes, delai_appel, delai_tel, extra_module)
         fichiers["envoi/readyroom_envoi.ps1"] = lire(os.path.join(RACINE, "envoi", "readyroom_envoi.ps1"))
-        fichiers.pop("envoi/readyroom_calque.ps1", None)       # le monde installe est celui d'avant le calque (1.3.2) : il n'a pas encore ce fichier
+        fichiers.pop("envoi/readyroom_calque.ps1", None)       # le monde installe n'a pas ce fichier : un paquet d'avant le calque (le module arrive en place) ; les portes qui veulent un ancien module l'ecrivent
         for rel, o in fichiers.items():
             ecrire(os.path.join(self.paquet, rel), o)
         ecrire(os.path.join(self.paquet, "notes.txt"), b"mes notes\n")                       # un fichier du paquet absent de l'archive neuve
@@ -1301,14 +1301,32 @@ ajoute("maj : la mise à jour par l'envoi, tâche et chargeur inchangés (V4)", 
        f"clés {sorted(mj_depot)} ; tâche {mj_depot.get('tache')} ; chargeur {mj_depot.get('chargeur')!r} ; état {e and e['etat']}/{e and e['code']}",
        set(mj_depot) == {"version", "tache", "chargeur", "noyau"} and mj_depot["tache"] == 1 and mj_depot["chargeur"] == "1" and e and e["etat"] == "installee" and m.installee() == NOUVELLE)
 
-# ---- A3 (version 1.4.0) : la 1.3.2 installee, la Ready Room designe la 1.4.0 : « installee », jamais « manuelle » ; le module du calque arrive en place
+# ---- A3 (depuis la 1.4.0) : un paquet installe sans readyroom_calque.ps1 (le monde du banc est celui d'avant le calque, 1.3.2), la Ready Room designe la version du depot :
+# « installee », jamais « manuelle » ; le module du calque arrive en place. Les numeros viennent de maj.json du depot, jamais d'un litteral.
 CALQUE_REEL = lire(os.path.join(RACINE, "envoi", "readyroom_calque.ps1"))
-ok = (INSTALLEE == "RRA-V1.3.2" and NOUVELLE == "RRA-V1.4.0" and mj_depot == {"version": "RRA-V1.4.0", "tache": 1, "chargeur": "1", "noyau": "1.4.0"}
+ok = (mj_depot["version"] == NOUVELLE and set(mj_depot) == {"version", "tache", "chargeur", "noyau"} and mj_depot["tache"] == 1 and mj_depot["chargeur"] == "1"
       and e and e["etat"] == "installee" and e["code"] == "" and e["chargeur_en_attente"] is False and m.installee() == NOUVELLE
       and os.path.exists(os.path.join(m.paquet, "envoi", "readyroom_calque.ps1")) and lire(os.path.join(m.paquet, "envoi", "readyroom_calque.ps1")) == CALQUE_REEL
       and "envoi/readyroom_calque.ps1" in rel.fichiers and lire(os.path.join(m.paquet, "envoi", "readyroom_calque.ps1")) == rel.fichiers["envoi/readyroom_calque.ps1"])
-ajoute("maj : la 1.4.0 depuis la 1.3.2 (A3)", "la 1.3.2 installée (un paquet sans readyroom_calque.ps1), la Ready Room désigne la 1.4.0 en automatique : l'état est « installee » (jamais « manuelle » : la tâche reste à la révision 1, le chargeur à \"1\"), maj.json du dépôt = {version RRA-V1.4.0, tache 1, chargeur \"1\", noyau 1.4.0}, envoi\\readyroom_calque.ps1 est en place, identique à celui du dépôt",
+ajoute("maj : le module du calque arrive en place (A3)", "un paquet installé sans readyroom_calque.ps1 (celui d'avant le calque), la Ready Room désigne la version du dépôt en automatique : l'état est « installee » (jamais « manuelle » : la tâche reste à la révision 1, le chargeur à \"1\"), maj.json du dépôt = {version, tache 1, chargeur \"1\", noyau}, envoi\\readyroom_calque.ps1 est en place, identique à celui du dépôt",
        f"installée avant {INSTALLEE}, maintenant {m.installee()} ; maj.json du dépôt {mj_depot} ; état {e and e['etat']}/{e and e['code']} ; module du calque en place : {os.path.exists(os.path.join(m.paquet, 'envoi', 'readyroom_calque.ps1'))}", ok)
+
+# ---- A2 : la version precedente installee (avec un module du calque), la Ready Room designe celle du depot : « installee », jamais « manuelle » (tache et chargeur de maj.json du depot) ;
+# l'ancien module du calque est remplace. Les versions se lisent (installee du banc -> maj.json du depot), jamais ecrites en dur.
+s = serveur()
+m4, rel4 = monde_avec_release(s, {"mode": "automatique", "maintenant": False}, rel_kw={"tache": mj_depot["tache"], "chargeur": mj_depot["chargeur"]}, cfg={"maj_mode": "automatique"})
+ecrire(os.path.join(m4.paquet, "envoi", "readyroom_calque.ps1"), b"# module du calque de la version precedente\n")
+inst4 = json.loads(lire(os.path.join(m4.paquet, "maj.json"), "r"))
+r4 = m4.lancer()
+e4 = m4.etat()
+mod4 = lire(os.path.join(m4.paquet, "envoi", "readyroom_calque.ps1"))
+ok = (inst4["version"] == INSTALLEE != NOUVELLE == mj_depot["version"] and set(mj_depot) == {"version", "tache", "chargeur", "noyau"} and mj_depot["tache"] == 1 and mj_depot["chargeur"] == "1"
+      and r4.rc == 0 and e4 and e4["etat"] == "installee" and e4["code"] == "" and e4["chargeur_en_attente"] is False and m4.installee() == NOUVELLE
+      and mod4 == CALQUE_REEL and mod4 == rel4.fichiers["envoi/readyroom_calque.ps1"]
+      and lire(os.path.join(m4.paquet, "maj.json"), "r") == lire(os.path.join(RACINE, "maj.json"), "r"))
+ajoute("maj : l'ancien module du calque est remplacé (A2)", "la version précédente installée (avec son module du calque), la Ready Room désigne celle du dépôt en automatique : l'état est « installee » (jamais « manuelle » : la tâche reste à la révision 1, le chargeur à \"1\"), maj.json du dépôt a exactement les clés version, tache, chargeur, noyau, l'ancien envoi\\readyroom_calque.ps1 est remplacé par celui du dépôt ; aucune version écrite en dur",
+       f"installée avant {inst4['version']}, maintenant {m4.installee()} ; maj.json du dépôt {mj_depot} ; état {e4 and e4['etat']}/{e4 and e4['code']} ; module du calque identique à celui du dépôt : {mod4 == CALQUE_REEL}", ok)
+s.arreter()
 
 # ================================================================== sortie
 for d in TMPS:
