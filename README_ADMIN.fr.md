@@ -1,4 +1,4 @@
-# Agent serveur Ready Room — v1.4.1 — notice pour l'administrateur
+# Agent serveur Ready Room — v1.4.2 — notice pour l'administrateur
 
 *[English version](README_ADMIN.md)*
 
@@ -157,7 +157,7 @@ Si votre serveur fait tourner DCSServerBot avec le plugin **Battleground**, le s
 
 **Ce qu'il fait, à chaque passe de 5 minutes, après les `.rrlog` et avant la vérification de mise à jour.**
 - Il relit le fichier de configuration de Battleground, quel que soit son nom, dans le dossier que vous choisissez (le dossier qui contient ce fichier, souvent `DCSBattleground.json` ou `config.json`) : la clé `database` (le compte de la base de DCSServerBot) et la liste `servers`. Dans ce dossier, il regarde les fichiers `.json` (pas ceux des sous-dossiers) et prend celui qui porte une adresse `database` et une liste `servers` ; le fichier n'est jamais renommé ni modifié. Si plusieurs conviennent, celui dont `servers` nomme ce serveur DCS l'emporte ; des fichiers qui désignent des bases différentes sans moyen de choisir sont refusés, et rien ne part. **Le compte et son mot de passe sont lus à chaque passe et jamais gardés** : ni dans `readyroom_envoi.json`, ni dans le journal, ni dans aucun fichier, ni sur une ligne de commande ; le mot de passe n'arrive à `psql` que par son propre environnement.
-- Il trouve le nom du serveur DCS de cette instance dans `<instance>\Config\serverSettings.lua` et vérifie que Battleground le connaît (`dcsname` dans `servers`).
+- Il trouve le nom du serveur DCS de cette instance dans `<instance>\Config\serverSettings.lua` (tel que DCS l'écrit, ou tel que DCSServerBot le réécrit) et vérifie que Battleground le connaît (`dcsname` dans `servers`).
 - Il lance le `psql.exe` du serveur lui-même (celui de l'installation de PostgreSQL : `bg_psql` si vous donnez un chemin, sinon la version la plus haute trouvée au registre), dans une **transaction en lecture seule**, avec **un seul `SELECT`** sur les trois tables de Battleground (dessins, missions, tâches). Rien d'autre n'est lu (aucune table d'utilisateurs), rien n'est jamais écrit dans la base.
 - Il ne garde que **la coalition que vous choisissez** (`bg_coalition` : `blue` ou `red` ; pas de défaut, rien ne part sans elle) et envoie le calque, compressé, en HTTPS à la même Ready Room, avec le même jeton (`POST` à l'adresse de votre configuration dont le dernier segment `rrlog` devient `battleground`). Le calque entier part à chaque passe, même vide, pour qu'un calque vidé se voie.
 

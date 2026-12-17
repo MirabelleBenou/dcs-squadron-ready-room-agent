@@ -128,7 +128,7 @@ class Monde:
     """Un monde de banc. cfg : surcharges de la configuration de l'envoi (None : la cle est retiree)."""
 
     def __init__(self, srv, pg=None, actif=True, coalition="blue", psql="reel", avec_module=True, avec_maj=False, nom_serveur=fx.SERVEUR, lua_nom=None,
-                 servers=None, config_bg=None, cfg=None, module_texte=None, rrlog=True, avec_lua=True, fichiers_bg=None):
+                 servers=None, config_bg=None, cfg=None, module_texte=None, rrlog=True, avec_lua=True, fichiers_bg=None, lua_octets=None):
         self.srv, self.pg = srv, pg
         self.racine = tempfile.mkdtemp(prefix="rrcalque_")
         TMPS.append(self.racine)
@@ -161,7 +161,9 @@ class Monde:
         os.chmod(self.faux_psql, os.stat(self.faux_psql).st_mode | stat.S_IXUSR)
         self.mode_psql("reel")
         # serverSettings.lua (le nom du serveur DCS) et la configuration de Battleground
-        if avec_lua:
+        if avec_lua and lua_octets is not None:      # le serverSettings.lua tel quel (la forme de DCSServerBot, par exemple)
+            ecrire(os.path.join(self.inst, "Config", "serverSettings.lua"), lua_octets)
+        elif avec_lua:
             nom_lua = lua_nom if lua_nom is not None else nom_serveur
             echappe = nom_lua.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
             ecrire(os.path.join(self.inst, "Config", "serverSettings.lua"), ('cfg = \n{\n    ["advanced"] = \n    {\n        ["pause_without_clients"] = false,\n    }, -- end of ["advanced"]\n'
@@ -697,6 +699,82 @@ if PG is not None:
     s.arreter()
     ok = ok_a and ok_b and ok_c and ok_d and ok_e
     ajoute("calque : serveur DCS (B2)", "<instance>\\Config\\serverSettings.lua, [\"name\"] = \"…\" avec les échappements Lua (\\\" \\\\ \\n) décodés ; l'entrée de servers dont dcsname est ce nom, à l'octet (la casse, un espace de plus : rien ne part, le journal le dit) ; plusieurs entrées : la première ; serverSettings.lua absent : rien ne part",
+           " ; ".join(det), ok)
+
+    # ============================================================ 1.4.2 B1 a B4 : serverSettings.lua sous la forme de DCSServerBot
+    # DCSServerBot reecrit serverSettings.lua avec son serialiseur : la cle est un identifiant Lua, sans crochets ni guillemets (name = "..."), des tabulations, une virgule par entree
+    FIXTURE_DSB = os.path.join(ici, "serverSettings_dcsserverbot.lua")
+    DSB_OCTETS = open(FIXTURE_DSB, "rb").read()
+    NOM_DSB = "-- Serveur Exemple --"
+    MDP_DSB = "mot-de-passe-exemple"
+
+    def sans_fuite_dsb(m_, s_):
+        """Le mot de passe du serveur n'est ni au journal, ni dans l'entree ou la ligne de commande de psql, ni dans son environnement, ni dans ce que le serveur a recu."""
+        corps = b"".join((r.get("brut") or b"") + (r.get("decompresse") or b"") for r in s_.recus)
+        appels = json.dumps(m_.appels_psql(), ensure_ascii=False)
+        return MDP_DSB not in m_.journal() and MDP_DSB not in appels and MDP_DSB.encode() not in corps
+
+    def srv_hex(nom_):
+        return nom_.encode("utf-8").hex()
+
+    def passe_dsb(libelle, lua, nom_attendu, servers_=None, **kw):
+        charger(fx.renommer(FIX, fx.SERVEUR, nom_attendu))
+        s_ = serveur()
+        m_ = Monde(s_, PG, nom_serveur=nom_attendu, lua_octets=lua, servers=servers_, **kw)
+        r_ = m_.lancer()
+        c_ = decompresse_dernier(s_)
+        appels = m_.appels_psql()
+        srv_ok = len(appels) == 1 and ("srv=" + srv_hex(nom_attendu)) in appels[0]["argv"]
+        ok_ = (r_.rc == 0 and c_ is not None and c_["layers"][0]["source"]["server"] == nom_attendu and len(c_["layers"][0]["items"]) == 66 and srv_ok and sans_fuite_dsb(m_, s_))
+        txt = f"{libelle} : nom lu {c_['layers'][0]['source']['server'] if c_ else None!r}, srv passé à psql {srv_ok}, {len(c_['layers'][0]['items']) if c_ else 0} objets, secret absent {sans_fuite_dsb(m_, s_)} : {ok_}"
+        s_.arreter()
+        return ok_, txt
+
+    det, ok = [], True
+    for lib, octets in (("fixture à l'octet (LF)", DSB_OCTETS), ("fixture en fins de ligne CRLF", DSB_OCTETS.replace(b"\n", b"\r\n"))):
+        o, t = passe_dsb(lib, octets, NOM_DSB)
+        ok = ok and o
+        det.append(t)
+    ajoute("calque : serveur DCS, forme DCSServerBot (1.4.2)", "serverSettings.lua tel que DCSServerBot l'écrit (name = \"-- …\" sans crochets, tabulations ; la fixture du lot, à l'octet) : le calque part, server_name passé à psql est le nom lu ; de même en fins de ligne \\r\\n ; le mot de passe du serveur (password = \"…\") n'est ni au journal, ni dans l'entrée ou la ligne de commande de psql, ni dans ce que reçoit le serveur",
+           " ; ".join(det), ok)
+
+    # le piege du premier niveau : une sous-table avant la cle de racine, un commentaire, une chaine (guillemets doubles, simples, longue) qui portent name = "Faux"
+    piege = (b'cfg = {\n\tcurrent = 4,\n\tadvanced = {\n\t\tname = "Faux",\n\t\t["name"] = "Faux",\n\t},\n\t-- name = "Faux"\n\t--[[ name = "Faux" ]]\n'
+             b'\t--[==[ name = "Faux"\n\t]] name = "Faux" ]==]\n\tdescription = "avant name = \\"Faux\\", apres",\n\tnotes = \'name = "Faux"\',\n\tlongue = [[ name = "Faux" ]],\n'
+             b'\tpassword = "mot-de-passe-exemple",\n\tname = "-- Serveur Exemple --",\n}\n')
+    det, ok = [], True
+    o, t = passe_dsb("sous-table, commentaires et chaînes avec name = \"Faux\" avant la racine", piege, NOM_DSB, servers_=[{"dcsname": "Faux"}, {"dcsname": NOM_DSB}])
+    ok = ok and o
+    det.append(t)
+    o, t = passe_dsb("même piège en CRLF", piege.replace(b"\n", b"\r\n"), NOM_DSB, servers_=[{"dcsname": "Faux"}, {"dcsname": NOM_DSB}])
+    ok = ok and o
+    det.append(t)
+    ajoute("calque : serveur DCS, le premier niveau seul (1.4.2)", "une clé name dans une sous-table (advanced = { name = … }), dans un commentaire (-- … et --[[ … ]], --[==[ … ]==]) ou dans une chaîne (\"…\", '…', [[…]]) placés avant la clé de racine ne compte pas : le nom lu est celui de la racine, même si servers porte aussi « Faux »",
+           " ; ".join(det), ok)
+
+    # un nom avec \" \\ des accents et --
+    nom_dur = 'Serveur "Été" \\ banc -- fin'
+    echappe = nom_dur.replace("\\", "\\\\").replace('"', '\\"')
+    lua_dur = ('cfg = {\n\tadvanced = {\n\t},\n\tpassword = "mot-de-passe-exemple",\n\tname = "%s",\n\tport = 10304,\n}\n' % echappe).encode("utf-8")
+    o, t = passe_dsb("nom avec guillemets, barre inverse, accents et --", lua_dur, nom_dur)
+    det_d = [t]
+    ajoute("calque : serveur DCS, un nom dur sous la forme DCSServerBot (1.4.2)", "name = \"…\" avec \\\" \\\\ des accents et -- : décodé à l'identique, passé à psql et à la Ready Room tel quel", " ; ".join(det_d), o)
+
+    # sans nom : la forme DCSServerBot sans cle name a la racine, mais une sous-table qui en a une
+    sans_nom = b'cfg = {\n\tcurrent = 4,\n\tadvanced = {\n\t\tname = "Faux",\n\t},\n\tpassword = "mot-de-passe-exemple",\n\tport = 10304,\n}\n'
+    det, ok = [], True
+    for lib, octets in (("sans clé name à la racine (LF)", sans_nom), ("même fichier en CRLF", sans_nom.replace(b"\n", b"\r\n")), ("fichier vide", b""), ("pas de table cfg", b'name = "Faux"\n')):
+        charger()
+        s_ = serveur()
+        m_ = Monde(s_, PG, lua_octets=octets, servers=[{"dcsname": "Faux"}, {"dcsname": fx.SERVEUR}])
+        r_ = m_.lancer()
+        lc = m_.lignes_calque()
+        ok_ = (r_.rc == 0 and not m_.requetes_bg() and not m_.appels_psql() and len(lc) == 1 and "sans nom" in lc[0] and "serveur DCS" in lc[0] and "Faux" not in lc[0]
+               and not any(x in lc[0] for x in ("serverSettings", "Config", m_.inst)) and sans_fuite_dsb(m_, s_))
+        det.append(f"{lib} : {len(m_.requetes_bg())} requête, psql {len(m_.appels_psql())}, journal « {lc[0] if lc else None} » : {ok_}")
+        ok = ok and ok_
+        s_.arreter()
+    ajoute("calque : serveur DCS, sans nom (1.4.2)", "aucun name au premier niveau de cfg (même si une sous-table en porte un) : rien ne part, le journal dit « sans nom » sans chemin ni contenu, aucun appel à psql, le mot de passe du serveur nulle part",
            " ; ".join(det), ok)
 
     # ============================================================ B1, B2 : la configuration de Battleground trouvee par son contenu, quel que soit son nom

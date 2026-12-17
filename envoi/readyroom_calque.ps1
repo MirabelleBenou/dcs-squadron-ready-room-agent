@@ -1,5 +1,5 @@
 <#
-readyroom_calque.ps1 -- v1.4.1 -- 16 decembre 2026
+readyroom_calque.ps1 -- v1.4.2 -- 17 decembre 2026
 Le calque Battleground : lire les dessins de DCS Battleground dans la base de DCSServerBot, les convertir et les envoyer a la Ready Room.
 Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee : lecture, conversion, envoi) et par assistant\noyau.ps1
 (la verification du dossier et " Essayer la lecture " : lecture et conversion, jamais d'envoi). Ce fichier ne s'execute pas seul.
@@ -63,7 +63,8 @@ function New-CalqueResultat {
     param([bool]$Ok, [string]$Code, [string]$Detail)
     # Code : '' si Ok ; sinon coalition | dossier | aucun | plusieurs | serveur | psql | connexion | table | sql | delai | sortie | json | trop | ...
     # Fichier : le nom (seul) du fichier de configuration choisi ; Fichiers : les noms en cause quand le code est plusieurs
-    return [pscustomobject]@{ Ok = $Ok; Code = $Code; Detail = $Detail; Nom = ''; Compte = ''; Hote = ''; Port = 0; Base = ''; Json = $null; Objets = 0; Ignores = 0; Octets = 0; Serveur = ''; Fichier = ''; Fichiers = @() }
+    # ServeurNom, ServeurFichier, ServeurCherches : pour le code serveur, le nom lu (jamais un autre contenu de serverSettings.lua), le fichier trouve et les chemins essayes
+    return [pscustomobject]@{ Ok = $Ok; Code = $Code; Detail = $Detail; Nom = ''; Compte = ''; Hote = ''; Port = 0; Base = ''; Json = $null; Objets = 0; Ignores = 0; Octets = 0; Serveur = ''; Fichier = ''; Fichiers = @(); ServeurNom = ''; ServeurFichier = ''; ServeurCherches = @() }
 }
 
 # ------------------------------------------------------------------ le JSON de Battleground (lecture) : petits outils
@@ -578,23 +579,130 @@ function Get-LuaChaine {
     return $sb.ToString()
 }
 
+function Read-LuaNomCfg {
+    param([string]$Texte)
+    # B1/B2 : la valeur de la cle name AU PREMIER NIVEAU de la table affectee a cfg, sous l'une des deux formes : ["name"] = "..." (DCS) ou name = "..." (DCSServerBot).
+    # Un parcours qui tient la profondeur des accolades en sautant les chaines ("..." et '...') et les commentaires (-- jusqu'a la fin de la ligne ; --[[ ]] et --[==[ ]==]) ;
+    # pas d'evaluation Lua. Rend la valeur DECODEE, ou $null si le texte n'en porte pas.
+    $t = [string]$Texte
+    $n = $t.Length
+    $i = 0
+    $prof = 0
+    $dansCfg = $false
+    $debutElt = $false   # vrai quand le dernier signe significatif est { , ou ; (un element de table peut commencer ici)
+    while ($i -lt $n) {
+        $c = $t[$i]
+        # les commentaires
+        if (($c -ceq '-') -and (($i + 1) -lt $n) -and ($t[$i + 1] -ceq '-')) {
+            $j = $i + 2
+            $fin = -1
+            $m = [regex]::Match($t.Substring($j), '\A\[(=*)\[')
+            if ($m.Success) {
+                $f = $t.IndexOf((']' + $m.Groups[1].Value + ']'), ($j + $m.Length), [System.StringComparison]::Ordinal)
+                if ($f -ge 0) { $fin = $f + $m.Groups[1].Value.Length + 2 } else { $fin = $n }
+            }
+            else {
+                $f = $t.IndexOf("`n", $j, [System.StringComparison]::Ordinal)
+                if ($f -ge 0) { $fin = $f + 1 } else { $fin = $n }
+            }
+            $i = $fin
+            continue
+        }
+        # les chaines
+        if (($c -ceq '"') -or ($c -ceq "'")) {
+            $j = $i + 1
+            while ($j -lt $n) {
+                $d = $t[$j]
+                if ($d -ceq '\') { $j += 2; continue }
+                if ($d -ceq $c) { break }
+                $j++
+            }
+            $i = $j + 1
+            $debutElt = $false
+            continue
+        }
+        if ([char]::IsWhiteSpace($c)) { $i++; continue }
+        # les chaines longues [[ ... ]] et [==[ ... ]==]
+        if ($c -ceq '[') {
+            $m = [regex]::Match($t.Substring($i), '\A\[(=*)\[')
+            if ($m.Success) {
+                $f = $t.IndexOf((']' + $m.Groups[1].Value + ']'), ($i + $m.Length), [System.StringComparison]::Ordinal)
+                if ($f -ge 0) { $i = $f + $m.Groups[1].Value.Length + 2 } else { $i = $n }
+                $debutElt = $false
+                continue
+            }
+            if ($dansCfg -and ($prof -eq 1) -and $debutElt) {
+                $m = [regex]::Match($t.Substring($i), '\A\[\s*"name"\s*\]\s*=(?!=)\s*"((?:[^"\\]|\\.)*)"')
+                if ($m.Success) { return (Get-LuaChaine $m.Groups[1].Value) }
+            }
+            $debutElt = $false
+            $i++
+            continue
+        }
+        if (($c -ceq '{') -or ($c -ceq '}') -or ($c -ceq ',') -or ($c -ceq ';')) {
+            if ($c -ceq '{') { if ($dansCfg) { $prof++ } }
+            elseif ($c -ceq '}') {
+                if ($dansCfg) {
+                    $prof--
+                    if ($prof -eq 0) { return $null }   # la table cfg est fermee : plus de nom a chercher
+                }
+            }
+            $debutElt = (($c -ceq '{') -or ($c -ceq ',') -or ($c -ceq ';'))
+            $i++
+            continue
+        }
+        # un identifiant
+        if (([char]::IsLetter($c)) -or ($c -ceq '_')) {
+            $j = $i + 1
+            while (($j -lt $n) -and (([char]::IsLetterOrDigit($t[$j])) -or ($t[$j] -ceq '_'))) { $j++ }
+            $id = $t.Substring($i, $j - $i)
+            if ((-not $dansCfg) -and ($id -ceq 'cfg')) {
+                $m = [regex]::Match($t.Substring($j), '\A\s*=(?!=)\s*\{')
+                if ($m.Success) {
+                    $dansCfg = $true
+                    $prof = 1
+                    $debutElt = $true
+                    $i = $j + $m.Length
+                    continue
+                }
+            }
+            elseif ($dansCfg -and ($prof -eq 1) -and $debutElt -and ($id -ceq 'name')) {
+                $m = [regex]::Match($t.Substring($j), '\A\s*=(?!=)\s*"((?:[^"\\]|\\.)*)"')
+                if ($m.Success) { return (Get-LuaChaine $m.Groups[1].Value) }
+            }
+            $debutElt = $false
+            $i = $j
+            continue
+        }
+        $debutElt = $false
+        $i++
+    }
+    return $null
+}
+
 function Get-CalqueNomServeurDcs {
     param([string[]]$Candidats)
-    # le nom du serveur DCS : <dossier>\Config\serverSettings.lua, [" name "] = "..." ; le premier dossier de la liste qui a ce fichier.
-    # rend { Ok ; Nom ; Fichier ; Motif } ; le motif n'est jamais un contenu du fichier
+    # le nom du serveur DCS : <dossier>\Config\serverSettings.lua, la cle name au premier niveau de cfg, sous la forme de DCS (["name"] = "...") ou celle de DCSServerBot (name = "...") ;
+    # le premier dossier de la liste qui a ce fichier. rend { Ok ; Nom ; Fichier ; Motif ; Cherches } ; Cherches : les chemins essayes, dans l'ordre.
+    # le motif (absent, illisible, sans nom) n'est jamais un contenu du fichier ; le mot de passe du serveur qu'il porte ne sort pas d'ici
+    $cherches = New-Object System.Collections.ArrayList
     foreach ($d in @($Candidats)) {
         if ([string]::IsNullOrEmpty($d)) { continue }
         $f = [System.IO.Path]::Combine($d, 'Config', 'serverSettings.lua')
+        $null = $cherches.Add($f)
         try {
             if (-not [System.IO.File]::Exists($f)) { continue }
             $t = [System.IO.File]::ReadAllText($f, (New-Object System.Text.UTF8Encoding($false)))
         }
-        catch { return [pscustomobject]@{ Ok = $false; Nom = ''; Fichier = $f; Motif = 'illisible' } }
-        $m = [regex]::Match($t, '\["name"\]\s*=\s*"((?:[^"\\]|\\.)*)"')
-        if (-not $m.Success) { return [pscustomobject]@{ Ok = $false; Nom = ''; Fichier = $f; Motif = 'sans nom' } }
-        return [pscustomobject]@{ Ok = $true; Nom = (Get-LuaChaine $m.Groups[1].Value); Fichier = $f; Motif = '' }
+        catch { return [pscustomobject]@{ Ok = $false; Nom = ''; Fichier = $f; Motif = 'illisible'; Cherches = @($cherches.ToArray()) } }
+        $nom = $null
+        try { $nom = Read-LuaNomCfg -Texte $t }
+        catch { $nom = $null }
+        $t = $null
+        if ($null -eq $nom) { return [pscustomobject]@{ Ok = $false; Nom = ''; Fichier = $f; Motif = 'sans nom'; Cherches = @($cherches.ToArray()) } }
+        return [pscustomobject]@{ Ok = $true; Nom = [string]$nom; Fichier = $f; Motif = ''; Cherches = @($cherches.ToArray()) }
     }
-    return [pscustomobject]@{ Ok = $false; Nom = ''; Fichier = ''; Motif = 'absent' }
+    return [pscustomobject]@{ Ok = $false; Nom = ''; Fichier = ''; Motif = 'absent'; Cherches = @($cherches.ToArray()) }
 }
 
 function Get-CalqueInstanceDeDossier {
@@ -842,11 +950,13 @@ function Get-CalqueLecture {
     $res.Port = $bg.Port
     $res.Base = $bg.Base
     try {
+        $res.ServeurFichier = [string]$sv.Fichier
+        $res.ServeurCherches = @($sv.Cherches)
         if (-not $sv.Ok) { $res.Code = 'serveur'; $res.Detail = $sv.Motif; return $res }
         $nom = $sv.Nom
         $trouve = $false
         foreach ($n in @($bg.Serveurs)) { if ([string]::Equals([string]$n, $nom, [System.StringComparison]::Ordinal)) { $trouve = $true; break } }
-        if (-not $trouve) { $res.Code = 'serveur'; $res.Detail = 'absent de servers'; return $res }
+        if (-not $trouve) { $res.Code = 'serveur'; $res.Detail = 'absent de servers'; $res.ServeurNom = $nom; return $res }
         $res.Serveur = $nom
         $psql = Find-CalquePsql -Configure ([string]$Cfg.BgPsql)
         if ($psql.Length -eq 0) { $res.Code = 'psql'; $res.Detail = 'psql introuvable'; return $res }

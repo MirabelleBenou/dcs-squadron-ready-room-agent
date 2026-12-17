@@ -1,4 +1,4 @@
-﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.4.1 -- 16 décembre 2026
+﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.4.2 -- 17 décembre 2026
 # Toute la logique de l'assistant (detection, etats, installation, desinstallation, sonde, passe, diagnostic), SANS WinForms.
 # Charge par '.' (dot-source) par assistant.ps1 (la fenetre, une couche mince) et par le banc (banc/assistant/).
 # Windows PowerShell 5.1 et PowerShell 7, sans module. Fichier en UTF-8 avec BOM (les textes accentues sont dans textes.ps1).
@@ -271,7 +271,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.4.1'
+        Version  = '1.4.2'
     }
 }
 
@@ -1906,7 +1906,7 @@ function Get-VerifDossierBg {
         $res.Config = $true
         $null = $parts.Add((Get-Texte $Ctx 'bg_v_config_ok' @([string]$bg.Fichier)))
         $null = $parts.Add((Get-Texte $Ctx 'bg_v_base' @(($bg.Compte + '@' + $bg.Hote + ':' + $bg.Port + '/' + $bg.Base))))
-        if (-not $sv.Ok) { $null = $parts.Add((Get-Texte $Ctx 'bg_v_serveur_inconnu')) }
+        if (-not $sv.Ok) { $null = $parts.Add((Get-MotifServeurBg -Ctx $Ctx -KAbsent 'bg_v_sv_absent' -KIllisible 'bg_v_sv_illisible' -KSansNom 'bg_v_sv_sans_nom' -Motif ([string]$sv.Motif) -Fichier ([string]$sv.Fichier) -Cherches @($sv.Cherches))) }
         else {
             $trouve = $false
             foreach ($n in @($bg.Serveurs)) { if ([string]::Equals([string]$n, [string]$sv.Nom, [System.StringComparison]::Ordinal)) { $trouve = $true; break } }
@@ -1921,6 +1921,16 @@ function Get-VerifDossierBg {
     return $res
 }
 
+function Get-MotifServeurBg {
+    param($Ctx, [string]$KAbsent, [string]$KIllisible, [string]$KSansNom, [string]$Motif, [string]$Fichier, [string[]]$Cherches, [string]$KAbsentServers, [string]$Nom)
+    # C1/C2 : pourquoi le nom du serveur DCS manque, avec le chemin complet de serverSettings.lua (jamais un autre contenu du fichier). Les trois clefs (K...) sont celles de la ligne
+    # sous le champ (bg_v_sv_...) ou du motif de l'essai (bg_m_sv_...) ; KAbsentServers : le nom lu est absent de servers (l'essai seulement)
+    if ($Motif -ceq 'absent') { return (Get-Texte $Ctx $KAbsent @(((@($Cherches) | ForEach-Object { [string]$_ }) -join '; '))) }
+    if ($Motif -ceq 'illisible') { return (Get-Texte $Ctx $KIllisible @($Fichier)) }
+    if (($Motif -ceq 'absent de servers') -and ($KAbsentServers.Length -gt 0)) { return (Get-Texte $Ctx $KAbsentServers @($Nom)) }
+    return (Get-Texte $Ctx $KSansNom @($Fichier))
+}
+
 function Get-MotifBgLisible {
     param($Ctx, $Lecture)
     # le motif d'un echec de la lecture du calque, dans la langue de la fenetre (jamais le texte d'un fichier ni d'une adresse ; la premiere ligne d'erreur de psql est deja masquee)
@@ -1930,7 +1940,7 @@ function Get-MotifBgLisible {
         'dossier' { return (Get-Texte $Ctx 'bg_m_dossier') }
         'aucun' { return (Get-Texte $Ctx 'bg_m_aucun') }
         'plusieurs' { return (Get-Texte $Ctx 'bg_m_plusieurs' @((Join-BgNoms -Noms @($Lecture.Fichiers) -Autres (Get-Texte $Ctx 'bg_noms_autres')))) }
-        'serveur' { return (Get-Texte $Ctx 'bg_m_serveur') }
+        'serveur' { return (Get-MotifServeurBg -Ctx $Ctx -KAbsent 'bg_m_sv_absent' -KIllisible 'bg_m_sv_illisible' -KSansNom 'bg_m_sv_sans_nom' -KAbsentServers 'bg_m_sv_absent_servers' -Motif $d -Fichier ([string]$Lecture.ServeurFichier) -Cherches @($Lecture.ServeurCherches) -Nom ([string]$Lecture.ServeurNom)) }
         'psql' { return (Get-Texte $Ctx 'bg_m_psql') }
         'connexion' { return (Get-Texte $Ctx 'bg_m_connexion' @($d)) }
         'table' { return (Get-Texte $Ctx 'bg_m_table' @($d)) }

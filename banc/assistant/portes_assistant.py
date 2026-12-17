@@ -95,7 +95,11 @@ def instantane(racine, sauf=("ctrl", "home")):
         for n in fn:
             p = os.path.join(dp, n)
             st = os.stat(p)
-            d[rel(p, racine)] = ("f", st.st_size, st.st_mtime_ns, hashlib.sha1(lire(p)).hexdigest())
+            try:
+                empreinte = hashlib.sha1(lire(p)).hexdigest()
+            except OSError:          # un fichier que le banc a rendu illisible a dessein (serverSettings.lua, 1.4.2) : sa taille et sa date suffisent
+                empreinte = "illisible"
+            d[rel(p, racine)] = ("f", st.st_size, st.st_mtime_ns, empreinte)
     return d
 
 
@@ -2239,7 +2243,7 @@ def lecture_toute_faite(f=FIX_BG, serveur=SERV, ids_geo=None):
     return (json.dumps(corps, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def monde_bg(langue="fr", dossier=True, lua=True, psql=True, mode="sortie", config_bg=None, nom_serveur=SERV, lecture=None, texte_erreur="", fichiers_bg=None, **cfg):
+def monde_bg(langue="fr", dossier=True, lua=True, psql=True, mode="sortie", config_bg=None, nom_serveur=SERV, lecture=None, texte_erreur="", fichiers_bg=None, lua_octets=None, lua_illisible=False, **cfg):
     """Un monde d'assistant avec un dossier de Battleground (config.json, ou les fichiers .json de fichiers_bg : nom -> objet JSON ou octets), serverSettings.lua dans l'instance, un faux psql et sa lecture toute faite."""
     mm = Monde(langue=langue)
     mm.hook_en_place()
@@ -2263,7 +2267,12 @@ def monde_bg(langue="fr", dossier=True, lua=True, psql=True, mode="sortie", conf
             ecrire(os.path.join(mm.bg, nom_f), contenu_f if isinstance(contenu_f, bytes) else json.dumps(contenu_f, ensure_ascii=False).encode("utf-8"))
     elif cfgbg is not False:
         ecrire(os.path.join(mm.bg, "config.json"), cfgbg if isinstance(cfgbg, bytes) else json.dumps(cfgbg, ensure_ascii=False).encode("utf-8"))
-    if lua:
+    if lua and lua_illisible:     # un fichier qui existe et ne se lit pas, pour root comme pour les autres : un lien vers /proc/self/mem (la lecture echoue, EIO)
+        os.makedirs(os.path.join(mm.inst_chemin(), "Config"), exist_ok=True)
+        os.symlink("/proc/self/mem", os.path.join(mm.inst_chemin(), "Config", "serverSettings.lua"))
+    elif lua and lua_octets is not None:
+        ecrire(os.path.join(mm.inst_chemin(), "Config", "serverSettings.lua"), lua_octets)
+    elif lua:
         ecrire(os.path.join(mm.inst_chemin(), "Config", "serverSettings.lua"), ('cfg = {\n    ["name"] = "%s",\n    ["port"] = 10308,\n}\n' % nom_serveur.replace("\\", "\\\\").replace('"', '\\"')).encode("utf-8"))
     c = {}
     if dossier:
@@ -2311,6 +2320,17 @@ def phrase_essai(T_, n, coalition, ign):
     return t_
 
 
+# ---- 1.4.2 : serverSettings.lua sous la forme de DCSServerBot (la fixture du lot, a l'octet), le pourquoi sous le champ
+LUA_DSB = open(os.path.join(ici, "..", "envoi", "serverSettings_dcsserverbot.lua"), "rb").read()
+NOM_DSB = "-- Serveur Exemple --"
+MDP_DSB = "mot-de-passe-exemple"
+LUA_SANS_NOM = b'cfg = {\n\tcurrent = 4,\n\tadvanced = {\n\t\tname = "Faux",\n\t},\n\tpassword = "mot-de-passe-exemple",\n\tport = 10304,\n}\n'
+
+
+def CHEMIN_LUA(mm_):
+    return os.path.join(mm_.inst_chemin(), "Config", "serverSettings.lua")
+
+
 # ---- C2 : la verification du dossier, en une ligne, sans mot de passe, sans connexion a la base
 cas, vus = [], []
 for lg in ("fr", "en"):
@@ -2331,15 +2351,28 @@ for lg in ("fr", "en"):
             ("database d'une autre forme (mysql://)", dict(config_bg={"database": "mysql://u:%s@h/b" % MDP_URL, "servers": [{"dcsname": SERV}]}), None, T_["bg_v_sans_conf"], None),
             ("dossier introuvable", dict(), os.path.join(tempfile.gettempdir(), "rrassistant-nulle-part"), T_["bg_v_dossier"], None),
             ("le serveur DCS n'est pas dans servers", dict(config_bg={"database": "postgres://u:%s@h/b" % MDP_URL, "servers": [{"dcsname": "Un autre"}]}), None, T_["bg_v_serveur_absent"].replace("{0}", SERV), None),
-            ("serverSettings.lua absent", dict(lua=False), None, T_["bg_v_serveur_inconnu"], None),
+            ("serverSettings.lua absent : le chemin cherché est dit", dict(lua=False), None, lambda m_: T_["bg_v_sv_absent"].split("{0}")[0] + CHEMIN_LUA(m_), None),
+            ("serverSettings.lua illisible : le chemin est dit", dict(lua_illisible=True), None, lambda m_: T_["bg_v_sv_illisible"].replace("{0}", CHEMIN_LUA(m_)), None),
+            ("serverSettings.lua sans nom (une sous-table en a un)", dict(lua_octets=LUA_SANS_NOM), None, lambda m_: T_["bg_v_sv_sans_nom"].replace("{0}", CHEMIN_LUA(m_)), None),
+            ("serverSettings.lua vide", dict(lua_octets=b""), None, lambda m_: T_["bg_v_sv_sans_nom"].replace("{0}", CHEMIN_LUA(m_)), None),
             ("psql introuvable", dict(psql=False), None, T_["bg_v_psql_absent"], None)]
     for nom, kw, dossier, morceau, _ in pire:
         mm2 = monde_bg(lg, **kw)
         s2, d2, brut2 = mm2.jouer([{"op": "bg_verif", "dossier": mm2.bg if dossier is None else dossier, "instance": "DCS.server"}])
         r2 = s2["sorties"][0]["r"] if s2["ok"] else {"ligne": "?"}
         vus.append(brut2 + json.dumps(s2, ensure_ascii=False))
+        if callable(morceau):
+            morceau = morceau(mm2)
         cas.append((f"{lg} : {nom}", s2["ok"] and morceau in r2["ligne"] and not appels_psql(mm2), r2["ligne"]))
+    # la forme de DCSServerBot (la fixture du lot, a l'octet) : le serveur est trouve dans servers, le nom lu est celui de la racine
+    for nom, octets in (("forme DCSServerBot (LF)", LUA_DSB), ("forme DCSServerBot (CRLF)", LUA_DSB.replace(b"\n", b"\r\n"))):
+        mm2 = monde_bg(lg, lua_octets=octets, nom_serveur=NOM_DSB)
+        s2, d2, brut2 = mm2.jouer([{"op": "bg_verif", "dossier": mm2.bg, "instance": "DCS.server"}])
+        r2 = s2["sorties"][0]["r"] if s2["ok"] else {"ligne": "?", "serveur": False}
+        vus.append(brut2 + json.dumps(s2, ensure_ascii=False))
+        cas.append((f"{lg} : {nom} : « trouvé dans servers »", s2["ok"] and r2["serveur"] and T_["bg_v_serveur_ok"].replace("{0}", NOM_DSB) in r2["ligne"] and not appels_psql(mm2) and not d2, r2["ligne"]))
 cas.append(("jamais le mot de passe ni l'adresse database, dans aucune ligne", sans_mdp(*vus), ""))
+cas.append(("jamais le mot de passe du serveur (serverSettings.lua), dans aucune ligne", MDP_DSB not in "".join(vus), ""))
 TEXTE_VU.extend(vus)
 ajoute("calque : vérification du dossier (C2)", "une ligne sous le champ : config.json trouvé et lisible, la base sous la forme <compte>@<hôte>:<port>/<base> sans mot de passe, le serveur DCS de cette instance trouvé ou non dans servers, psql trouvé ou « psql introuvable » ; dossier vide, sans config.json, config.json illisible, sans clé database, database d'une autre forme, serveur absent de servers, serverSettings.lua absent, psql introuvable : chacun le dit ; aucune connexion à la base (psql n'est pas lancé) ; fr et en ; jamais le mot de passe ni l'adresse database",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2][:200]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
@@ -2375,7 +2408,10 @@ for lg in ("fr", "en"):
               ("dossier sans config.json", dict(config_bg=False), "blue", T_["bg_m_aucun"], False),
               ("config.json illisible", dict(config_bg=b"{x"), "blue", T_["bg_m_aucun"], False),
               ("sans clé database", dict(config_bg={"servers": []}), "blue", T_["bg_m_aucun"], False),
-              ("serveur DCS absent de servers", dict(config_bg={"database": "postgres://u:p@h/b", "servers": [{"dcsname": "x"}]}), "blue", T_["bg_m_serveur"], False),
+              ("serveur DCS absent de servers", dict(config_bg={"database": "postgres://u:p@h/b", "servers": [{"dcsname": "x"}]}), "blue", T_["bg_m_sv_absent_servers"].replace("{0}", SERV), False),
+              ("serverSettings.lua absent : le chemin cherché", dict(lua=False), "blue", lambda m_: T_["bg_m_sv_absent"].split("{0}")[0] + CHEMIN_LUA(m_), False),
+              ("serverSettings.lua illisible", dict(lua_illisible=True), "blue", lambda m_: T_["bg_m_sv_illisible"].replace("{0}", CHEMIN_LUA(m_)), False),
+              ("serverSettings.lua sans nom", dict(lua_octets=LUA_SANS_NOM), "blue", lambda m_: T_["bg_m_sv_sans_nom"].replace("{0}", CHEMIN_LUA(m_)), False),
               ("psql introuvable", dict(psql=False), "blue", T_["bg_m_psql"], False),
               ("psql qui sort en erreur (le mot de passe dans son texte)", dict(mode="erreur", texte_erreur='psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL: password authentication failed for user "' + pg_banc.COMPTE + '" ' + MDP + " " + MDP_URL), "blue",
                T_["bg_m_connexion"].replace(" ({0})", "").replace("({0})", ""), True),
@@ -2387,9 +2423,19 @@ for lg in ("fr", "en"):
         r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": True, "Lignes": ["?"]}
         vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
         ligne = " ".join(r_["Lignes"])
+        if callable(morceau):
+            morceau = morceau(mm)
         cas.append((f"{lg} : échec « {nom} » : le motif lisible", s_["ok"] and not r_["Ok"] and ligne.startswith(T_["bg_essai_echec"].replace("{0}", "")) and morceau.rstrip(".") in ligne and not d_, ligne[:160]))
+    # la forme de DCSServerBot : « Essayer la lecture » compte les dessins
+    mm = monde_bg(lg, adresse=srv_c3.adresse, lua_octets=LUA_DSB, nom_serveur=NOM_DSB)
+    s_, d_, brut_ = mm.jouer([{"op": "bg_essai", "dossier": mm.bg, "coalition": "blue", "instance": "DCS.server"}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": False, "Lignes": ["?"]}
+    vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+    a_ = appels_psql(mm)
+    cas.append((f"{lg} : forme DCSServerBot : la lecture compte les dessins, le serveur lu est « {NOM_DSB} »", s_["ok"] and r_["Ok"] and not d_ and len(a_) == 1 and ("srv=" + NOM_DSB.encode().hex()) in a_[0]["argv"], f"{r_['Lignes']} ; appels {len(a_)}"))
 cas.append(("rien n'est parti : le faux serveur de la Ready Room n'a reçu aucune requête (ni calque, ni .rrlog)", not srv_c3.recus, f"{len(srv_c3.recus)} requête(s)"))
 cas.append(("jamais le mot de passe ni l'adresse database, dans aucune sortie", sans_mdp(*vus), ""))
+cas.append(("jamais le mot de passe du serveur (serverSettings.lua), dans aucune sortie", MDP_DSB not in "".join(vus) and MDP_DSB not in json.dumps(appels_psql(mm)), ""))
 TEXTE_VU.extend(vus)
 srv_c3.arreter()
 ajoute("calque : « Essayer la lecture » (C3)", "la lecture et la conversion de l'envoi, sans rien envoyer : « 66 dessins de la coalition bleue prêts à partir (6 ignorés) » (les nombres de la conversion de référence, fr et en, bleu et rouge, singulier, aucun dessin), ou le motif lisible (aucune coalition, dossier, config.json, database, serveur DCS, psql introuvable, erreur de psql, table absente, sortie illisible) ; rien d'écrit sur le disque, aucune requête vers la Ready Room, un seul psql (mot de passe dans son environnement seul, base en lecture seule) ; jamais le mot de passe",

@@ -1,4 +1,4 @@
-# Ready Room server agent — v1.4.1 — administrator's guide
+# Ready Room server agent — v1.4.2 — administrator's guide
 
 *[Version française](README_ADMIN.fr.md)*
 
@@ -157,7 +157,7 @@ If your server runs DCSServerBot with the **Battleground** plugin, the upload sc
 
 **What it does, at each 5-minute pass, after the `.rrlog` files and before the update check.**
 - It reads Battleground's configuration file, whatever its name, in the folder you choose (the folder that holds that file, often `DCSBattleground.json` or `config.json`): the `database` key (the account of the DCSServerBot database) and the `servers` list. In that folder it looks at the `.json` files (not those of the sub-folders) and uses the one that holds a `database` address and a `servers` list; the file is never renamed or changed. If several files fit, the one whose `servers` names this DCS server wins; files that point to different databases with no way to choose are refused, and nothing is sent. **The account and its password are read at each pass and never kept**: not in `readyroom_envoi.json`, not in the log, not in any file, not on a command line; the password reaches `psql` through its own environment only.
-- It finds the name of the DCS server of this instance in `<instance>\Config\serverSettings.lua` and checks that Battleground knows it (`dcsname` in `servers`).
+- It finds the name of the DCS server of this instance in `<instance>\Config\serverSettings.lua` (as DCS writes it, or as DCSServerBot rewrites it) and checks that Battleground knows it (`dcsname` in `servers`).
 - It runs the server's own `psql.exe` (the one of the PostgreSQL installation: `bg_psql` if you give a path, else the highest version found in the registry), in a **read-only transaction**, with **one `SELECT`** on the three Battleground tables of drawings, missions and tasks. Nothing else is read (no user table), nothing is ever written to the database.
 - It keeps **only the coalition you choose** (`bg_coalition`: `blue` or `red`; there is no default, nothing is sent without it) and sends the layer, compressed, over HTTPS to the same Ready Room, with the same token (`POST` on the address of your configuration with its last segment `rrlog` replaced by `battleground`). The whole layer is sent at each pass, even empty, so that a cleared layer shows.
 

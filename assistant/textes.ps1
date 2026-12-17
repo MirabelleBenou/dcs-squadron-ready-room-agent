@@ -1,4 +1,4 @@
-﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.4.1 -- 16 décembre 2026
+﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.4.2 -- 17 décembre 2026
 # Deux tables de memes cles : fr et en. Charge par '.' (dot-source). Fichier en UTF-8 avec BOM (accents).
 # Les libelles de la fenetre (titre ... case_envoi) sont ceux du cadrage, au mot pres ; les autres sont courts, au vouvoiement.
 
@@ -126,7 +126,9 @@ function Get-TablesTextes {
         bg_v_base = "base : {0}"
         bg_v_serveur_ok = "serveur DCS « {0} » trouvé dans servers"
         bg_v_serveur_absent = "serveur DCS « {0} » absent de servers"
-        bg_v_serveur_inconnu = "serveur DCS de cette instance introuvable"
+        bg_v_sv_absent = "serverSettings.lua introuvable (cherché : {0})"
+        bg_v_sv_illisible = "{0} illisible"
+        bg_v_sv_sans_nom = "aucun nom de serveur dans {0}"
         bg_v_psql_ok = "psql trouvé"
         bg_v_psql_absent = "psql introuvable"
         bg_essai_zero = "Aucun dessin de la coalition {0} : un calque vide partirait."
@@ -139,7 +141,10 @@ function Get-TablesTextes {
         bg_m_dossier = "le dossier de Battleground est illisible."
         bg_m_aucun = "aucune configuration de Battleground dans ce dossier (un fichier .json avec database et servers)."
         bg_m_plusieurs = "plusieurs configurations de Battleground pour des bases différentes : {0}."
-        bg_m_serveur = "le serveur DCS de cette instance est introuvable ou absent de servers."
+        bg_m_sv_absent = "serverSettings.lua introuvable (cherché : {0})."
+        bg_m_sv_illisible = "{0} illisible."
+        bg_m_sv_sans_nom = "aucun nom de serveur dans {0}."
+        bg_m_sv_absent_servers = "le serveur DCS « {0} » est absent de servers."
         bg_m_psql = "psql introuvable (indiquez bg_psql ou installez PostgreSQL sur ce serveur)."
         bg_m_connexion = "connexion à la base impossible ({0})."
         bg_m_table = "table absente ({0})."
@@ -538,7 +543,9 @@ function Get-TablesTextes {
         bg_v_base = "database: {0}"
         bg_v_serveur_ok = "DCS server '{0}' found in servers"
         bg_v_serveur_absent = "DCS server '{0}' not in servers"
-        bg_v_serveur_inconnu = "DCS server of this instance not found"
+        bg_v_sv_absent = "serverSettings.lua not found (looked for: {0})"
+        bg_v_sv_illisible = "{0} unreadable"
+        bg_v_sv_sans_nom = "no server name in {0}"
         bg_v_psql_ok = "psql found"
         bg_v_psql_absent = "psql not found"
         bg_essai_zero = "No drawing for the {0} coalition: an empty layer would be sent."
@@ -551,7 +558,10 @@ function Get-TablesTextes {
         bg_m_dossier = "the Battleground folder cannot be read."
         bg_m_aucun = "no Battleground configuration in this folder (a .json file with database and servers)."
         bg_m_plusieurs = "several Battleground configurations for different databases: {0}."
-        bg_m_serveur = "the DCS server of this instance is not found or not in servers."
+        bg_m_sv_absent = "serverSettings.lua not found (looked for: {0})."
+        bg_m_sv_illisible = "{0} unreadable."
+        bg_m_sv_sans_nom = "no server name in {0}."
+        bg_m_sv_absent_servers = 'DCS server “{0}” is not in servers.'
         bg_m_psql = "psql not found (set bg_psql or install PostgreSQL on this server)."
         bg_m_connexion = "cannot connect to the database ({0})."
         bg_m_table = "table missing ({0})."
