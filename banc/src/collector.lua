@@ -1,11 +1,11 @@
--- Collecteur Ready Room v1.5.0 : environnement de script de la mission.
+-- Collecteur Ready Room v1.6.0 : environnement de script de la mission.
 -- Injecte par le hook via net.dostring_in("mission", "return (...)(a_do_script(...))").
 -- Seules des chaines (et un 0 de bourrage en fin de chunk) traversent a_do_script : jamais une table.
 -- Ce code ne doit contenir aucun crochet fermant suivi de 4 ou 5 signes egal (verifie a la construction).
 if RRAGENT then return RRAGENT.meta(), 0 end
 
 local CFG = RRAGENT_CFG
-local VERSION = "1.5.0"
+local VERSION = "1.6.0"
 local floor, ceil, sqrt, atan2, abs, max, min = math.floor, math.ceil, math.sqrt, math.atan2, math.abs, math.max, math.min
 local fmt, concat = string.format, table.concat
 local pcall, tostring, type, pairs, ipairs = pcall, tostring, type, pairs, ipairs
@@ -216,18 +216,18 @@ local function describe(rec, t)
 end
 
 -- 9e colonne de P (v6), agl : hauteur au-dessus du sol en m, entier (meme arrondi que alt), alt - land.getHeight au point du releve ;
--- avions et helicopteres seulement, vide pour tout autre objet, ou si land.getHeight manque, echoue ou ne rend pas un nombre fini.
+-- avions, helicopteres et armes suivies (depuis 1.6.0), vide pour tout autre objet, ou si land.getHeight manque, echoue ou ne rend pas un nombre fini.
 -- Appelee a l'ecriture du releve seulement (jamais pour un releve a l'arret qui ne sera pas ecrit).
-local function agl_of(air, x, z, alt)
-  if not air then return "" end
+local function agl_of(avec, x, z, alt)
+  if not avec then return "" end
   local ok, h = pcall(function() return land.getHeight({ x = x, y = z }) end)
   if ok and finite(h) then return int(alt - h) end
   return ""
 end
 
 -- la ligne P : base (7 champs) + agl
-local function p_line(base, air, x, z, alt)
-  return base .. "\t" .. agl_of(air, x, z, alt)
+local function p_line(base, avec, x, z, alt)
+  return base .. "\t" .. agl_of(avec, x, z, alt)
 end
 
 -- rend "gone", "err", "still" ou "ok"
@@ -249,7 +249,8 @@ local function read(rec, t, always)
   if okv and type(v) == "table" and v.x then
     spd = fmt("%.1f", sqrt(v.x * v.x + (v.y or 0) ^ 2 + (v.z or 0) ^ 2))
   end
-  local air = (rec.cat == "avion" or rec.cat == "helico")
+  local air = (rec.cat == "avion" or rec.cat == "helico")   -- aeronef : la decision « immobile » ne concerne que lui
+  local avec = air or rec.cat == "arme"                     -- releve avec agl : aeronef ou arme suivie
   local line = row({ "P", f3(t), rec.id, int(x), int(z), int(alt), cap and fmt("%d", cap) or "", spd })   -- sans agl : ajoute a l'ecriture
   if not always and rec.lx then
     local dx, dz = x - rec.lx, z - rec.lz
@@ -269,7 +270,7 @@ local function read(rec, t, always)
         end
         -- releve de garde : il s'ecrit et devient le dernier P ecrit
       elseif rec.pend then
-        push(p_line(rec.pend[1], air, rec.pend[2], rec.pend[3], rec.pend[4]))   -- l'aeronef repart : son dernier releve a l'arret d'abord
+        push(p_line(rec.pend[1], avec, rec.pend[2], rec.pend[3], rec.pend[4]))   -- l'aeronef repart : son dernier releve a l'arret d'abord
       end
     elseif dist <= CFG.SEUIL_M and dc <= CFG.SEUIL_CAP then
       return "still"
@@ -280,7 +281,7 @@ local function read(rec, t, always)
   rec.lx, rec.lz, rec.la = x, z, alt
   if cap then rec.lc = cap end
   rec.wt = t
-  push(p_line(line, air, x, z, alt))
+  push(p_line(line, avec, x, z, alt))
   return "ok"
 end
 

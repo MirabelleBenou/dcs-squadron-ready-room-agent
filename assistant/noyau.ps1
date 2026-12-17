@@ -271,7 +271,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.5.0'
+        Version  = '1.6.0'
     }
 }
 

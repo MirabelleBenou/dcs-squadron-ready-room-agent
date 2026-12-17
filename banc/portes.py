@@ -24,7 +24,7 @@ PROFILS = ["ref", "pont_direct", "pont_muet", "evenements", "eteint", "panne_uni
            "deux_missions", "tampon", "paquets", "cfg_air_m", "cfg_air_cap", "cfg_garde",
            "decoupe_ref", "decoupe", "decoupe_zero", "decoupe_evenements_ref", "decoupe_evenements", "vide", "vide_retour", "sans_joueur",
            "cfg_decoupe", "cfg_vide", "decor", "decor_evenements", "decor_max", "decor_sans_object", "decor_parties", "decor_parties_max", "cfg_decor",
-           "land_ref", "sans_land", "land_erreur", "renait", "renait_parties", "chargeur_noyaux", "chargeur_casse", "chargeur_absent", "chargeur_remplace", "chargeur_reglages", "chargeur_rappel"]
+           "land_ref", "sans_land", "land_erreur", "armes_agl", "armes_agl_erreur", "renait", "renait_parties", "chargeur_noyaux", "chargeur_casse", "chargeur_absent", "chargeur_remplace", "chargeur_reglages", "chargeur_rappel"]
 lignes = []  # (porte, attendu, mesure, verdict)
 # addendum 1 (A5) : la version du noyau est lue dans le noyau teste (jamais ecrite en dur) ; VER_SUIV est celle que le banc pose pour simuler un noyau remplace
 _m_ver = re.search(r'(?m)^local RR_VERSION = "(\d+)\.(\d+)\.(\d+)"', open(os.path.join(os.path.dirname(os.path.abspath(agent)), "readyroom_agent_noyau.lua"), encoding="latin-1").read())
@@ -1000,10 +1000,15 @@ if len(ps_dm) == 2 and not e_dm and len(ps_dp) == 2:
 else:
     ajoute("decor : DECOR_MAX par partie", "2 parties valides", f"{len(ps_dm)} partie(s), erreurs {e_dm[:2]}", False)
 
-# ------------------------------------------------------------ agl, 9e champ de P (aeronefs seulement)
+# ------------------------------------------------------------ agl, 9e champ de P (aeronefs et armes suivies, depuis 1.6.0)
 def h_sim(x, z):
     """Le relief de banc/sim.lua : land.getHeight({ x = x, y = z })."""
     return 100 + 0.002 * x + 0.001 * z
+
+
+def agl_faux(ps_, avec):
+    """Les P de `avec` dont le 9e champ est vide ou s'ecarte de int(alt - h(x, z)) de plus de 1 m (x, z et alt de la ligne sont arrondis)."""
+    return [x for x in ps_ if x[8] == "" or abs(int(x[8]) - (int(x[5]) - h_sim(int(x[3]), int(x[4])))) > 1.0]
 
 
 r, why = un("ref")
@@ -1012,14 +1017,15 @@ if r:
     cat = {x[2]: x[4] for x in rows if x[0] == "O"}
     ps = de_type(r, "P")
     air = [x for x in ps if cat.get(x[2]) in ("avion", "helico")]
-    aut = [x for x in ps if cat.get(x[2]) not in ("avion", "helico")]
-    # agl = int(alt - h) du point du releve ; x, z et alt de la ligne sont arrondis : l'ecart permis est 1 m
-    ecart = [x for x in air if x[8] == "" or abs(int(x[8]) - (int(x[5]) - h_sim(int(x[3]), int(x[4])))) > 1.0]
+    arm = [x for x in ps if cat.get(x[2]) == "arme"]
+    aut = [x for x in ps if cat.get(x[2]) not in ("avion", "helico", "arme")]
+    ecart = agl_faux(air + arm, True)
     vides = [x for x in aut if x[8] != ""]
+    arm_diff = [x for x in arm if x[8] != "" and int(x[8]) != int(x[5])]
     n_calls = int(resultats("ref").get("m1.getheight_calls", -1))
-    ajoute("agl : P", "chaque P d'aeronef a un 9e champ entier egal a int(alt - h(x, z)) (h : le relief du sim, +-1 m pour l'arrondi de x, z et alt) ; chaque P d'un autre objet a un 9e champ vide ; land.getHeight appele autant de fois que de P d'aeronef ecrits",
-           f"{len(air)} P d'aeronef, {len(ecart)} hors de la valeur attendue ; {len(aut)} P d'autres objets, {len(vides)} avec un agl ; {n_calls} appels de land.getHeight pour {len(air)} P d'aeronef",
-           len(air) > 20000 and not ecart and len(aut) > 1000 and not vides and n_calls == len(air))
+    ajoute("agl : P", "chaque P d'aeronef ou d'arme suivie a un 9e champ entier egal a int(alt - h(x, z)) (h : le relief du sim, +-1 m pour l'arrondi de x, z et alt), au moins un P d'arme a agl different de alt ; chaque P d'un autre objet a un 9e champ vide ; land.getHeight appele autant de fois que de P d'aeronef et d'arme ecrits",
+           f"{len(air)} P d'aeronef et {len(arm)} P d'arme, {len(ecart)} hors de la valeur attendue, {len(arm_diff)} P d'arme a agl different de alt ; {len(aut)} P d'autres objets, {len(vides)} avec un agl ; {n_calls} appels de land.getHeight pour {len(air) + len(arm)} P d'aeronef et d'arme",
+           len(air) > 20000 and len(arm) > 100 and not ecart and bool(arm_diff) and len(aut) > 1000 and not vides and n_calls == len(air) + len(arm))
     # un agl negatif s'ecrit tel quel (aeronef au parking sous le relief) ; le releve a l'arret ecrit au redemarrage porte l'agl de son point
     neg = [x for x in air if int(x[8]) < 0]
     id14 = next((o[2] for o in rows if o[0] == "O" and o[6] == "F-5E-3 #14"), "")
@@ -1086,6 +1092,94 @@ if r:
         ajoute("agl : P de reprise", "2 parties valides", f"{len(ps_rp)} partie(s)", False)
 else:
     ajoute("agl : P", "1 fichier", why, False)
+
+# ------------------------------------------------------------ agl des armes suivies (1.6.0) : bombe, roquette, missile tires avant 300 s
+def vie_arme(r_, id_):
+    return [x for x in r_["rows"] if x[0] in ("O", "P", "D") and x[2] == id_]
+
+
+r, why = un("armes_agl")
+if r:
+    cat = {x[2]: x[4] for x in r["rows"] if x[0] == "O"}
+    typ = {x[2]: x[5] for x in r["rows"] if x[0] == "O"}
+    ps = de_type(r, "P")
+    arm_ids = [i for i, c_ in cat.items() if c_ == "arme"]
+    arm = [x for x in ps if cat.get(x[2]) == "arme"]
+    air = [x for x in ps if cat.get(x[2]) in ("avion", "helico")]
+    aut = [x for x in ps if cat.get(x[2]) not in ("avion", "helico", "arme")]
+    ecart = agl_faux(arm, True)
+    vides = [x for x in aut if x[8] != ""]
+    diff = [x for x in arm if x[8] != "" and int(x[8]) != int(x[5])]
+    n_calls = int(resultats("armes_agl").get("m1.getheight_calls", -1))
+    types = sorted(typ[i] for i in arm_ids)
+    ajoute("agl : armes (bombe, roquette, missile)", "la bombe (Mk-82), la roquette (Hydra-70) et les missiles (AIM-9P) du profil armes_agl ont chacun des P a agl = int(alt - h(x, z)) (+-1 m) ; au moins un P d'arme a agl different de alt ; les autres objets gardent un agl vide ; land.getHeight appelee autant de fois que de P d'aeronef et d'arme ecrits",
+           f"armes suivies {types} ; {len(arm)} P d'arme, {len(ecart)} hors de la valeur attendue, {len(diff)} a agl different de alt ; {len(vides)} P d'autres objets avec un agl ; {n_calls} appels pour {len(air) + len(arm)} P",
+           "Mk-82" in types and "Hydra-70" in types and "AIM-9P" in types and len(arm) > 20 and not ecart and bool(diff) and not vides
+           and n_calls == len(air) + len(arm) and not r["erreurs"])
+    # le dernier P d'une bombe avant sa D porte l'agl de son propre point
+    bombe = next((i for i in arm_ids if typ[i] == "Mk-82"), None)
+    vb = vie_arme(r, bombe) if bombe else []
+    pb = [x for x in vb if x[0] == "P"]
+    db = [x for x in vb if x[0] == "D"]
+    ok_b = bool(pb) and len(db) == 1 and vb[-1][0] == "D" and vb[-2][0] == "P" and not agl_faux(pb[-1:], True) and pb[-1][8] != pb[-1][5]
+    ajoute("agl : dernier P d'une bombe", "le dernier P de la bombe avant sa D porte son agl (celui de son point, entier, different de son alt) ; la D suit",
+           f"{len(pb)} P de la bombe ; dernier P t={pb[-1][1] if pb else '-'} alt {pb[-1][5] if pb else '-'} agl {pb[-1][8] if pb else '-'} ; D {len(db)}",
+           ok_b)
+else:
+    ajoute("agl : armes (bombe, roquette, missile)", "1 fichier", why, False)
+    ajoute("agl : dernier P d'une bombe", "1 fichier", why, False)
+
+r, why = un("armes_agl_erreur")
+r_ok, _ = un("armes_agl")
+if r and r_ok:
+    cat = {x[2]: x[4] for x in r["rows"] if x[0] == "O"}
+    cat_ok = {x[2]: x[4] for x in r_ok["rows"] if x[0] == "O"}
+    arm_ids = [i for i, c_ in cat.items() if c_ == "arme"]
+    arm = [x for x in de_type(r, "P") if cat.get(x[2]) == "arme"]
+    arm_ok = [x for x in de_type(r_ok, "P") if cat_ok.get(x[2]) == "arme"]
+    d_ids = {x[2] for x in de_type(r, "D")}
+    sans_d = [i for i in arm_ids if i not in d_ids]
+    ok_e = (len(arm_ids) >= 3 and len(arm) == len(arm_ok) and bool(arm) and all(x[8] == "" for x in arm) and not sans_d and not r["erreurs"])
+    ajoute("agl : arme, land.getHeight en erreur", "land.getHeight qui echoue pour une arme : son agl est vide, la ligne P s'ecrit quand meme (autant que sans panne), l'arme reste suivie jusqu'a sa D",
+           f"{len(arm_ids)} armes suivies, {len(arm)} P d'arme (contre {len(arm_ok)} sans panne), agl vides : {all(x[8] == '' for x in arm)} ; armes sans D : {len(sans_d)} ; erreurs du validateur {len(r['erreurs'])}",
+           ok_e)
+else:
+    ajoute("agl : arme, land.getHeight en erreur", "2 fichiers", f"armes_agl_erreur : {why}", False)
+
+# ------------------------------------------------------------ le validateur : l'agl d'une arme
+with tempfile.TemporaryDirectory() as td_:
+    def fichier_agl(nom, cat, agl):
+        base = nom
+        h = ["H", "rrlog", "6", VER, "V", "Caucasus", "1985-06-15", "28800", "2026-12-11T00:00:00Z", base, "1"]
+        cs = [["C", "0", "0", "41.0", "41.0"] for _ in range(9)]
+        corps = [["O", "1.000", "7", "1", cat, "AIM-9P" if cat == "arme" else "T-72B", "X", "2", "2", "", "", "1", "1", "2"] if cat == "arme"
+                 else ["O", "1.000", "7", "1", cat, "T-72B", "X", "2", "2", "G", "", "", "", ""],
+                 ["P", "1.000", "7", "1", "1", "100", "90", "1.0", agl]]
+        n_ty = Counter(x[0] for x in [h] + cs + [["M"] + ["0"] * 19] + corps)
+        tot = ",".join(f"{k}={n_ty.get(k, 0)}" for k in ["H", "C", "J", "O", "P", "E", "D", "S", "Z", "M", "A"])
+        chemin_ = os.path.join(td_, nom + ".rrlog")
+        lignes_ = [h] + cs + [["M"] + ["0"] * 19] + corps + [["F", "2026-12-11T00:01:00Z", "10.000", "fin", tot, ""]]
+        open(chemin_, "w", encoding="utf-8").write("\n".join("\t".join(x) for x in lignes_) + "\n")
+        return chemin_
+
+    cas = {
+        "un P d'arme a agl entier": (("arme", "1200"), True),
+        "un P d'arme a agl vide (agent plus ancien)": (("arme", ""), True),
+        "un P d'arme a agl negatif": (("arme", "-5"), True),
+        "un P de vehicule au sol a agl rempli": (("sol", "10"), False),
+        "un P d'arme a agl non entier": (("arme", "12.5"), False),
+    }
+    res_ = {}
+    for nom_, ((c_, a_), attendu_) in cas.items():
+        v_ = valider(fichier_agl("rr_20261211-000000_A%d" % len(res_), c_, a_))
+        res_[nom_] = (not v_["erreurs"], attendu_, v_)
+    ok_v = all(a == b for a, b, _ in res_.values())
+    # l'agl max liste est celui des aeronefs : une arme n'y entre pas
+    ok_v = ok_v and res_["un P d'arme a agl entier"][2]["agl_max"] == {}
+    refus = res_["un P de vehicule au sol a agl rempli"][2]["erreurs"]
+    ok_v = ok_v and bool(refus) and "agl" in refus[0]
+ajoute("validateur : agl d'une arme", "l'agl d'un P d'arme est permis (entier, negatif ou vide) et n'entre pas dans l'agl max ; un P de vehicule au sol a agl rempli est refuse (message sur l'agl) ; un agl non entier est refuse",
+       " ; ".join(f"{k} : {'acceptee' if a else 'refusee'}" for k, (a, _, _) in res_.items()), ok_v)
 
 # ------------------------------------------------------------ l'id_ qui renait
 r, why = un("renait")

@@ -12,6 +12,14 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 
 The components of the package carry the version of the release: the agent core `readyroom_agent_noyau.lua` (written in the first line of every recording), the upload script, its update module and its installer in `envoi\`, and the assistant (shown in its diagnostic). `maj.json`, at the root of the package, states the version, the revision of the scheduled task (1) and the revision of the loader (1); a test checks that it matches the code before any release. In `RRA-V1.3.0` all of them are at 1.3.0; the loader `readyroom_agent.lua`, which almost never changes, keeps its own number (loader 1). The `.rrlog` format has its own number, currently 6 (`FORMAT_RRLOG_v6.md`), which is the second field of the first line of every recording.
 
+## RRA-V1.6.0 — 2026-12-17
+
+**Weapons: their height above the ground**
+- Each `P` line of a tracked weapon (missile, rocket, bomb) now ends with `agl`, its height above the ground in metres, as for an aircraft. The Ready Room uses it to extend a weapon's last sample down to the ground.
+- The recording format stays v6: a recording made by an older agent has an empty `agl` for its weapons.
+
+**Version numbers only**: loader rev 1, task rev 1, `.rrlog` format v6 unchanged.
+
 ## RRA-V1.5.0 — 2026-12-17
 
 **Battleground drawings: their pictures reach the Ready Room**

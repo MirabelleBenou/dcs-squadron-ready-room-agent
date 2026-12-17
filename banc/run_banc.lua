@@ -13,6 +13,8 @@
 --   land_ref          (v1.2.0) 300 s du scenario, avec `land` : la reference de sans_land et land_erreur
 --   sans_land         300 s, pas de `land` dans l'environnement de la mission
 --   land_erreur       300 s, land.getHeight leve une erreur
+--   armes_agl         (v1.6.0) 300 s, plus une bombe, une roquette et un missile tires avant 300 s (agl des armes)
+--   armes_agl_erreur  idem, land.getHeight leve une erreur
 --   renait            2 400 s : un avion puis un autre sous le meme id_, un vehicule au sol qui renait deux fois, un seul fichier
 --   renait_parties    idem, DECOUPE_H = 0,5 : l'avion neuf et le dernier vehicule traversent la coupe
 --   paquets           (hors §7) le hook ne tourne pas pendant 500 s : la relève qui suit rend plus de 1 000 lignes
@@ -87,6 +89,10 @@ elseif profil == "sans_land" then
   mission({ name = "Test Mission 1", duration = 300, sans_land = true })
 elseif profil == "land_erreur" then
   mission({ name = "Test Mission 1", duration = 300, land_erreur = true })
+elseif profil == "armes_agl" then              -- v1.6.0 : 300 s, plus une bombe, une roquette et un missile tires tot (agl des armes)
+  mission({ name = "Test Mission 1", duration = 300, armes_agl = true })
+elseif profil == "armes_agl_erreur" then       -- idem, land.getHeight leve une erreur
+  mission({ name = "Test Mission 1", duration = 300, armes_agl = true, land_erreur = true })
 elseif profil == "renait" then
   cfg.DECOUPE_H = 0
   mission({ name = "Test Mission 1", duration = 2400, renait = true })

@@ -175,6 +175,23 @@ return function(sim, cb, opts)
     end)
   end
 
+  -- v1.6.0 : trois armes de plus (une bombe, une roquette, un missile), tirees tot (t < 300) sur le relief non nul du sim ; le profil
+  -- armes_agl seulement : la reference (ref) ne bouge pas. Le y du sim est fixe : l'agl de chaque releve est celui de son point.
+  if opts.armes_agl then
+    for k, spec in ipairs({
+      { typ = "Mk-82", wcat = 3, x = 40000, z = 10000, y = 1500, vx = 60, vz = 120, duree = 12 },
+      { typ = "Hydra-70", wcat = 2, x = 20000, z = -5000, y = 800, vx = 0, vz = 250, duree = 6 },
+      { typ = "AIM-9P", wcat = 1, mcat = 1, guid = 2, x = -30000, z = 3000, y = 6000, vx = 200, vz = 0, duree = 15 },
+    }) do
+      local t = 50 + 20 * k
+      sim:at(t, function(s)
+        local w = s:obj("weapon", { typ = spec.typ, wcat = spec.wcat, mcat = spec.mcat, guid = spec.guid, coal = BLUE, country = 2,
+          x = spec.x, y = spec.y, z = spec.z, vx = spec.vx, vz = spec.vz, t_ref = t, t0 = t, t1 = t + spec.duree })
+        s:fire({ id = s.ME.world.event.S_EVENT_SHOT, initiator = ac[1].obj, weapon = w })
+      end)
+    end
+  end
+
   -- ---------------------------------------------------------------- decollages, atterrissages
   for _, d in ipairs({ { 30, "S_EVENT_TAKEOFF", 1 }, { 40, "S_EVENT_TAKEOFF", 2 }, { 3000, "S_EVENT_LAND", 1 }, { 3100, "S_EVENT_LAND", 2 } }) do
     sim:at(d[1], function(s)

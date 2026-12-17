@@ -1,5 +1,5 @@
 -- ============================================================================
--- readyroom_agent_noyau.lua  --  agent 1.5.0  --  17 decembre 2026
+-- readyroom_agent_noyau.lua  --  agent 1.6.0  --  17 decembre 2026
 -- Noyau de l'agent serveur Ready Room : enregistreur local (.rrlog v6), aucun envoi reseau.
 -- NE PAS le mettre dans Scripts\Hooks\ : il se pose dans  <Saved Games>\DCS.xxx\Scripts\ReadyRoom\
 -- et c'est le chargeur (Scripts\Hooks\readyroom_agent.lua) qui le relit au debut de chaque mission.

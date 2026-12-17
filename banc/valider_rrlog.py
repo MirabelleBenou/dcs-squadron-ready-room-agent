@@ -9,7 +9,7 @@ ordre H puis C en tete (9 lignes, ou aucune si Z), M juste apres les C, F en pie
 un id_ n'a de P qu'apres son O, plus aucun P apres son D (jusqu'a une O neuve du meme id_ : un id_ qui renait ouvre une vie neuve, avec
 ses P, son A debut et son A fin, sa D), et, apres Z, plus aucune ligne C, O, P, E, D, M, A. Controle aussi les
 lignes M (meteo) et A (carburant et emport), les champs de degats de E, et, en v6, le champ agl de P (entier ou vide, vide hors
-avions et helicopteres) et les lignes O de categorie `decor` (champs 8 a 14 vides ; jamais de P, de D ni de A ; leur O avant le
+avions, helicopteres et armes) et les lignes O de categorie `decor` (champs 8 a 14 vides ; jamais de P, de D ni de A ; leur O avant le
 premier E de la partie qui cite l'id_, une seule fois par partie). Verifie aussi que ce que le fichier dit de
 lui-meme est vrai : les totaux de F sont les comptes reels, et chaque S compte les lignes et les octets ecrits avant elle.
 Compte les lignes par type et les P par categorie ; liste le decor decrit et l'agl max de chaque aeronef.
@@ -187,13 +187,13 @@ def valider(chemin):
                 err(n, f"P : cap invalide {c[6]!r}")
             if c[7] != "" and not RE_NUM.match(c[7]):
                 err(n, f"P : vitesse invalide {c[7]!r}")
-            # v6, champ 8 (agl) : entier ou vide ; vide pour tout objet qui n'est pas un avion ni un helicoptere
+            # v6, champ 8 (agl) : entier ou vide ; vide pour tout objet qui n'est ni un avion, ni un helicoptere, ni une arme (arme : depuis l'agent 1.6.0)
             if len(c) > 8 and c[8] != "":
                 if not RE_INT.match(c[8]):
                     err(n, f"P : agl non entier {c[8]!r}")
-                elif i in cat_de and cat_de[i] not in ("avion", "helico"):
-                    err(n, f"P : agl non vide pour l'id_ {i} de categorie {cat_de[i]!r} (aeronefs seulement)")
-                else:
+                elif i in cat_de and cat_de[i] not in ("avion", "helico", "arme"):
+                    err(n, f"P : agl non vide pour l'id_ {i} de categorie {cat_de[i]!r} (avions, helicopteres et armes seulement)")
+                elif cat_de.get(i) != "arme":      # l'agl max listé est celui des aéronefs : les armes n'y entrent pas
                     agl_max[i] = max(agl_max.get(i, int(c[8])), int(c[8]))
             if RE_NUM.match(c[1]):
                 t = float(c[1])
