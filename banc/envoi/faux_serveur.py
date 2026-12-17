@@ -12,6 +12,9 @@ redirection, de retard, de reponse sans Content-Length. Chaque requete (en-tetes
 Version 1.4.0 : il tient aussi la route du calque Battleground (POST /api/agent/battleground, meme jeton : gzip, X-RR-Sha256 sur le JSON non
 compresse, 201 la premiere fois et 200 ensuite pour le meme sha256, 401, 403, 404, 413, 422 ; reglable comme la route des .rrlog : statut force,
 connexion coupee, retard) ; il garde le corps decompresse et ses en-tetes.
+Version 1.5.0 : la reponse du calque peut porter {"images_manquantes": [...]} (une liste reglee par la porte, ou « toutes celles du calque recu », ou un corps
+brut), et il tient la route des images (POST /api/agent/battleground/images : jeton, Content-Type d'image, X-RR-Sha256 = le sha256 des octets bruts ;
+201 la premiere fois, 200 ensuite, 401, 413, 422 ; reglable : une file de statuts, un statut force, connexion coupee, retard). Il garde les octets recus.
 Il garde ce qu'il recoit (en-tetes, corps decompresse) pour les portes. Reglable : statut force (500...), connexion
 coupee, reponse retardee de n s, taille maximale ; et il peut s'arreter (ne plus ecouter) puis repartir sur le meme port.
 """
@@ -31,6 +34,8 @@ class FauxServeur:
         self.reglages = {"statut": None, "coupe": False, "retard": 0.0, "max_octets": None}
         self.version = {"statut": 200, "json": None, "brut": None, "retard": 0.0, "coupe": False}
         self.calque = {"statut": None, "coupe": False, "retard": 0.0, "max_octets": None}     # la route du calque Battleground (version 1.4.0)
+        self.calque["manquantes"] = None      # None : corps vide (une App ancienne) ; une liste d'empreintes ; "toutes" : celles du calque recu ; bytes : un corps brut
+        self.images = {"statuts": [], "statut": None, "coupe": False, "retard": 0.0, "max_octets": None}    # la route des images (version 1.5.0)
         self.depot = {}          # chemin -> reglages d'une reponse du depot de releases (voir servir)
         self.recus = []          # un dict par requete recue, dans l'ordre d'arrivee
         self.vus = set()         # sha256 deja recus (201 la premiere fois, 200 ensuite)
@@ -59,6 +64,10 @@ class FauxServeur:
         """statut (force), coupe, retard (s), max_octets : la route /api/agent/battleground."""
         self.calque.update(kw)
 
+    def regler_images(self, **kw):
+        """statuts (une file : un code par requete, dans l'ordre), statut (force), coupe, retard (s), max_octets : la route /api/agent/battleground/images."""
+        self.images.update(kw)
+
     def regler_version(self, **kw):
         """statut (force), json (le corps du contrat), brut (octets), retard (s), coupe."""
         self.version.update(kw)
@@ -80,10 +89,19 @@ class FauxServeur:
             def log_message(self, *a):
                 pass
 
-            def _repondre(self, code, note=""):
+            def _repondre(self, code, note="", corps=None):
                 self.send_response(code)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                if corps is None:
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                else:
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(corps)))
+                    self.end_headers()
+                    try:
+                        self.wfile.write(corps)
+                    except OSError:
+                        pass
                 return code
 
             def _enregistrer(self, methode, corps):
@@ -125,6 +143,8 @@ class FauxServeur:
                 rec = self._enregistrer("POST", corps)
                 if self.path == "/api/agent/battleground":
                     return self._calque(rec, corps)
+                if self.path == "/api/agent/battleground/images":
+                    return self._image(rec, corps)
                 if self.path != "/api/agent/rrlog":          # une autre route que celle du contrat : 404 (sonde de l'assistant, version 0.2.1)
                     rec["code"] = self._repondre(404)
                     return
@@ -204,6 +224,64 @@ class FauxServeur:
                 with srv.verrou:
                     deja = ("calque", sha) in srv.vus
                     srv.vus.add(("calque", sha))
+                m = srv.calque.get("manquantes")
+                corps_rep = None
+                if isinstance(m, (bytes, bytearray)):
+                    corps_rep = bytes(m)
+                elif m == "toutes":
+                    corps_rep = json.dumps({"statut": "recu", "images_manquantes": [im["sha256"] for l in json.loads(brut.decode("utf-8")).get("layers", [])
+                                                                                    for it in l.get("items", []) for im in it.get("images", [])]}).encode("utf-8")
+                elif isinstance(m, list):
+                    corps_rep = json.dumps({"statut": "recu", "images_manquantes": m}).encode("utf-8")
+                if srv.calque.get("corps_lent") and corps_rep is not None:       # les en-tetes tout de suite, le corps apres n secondes
+                    code_ = 200 if deja else 201
+                    self.send_response(code_)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(corps_rep)))
+                    self.end_headers()
+                    self.wfile.flush()
+                    time.sleep(srv.calque["corps_lent"])
+                    try:
+                        self.wfile.write(corps_rep)
+                    except OSError:
+                        pass
+                    rec["code"] = code_
+                    return
+                rec["code"] = self._repondre(200 if deja else 201, corps=corps_rep)
+
+            def _image(self, rec, corps):
+                r = srv.images
+                if r["retard"]:
+                    time.sleep(r["retard"])
+                if r["coupe"]:
+                    rec["code"] = "coupe"
+                    self.close_connection = True
+                    try:
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    return
+                statut = r["statut"]
+                with srv.verrou:
+                    if statut is None and r["statuts"]:
+                        statut = r["statuts"].pop(0)
+                if statut is not None:
+                    rec["code"] = self._repondre(statut)
+                    return
+                if self.headers.get("Authorization", "") != "Bearer " + srv.jeton:
+                    rec["code"] = self._repondre(401)
+                    return
+                if r["max_octets"] is not None and len(corps) > r["max_octets"]:
+                    rec["code"] = self._repondre(413)
+                    return
+                sha, ct = self.headers.get("X-RR-Sha256"), self.headers.get("Content-Type", "")
+                if not sha or not re.fullmatch(r"[0-9a-f]{64}", sha) or ct not in ("image/png", "image/jpeg", "image/webp", "image/gif") or hashlib.sha256(corps).hexdigest() != sha \
+                        or self.headers.get("Content-Encoding"):
+                    rec["code"] = self._repondre(422)
+                    return
+                with srv.verrou:
+                    deja = ("image", sha) in srv.vus
+                    srv.vus.add(("image", sha))
                 rec["code"] = self._repondre(200 if deja else 201)
 
             def _autre(self):

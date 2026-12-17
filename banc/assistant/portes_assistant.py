@@ -2305,7 +2305,13 @@ ATT_ROUGE, IGN_ROUGE = refbg.attendu(FIX_BG, SERV, "red")
 NB_BLEU, NB_ROUGE = len(ATT_BLEU), len(ATT_ROUGE)
 
 
-def phrase_essai(T_, n, coalition, ign):
+def phrase_essai(T_, n, coalition, ign, images=None):
+    """images : None (pas de dossier d'images : « sans images ») ou (nombre d'images, nombre d'ignorees)."""
+    return _phrase_essai(T_, n, coalition, ign) + " \u00b7 " + (T_["bg_img_sans"] if images is None else (T_["bg_img_un"] if images[0] == 1 else T_["bg_img_n"].replace("{0}", str(images[0])))
+                                                             + ("" if images[1] == 0 else " " + (T_["bg_imgign_un"] if images[1] == 1 else T_["bg_imgign_n"].replace("{0}", str(images[1])))))
+
+
+def _phrase_essai(T_, n, coalition, ign):
     nom = T_["bg_coal_bleue"] if coalition == "blue" else T_["bg_coal_rouge"]
     if n == 0:
         t_ = T_["bg_essai_zero"].replace("{0}", nom)
@@ -2439,6 +2445,57 @@ cas.append(("jamais le mot de passe du serveur (serverSettings.lua), dans aucune
 TEXTE_VU.extend(vus)
 srv_c3.arreter()
 ajoute("calque : « Essayer la lecture » (C3)", "la lecture et la conversion de l'envoi, sans rien envoyer : « 66 dessins de la coalition bleue prêts à partir (6 ignorés) » (les nombres de la conversion de référence, fr et en, bleu et rouge, singulier, aucun dessin), ou le motif lisible (aucune coalition, dossier, config.json, database, serveur DCS, psql introuvable, erreur de psql, table absente, sortie illisible) ; rien d'écrit sur le disque, aucune requête vers la Ready Room, un seul psql (mot de passe dans son environnement seul, base en lecture seule) ; jamais le mot de passe",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2][:200]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- 1.5.0, F1 et F2 : le dossier des images (assets_path_external), sous le champ et dans « Essayer la lecture »
+cas, vus = [], []
+srv_f12 = serveur()
+CSF = "$CURRENT_SERV/files/"
+PNG_F = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+dos_img = tempfile.mkdtemp(prefix="rrassistant_imgs_")
+TMPS.append(dos_img)
+ecrire(os.path.join(dos_img, "a.png"), PNG_F + b"a")
+ecrire(os.path.join(dos_img, "b.png"), PNG_F + b"b")
+ecrire(os.path.join(dos_img, "texte.png"), b"pas une image\n")
+FIX_IMG = dict(FIX_BG, geometrie=FIX_BG["geometrie"] + [
+    fxb.row(2001, "blue", "markpoint", "Dessin image 1", "Pilote 1", "2026-12-12 20:50:00", posPoint=[35.4, 36.1], screenshot=[CSF + "a.png", CSF + "texte.png", CSF + "absente.png"]),
+    fxb.row(2002, "blue", "markpoint", "Dessin image 2", "Pilote 1", "2026-12-12 20:51:00", posPoint=[35.5, 36.2], screenshot=[CSF + "b.png"])])
+FIX_IMG1 = dict(FIX_BG, geometrie=FIX_BG["geometrie"] + [fxb.row(2001, "blue", "markpoint", "Dessin image 1", "Pilote 1", "2026-12-12 20:50:00", posPoint=[35.4, 36.1], screenshot=[CSF + "a.png"])])
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    base_att = "%s@127.0.0.1:5432/%s" % (pg_banc.COMPTE, pg_banc.BASE)
+    for etiq, mode in (("trouvé", "ok"), ("introuvable", "absent"), ("pas de dossier d'images", "sans")):
+        mm = monde_bg(lg)
+        d_img = os.path.join(mm.racine, "imgs")
+        if mode == "ok":
+            os.makedirs(d_img)
+        cf = {"database": "postgres://%s:%s@127.0.0.1:5432/%s" % (pg_banc.COMPTE, MDP_URL, pg_banc.BASE), "servers": [{"dcsname": SERV}]}
+        if mode != "sans":
+            cf["assets_path_external"] = d_img
+        ecrire(os.path.join(mm.bg, "config.json"), json.dumps(cf).encode("utf-8"))
+        s_, d_, brut_ = mm.jouer([{"op": "bg_verif", "dossier": mm.bg, "instance": "DCS.server"}])
+        r_ = s_["sorties"][0]["r"] if s_["ok"] else {"ligne": "?"}
+        vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+        att_ = {"ok": T_["bg_v_img_ok"], "absent": T_["bg_v_img_absent"].replace("{0}", d_img), "sans": T_["bg_v_img_sans"]}[mode]
+        lg_ = r_["ligne"]
+        cas.append((f"{lg} : ligne sous le champ, dossier d'images {etiq}", s_["ok"] and att_ in lg_ and base_att in lg_ and lg_.index(att_) > lg_.index(T_["bg_v_base"].replace("{0}", base_att))
+                    and T_["bg_v_psql_ok"] in lg_ and "\n" not in lg_ and not appels_psql(mm) and not d_, lg_))
+    for etiq, f_, att_i in (("deux images et deux ignorées (type refusé, absente)", FIX_IMG, (2, 2)), ("une image, aucune ignorée (le singulier)", FIX_IMG1, (1, 0)), ("sans dossier d'images", FIX_IMG1, None)):
+        cfg_ = {"database": "postgres://%s:%s@127.0.0.1:5432/%s" % (pg_banc.COMPTE, MDP_URL, pg_banc.BASE), "servers": [{"dcsname": SERV}]}
+        if att_i is not None:
+            cfg_["assets_path_external"] = dos_img
+        mm = monde_bg(lg, adresse=srv_f12.adresse, config_bg=cfg_, lecture=lecture_toute_faite(f=f_))
+        s_, d_, brut_ = mm.jouer([{"op": "bg_essai", "dossier": mm.bg, "coalition": "blue", "instance": "DCS.server"}])
+        r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": False, "Lignes": ["?"]}
+        vus.append(brut_ + json.dumps(s_, ensure_ascii=False))
+        n_ = NB_BLEU + (2 if f_ is FIX_IMG else 1)
+        cas.append((f"{lg} : « Essayer la lecture » : {etiq}", s_["ok"] and r_["Ok"] and r_["Lignes"] == [phrase_essai(T_, n_, "blue", IGN_BLEU, att_i)] and not d_ and len(appels_psql(mm)) == 1,
+                    f"{r_['Lignes']}"))
+cas.append(("rien n'est parti : aucune requête vers la Ready Room (ni calque, ni image)", not srv_f12.recus, f"{len(srv_f12.recus)} requête(s)"))
+cas.append(("jamais le mot de passe ni l'adresse database, dans aucune sortie", sans_mdp(*vus), ""))
+TEXTE_VU.extend(vus)
+srv_f12.arreter()
+ajoute("calque : le dossier des images (1.5.0, F1, F2)", "sous le champ, après la ligne de la base : « dossier d'images trouvé », « dossier d'images introuvable : <chemin> » ou « pas de dossier d'images dans la configuration (assets_path_external) » (fr et en) ; « Essayer la lecture » ajoute « · n images » et « (m ignorées) » (le singulier compris), ou « · sans images » ; il lit et hache les images comme le passage et n'envoie rien (aucune requête, rien d'écrit)",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2][:200]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
 # ---- 1.4.1, C1 et C2 : la configuration de Battleground, quel que soit son nom : la ligne sous le champ, « Essayer la lecture », le titre du dialogue, le texte de « plusieurs »

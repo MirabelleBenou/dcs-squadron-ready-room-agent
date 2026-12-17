@@ -25,6 +25,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 
@@ -44,6 +45,7 @@ PWSH = os.environ.get("PWSH") or "pwsh"
 JETON = "JETON-CALQUE-BANC-0123456789"
 ROUTE = "/api/agent/rrlog"
 ROUTE_BG = "/api/agent/battleground"
+ROUTE_IMG = "/api/agent/battleground/images"
 FAUX_PSQL = os.path.join(ici, "faux_psql.py")
 HARNAIS = os.path.join(ici, "essai_calque.ps1")
 ANALYSE = os.path.join(ici, "analyse_ast.ps1")
@@ -128,7 +130,7 @@ class Monde:
     """Un monde de banc. cfg : surcharges de la configuration de l'envoi (None : la cle est retiree)."""
 
     def __init__(self, srv, pg=None, actif=True, coalition="blue", psql="reel", avec_module=True, avec_maj=False, nom_serveur=fx.SERVEUR, lua_nom=None,
-                 servers=None, config_bg=None, cfg=None, module_texte=None, rrlog=True, avec_lua=True, fichiers_bg=None, lua_octets=None):
+                 servers=None, config_bg=None, cfg=None, module_texte=None, rrlog=True, avec_lua=True, fichiers_bg=None, lua_octets=None, dossier_images="oui"):
         self.srv, self.pg = srv, pg
         self.racine = tempfile.mkdtemp(prefix="rrcalque_")
         TMPS.append(self.racine)
@@ -139,6 +141,7 @@ class Monde:
         self.inst = os.path.join(self.saved, "DCS.inst")
         self.rr = os.path.join(self.inst, "Logs", "ReadyRoom")
         self.bg = os.path.join(self.monde, "bg")
+        self.images_dir = os.path.join(self.monde, "imgs")        # le dossier des images de Battleground (assets_path_external) : oui | absent | relatif | sans
         self.ctrl = os.path.join(self.racine, "ctrl")
         self.home = os.path.join(self.racine, "home")
         self.avec_maj = avec_maj
@@ -175,6 +178,15 @@ class Monde:
         if config_bg is None:
             config_bg = {"database": pg.url() if pg else "postgres://x:y@127.0.0.1:9/z",
                          "servers": [{"dcsname": "Un autre serveur"}, {"dcsname": nom_serveur}] if servers is None else servers}
+            if dossier_images == "oui":
+                os.makedirs(self.images_dir, exist_ok=True)
+                config_bg["assets_path_external"] = self.images_dir
+            elif dossier_images == "absent":
+                config_bg["assets_path_external"] = os.path.join(self.monde, "imgs_absent")
+            elif dossier_images == "relatif":
+                config_bg["assets_path_external"] = "imgs"
+            elif dossier_images == "nombre":
+                config_bg["assets_path_external"] = 12
         if config_bg is not False:
             ecrire(os.path.join(self.bg, "config.json"), json.dumps(config_bg, ensure_ascii=False).encode("utf-8") if not isinstance(config_bg, bytes) else config_bg)
         self.config_json = os.path.join(self.script_dir, "readyroom_envoi.json")
@@ -200,7 +212,7 @@ class Monde:
         return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.home, "TMPDIR": os.path.join(self.home, "tmp"), "TZ": "Europe/Paris",
                 "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1", "LANG": "C.UTF-8", "RR_FAUX_PSQL": self.ctrl}
 
-    def lancer(self, mode="periodique", timeout=300):
+    def lancer(self, mode="periodique", timeout=300, tolere=()):
         avant = instantane(self.monde)
         t0 = time.monotonic()
         c = [PWSH, "-NoProfile", "-NonInteractive", "-File", self.script]
@@ -209,10 +221,10 @@ class Monde:
         p = subprocess.run(c, cwd=os.path.join(self.monde, "cwd"), env=self.env(), capture_output=True, timeout=timeout)
         apres = instantane(self.monde)
         NB_PASSES[0] += 1
-        v = audit(avant, apres, self.avec_maj)
+        v = [x for x in audit(avant, apres, self.avec_maj) if x.rsplit(" ", 1)[0] not in tolere]
         VIOLATIONS.extend(f"[{NB_PASSES[0]}] {x}" for x in v)
         for rec in self.srv.recus:
-            if (rec["methode"], rec["chemin"]) not in (("POST", ROUTE), ("POST", ROUTE_BG), ("GET", "/api/agent/version")):
+            if (rec["methode"], rec["chemin"]) not in (("POST", ROUTE), ("POST", ROUTE_BG), ("POST", ROUTE_IMG), ("GET", "/api/agent/version")):
                 REQUETES_MAUVAISES.append(f"{rec['methode']} {rec['chemin']}")
         return Resultat(p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace"), time.monotonic() - t0, p.stderr.decode("utf-8", "replace"), v)
 
@@ -230,7 +242,17 @@ class Monde:
         return res
 
     def lignes_calque(self):
-        return [x[3] for x in self.lignes_journal() if x[2] == "calque"]
+        """Les lignes « calque » du journal, hors celles des images (les lignes « images ... » : lignes_images)."""
+        return [x[3] for x in self.lignes_journal() if x[2] == "calque" and not x[3].startswith("images")]
+
+    def lignes_images(self):
+        return [x[3] for x in self.lignes_journal() if x[2] == "calque" and x[3].startswith("images")]
+
+    def requetes_images(self):
+        return self.srv.requetes("POST", ROUTE_IMG)
+
+    def poser_image(self, nom, octets):
+        ecrire(os.path.join(self.images_dir, nom), octets)
 
     def marqueurs(self):
         return sorted(n for n in os.listdir(self.rr) if re.search(r"\.rrlog\.(envoye|sansjoueur|refuse)$", n))
@@ -1110,6 +1132,407 @@ if PG is not None:
         s.arreter()
     ajoute("calque : valeurs hors forme (A4)", "une valeur hors forme d'une clé bg_* donne le défaut (calque éteint ou rien qui parte), jamais un refus de la configuration : code de sortie 0, les .rrlog partent, rien n'est envoyé au calque",
            " ; ".join(det), ok)
+
+    # ============================================================ 1.5.0 : les images des dessins (C, D, E)
+    CS = "$CURRENT_SERV/files/"
+    HTTPS = "https://cdn.exemple.invalid/recon/x.png"
+    SECRETS = []                 # (journal + sortie de chaque passe d'images, ce qui n'y doit jamais figurer)
+    TYPES = {"png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
+    ENTETES = {"png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", "jpeg": b"\xff\xd8\xff\xe0\x00\x10JFIF\x00", "gif": b"GIF89a\x01\x00\x01\x00", "webp": b"RIFF\x24\x00\x00\x00WEBPVP8 "}
+
+    def img(genre, graine, taille=None):
+        """Quelques octets d'en-tete valides, puis une graine qui rend l'image unique (jamais une image reelle)."""
+        o = ENTETES[genre] + ("graine-%s" % graine).encode()
+        return o + b"\x00" * (taille - len(o)) if taille else o
+
+    def ligne_img(i, typ, shots):
+        if typ == "quest":
+            return ("m", (i, fx.SERVEUR, {"title": "Mission image %d" % i, "author": {"name": "Pilote 10", "icon_url": "https://cdn.exemple.invalid/avatars/%d.png" % i},
+                                          "fields": fx._fields("blue", "quest", posPoint=[34.2, 36.2], status="Open", screenshot=shots)}, "2026-12-12 20:31:00+01"))
+        kw = {"markpoint": dict(posPoint=[35.41, 36.12]), "recon": dict(posPoint=[35.0, 36.0]), "zone": dict(points=[[35.30, 35.95], [35.36, 36.20], [35.22, 36.28]]),
+              "waypoints": dict(points=[[35.05, 35.70], [35.18, 35.84]], pointNames=["A", "B"]), "line": dict(points=[[35.6, 35.9], [35.5, 36.0]]),
+              "border": dict(points=[[35.8, 36.5], [35.4, 36.55]]), "circle": dict(center=[35.48, 36.30], radius=35000.0)}[typ]
+        return ("g", fx.row(i, "blue", typ, "Dessin image %d" % i, "Pilote 1", "2026-12-12 20:%02d:00" % (i % 60), screenshot=shots, **kw))
+
+    def fixture_avec(lignes):
+        f = {"geometrie": list(FIX["geometrie"]), "missions": list(FIX["missions"]), "taches": FIX["taches"], "user_rltn": FIX["user_rltn"]}
+        for genre, row in lignes:
+            f["geometrie" if genre == "g" else "missions"].append(row)
+        return f
+
+    def passe_img(lignes, fichiers, manquantes="toutes", statuts=None, imgs=None, calque=None, nom_serveur=None, **kw):
+        """Une passe de l'envoi sur le monde complet (la fixture + ces dessins), les fichiers (nom -> octets) dans le dossier des images ; rend (serveur, monde, resultat, fixture)."""
+        f2 = fixture_avec(lignes)
+        charger(f2)
+        s_ = serveur()
+        s_.regler_calque(manquantes=manquantes, **(calque or {}))
+        s_.regler_images(**({"statuts": list(statuts)} if statuts else {}), **(imgs or {}))
+        m_ = Monde(s_, PG, **kw)
+        shutil.copy(os.path.join(RACINE, "maj.json"), m_.paquet)         # la version de l'agent (maj.json) part dans les en-têtes ; sans le module de mise à jour, rien d'autre ne s'en sert
+        for nom_f, oct_ in (fichiers or {}).items():
+            m_.poser_image(nom_f, oct_)
+        r_ = m_.lancer()
+        SECRETS.append((m_.journal() + r_.sortie, m_, list((fichiers or {}).keys())))
+        return s_, m_, r_, f2
+
+    def carte(fichiers, noms):
+        """nom -> (sha256, type) des images valides, comme la reference les attend."""
+        return {n: (sha(fichiers[n]), TYPES[g]) for n, g in noms.items()}
+
+    def items_de(s_):
+        c = decompresse_dernier(s_)
+        return c["layers"][0]["items"] if c else []
+
+    def ign_hdr(s_):
+        r_ = s_.requetes("POST", ROUTE_BG)
+        return r_[-1]["entetes"].get("X-RR-Calque-Images-Ignorees") if r_ else None
+
+    # ---- C1, C2, C3 : tous les types de dessin, les quatre formats reconnus aux premiers octets, les liens
+    F = {"un.png": img("png", "un"), "deux.jpg": img("jpeg", "deux"), "trois.png": img("jpeg", "trois"), "quatre.webp": img("webp", "quatre"), "cinq.gif": img("gif", "cinq"), "six.bin": img("png", "six")}
+    GENRES = {"un.png": "png", "deux.jpg": "jpeg", "trois.png": "jpeg", "quatre.webp": "webp", "cinq.gif": "gif", "six.bin": "png"}
+    L = [ligne_img(2101, "markpoint", [CS + "un.png"]), ligne_img(2102, "zone", [CS + "trois.png"]), ligne_img(2103, "quest", [CS + "quatre.webp"]),
+         ligne_img(2104, "recon", [CS + "cinq.gif", HTTPS, CS + "deux.jpg"]), ligne_img(2105, "circle", [CS + "un.png"]),
+         ligne_img(2106, "line", [CS + "deux.jpg", "\x01" + CS + "cinq.gif", "http://cdn.exemple.invalid/h.png"]),
+         ligne_img(2107, "border", ["ftp://cdn.exemple.invalid/z", "$CURRENT_SERV/other/un.png", 12, None, HTTPS]), ligne_img(2108, "waypoints", [CS + "six.bin"]),
+         ligne_img(2109, "markpoint", "pas un tableau"), ligne_img(2110, "recon", [])]
+    s, m, r, f2 = passe_img(L, F)
+    att, ign = ref.attendu(f2, fx.SERVEUR, "blue", carte(F, GENRES))
+    items = items_de(s)
+    ok_c, ecarts, _ = comparer(items, att)
+    par_id = {i["id"]: i for i in items}
+    nb = lambda i: len(par_id[i].get("images", []))
+    tr = {i["id"]: i for i in items}
+    ok_ = (r.rc == 0 and ok_c and [nb(f"bg-{k}") for k in (2101, 2102, 2103, 2105, 2108)] == [1] * 5 and nb("bg-2104") == 2 and len(par_id["bg-2104"]["links"]) == 1
+           and par_id["bg-2106"]["images"][0]["sha256"] == sha(F["deux.jpg"]) and len(par_id["bg-2106"]["images"]) == 2 and "links" not in par_id["bg-2108"] and par_id["bg-2107"]["links"] == [HTTPS]
+           and par_id["bg-2110"]["links"] == [] and "images" not in par_id["bg-2110"] and "images" not in par_id["bg-2109"] and "links" not in par_id["bg-2109"] and ign_hdr(s) == "0"
+           and all(set(im.keys()) == {"sha256", "type"} for i in items for im in i.get("images", [])))
+    ajoute("calque : images, tous les types de dessin (C1, C2)", "sur le monde complet : un markpoint, un zone, un quest, un circle, un waypoints portent images (empreinte sha256 et type justes) ; un recon avec deux images locales et un lien https porte images (2) et links (1), un line avec une marque U+0001 devant l'entrée la lit, un border ne garde que son lien https (ftp://, http://, une autre racine, un nombre et null sont ignorés, non comptés) ; links sur tout type seulement s'il y en a un, toujours sur un recon (même vide) ; images seulement s'il y en a une, sans autre clé ; les objets sont égaux, clés et ordre compris, à la conversion de référence ; en-tête X-RR-Calque-Images-Ignorees : 0",
+           f"{len(items)} objets (attendus {len(att)}), écarts {ecarts[:2] or 'aucun'} ; images : " + str({k: nb(k) for k in par_id if nb(k)}) + f" ; en-tête {ign_hdr(s)}", ok_)
+    ok_ = (len({im["type"] for i in items for im in i.get("images", [])}) == 4 and par_id["bg-2102"]["images"][0]["type"] == "image/jpeg"
+           and {im["sha256"]: im["type"] for i in items for im in i.get("images", [])} == {sha(F[n]): TYPES[g] for n, g in GENRES.items()})
+    ajoute("calque : images, le type se lit aux premiers octets (C3)", "PNG, JPEG, GIF et WebP sont reconnus à leurs premiers octets, jamais à l'extension : un JPEG nommé .png est image/jpeg, un PNG nommé .bin est image/png ; l'empreinte est le sha256 des octets du fichier",
+           f"types vus {sorted({im['type'] for i in items for im in i.get('images', [])})} ; trois.png (JPEG) → {par_id['bg-2102']['images'][0]['type']} ; six.bin (PNG) → {par_id['bg-2108']['images'][0]['type']}", ok_)
+    ordre_att = []
+    for it in att:
+        for im in it.get("images", []):
+            if im["sha256"] not in ordre_att:
+                ordre_att.append(im["sha256"])
+    envoyes = [x["entetes"].get("X-RR-Sha256") for x in m.requetes_images()]
+    ok_ = (envoyes == ordre_att and len(envoyes) == 6 and all(x["code"] == 201 for x in m.requetes_images()) and ign_hdr(s) == "0")
+    ajoute("calque : images, réponse « toutes » (E1, E2)", "la Ready Room demande toutes les images du calque (avec des doublons dans sa liste) : une requête par empreinte distincte, dans l'ordre du calque",
+           f"{len(envoyes)} requêtes pour {len(ordre_att)} empreintes, dans l'ordre : {envoyes == ordre_att}", ok_)
+    # E2 : octets, en-têtes, jeton
+    bons = []
+    for x in m.requetes_images():
+        nom_f = [n for n in F if sha(F[n]) == x["entetes"].get("X-RR-Sha256")]
+        e = x["entetes"]
+        bons.append(bool(nom_f) and x["brut"] == F[nom_f[0]] and e.get("Content-Type") == TYPES[GENRES[nom_f[0]]] and e.get("Authorization") == "Bearer " + JETON
+                    and e.get("X-RR-Agent-Version") == json.load(open(os.path.join(RACINE, "maj.json")))["version"] and e.get("X-RR-Agent-Mode") is not None and e.get("X-RR-Agent-Pilotage") in ("0", "1")
+                    and "Content-Encoding" not in e and "Expect" not in e and x["methode"] == "POST")
+    ok_ = len(bons) == 6 and all(bons) and "images envoyees : 6 (" in " ".join(m.lignes_images()) and ", restantes : 0" in " ".join(m.lignes_images())
+    ajoute("calque : images, l'envoi d'une image (E2)", "POST sur …/battleground/images, corps = les octets bruts (sans gzip), Content-Type = le type lu aux premiers octets, X-RR-Sha256, jeton, version, mode et pilotage de l'agent, pas d'Expect",
+           f"{len(bons)} requêtes, conformes : {sum(bons)} ; journal {m.lignes_images()}", ok_)
+    s.arreter()
+
+    # ---- C3 : les refus ; une image refusée ne fait jamais sauter le dessin
+    big = img("png", "grosse", 8388609)
+    lim = img("png", "limite", 8388608)
+    F = {"ok.png": img("png", "ok"), "texte.png": b"ceci n'est pas une image, rien qu'un texte\n", "grosse.png": big, "vide.png": b"", "a..b.png": img("png", "pointpoint"), "lim.png": lim}
+    entrees = ["ok.png", "texte.png", "grosse.png", "..\\config.json", "sous\\image.png", "absente.png", "lien.png", "dossier.png", "vide.png", "a b.png", "a..b.png", "lim.png"]
+    charger(fixture_avec([ligne_img(2201, "markpoint", [CS + x for x in entrees])]))
+    s = serveur()
+    s.regler_calque(manquantes="toutes")
+    m = Monde(s, PG)
+    for n_, o_ in F.items():
+        m.poser_image(n_, o_)
+    os.makedirs(os.path.join(m.images_dir, "dossier.png"))
+    lien_ok = True
+    try:
+        os.symlink(os.path.join(m.images_dir, "ok.png"), os.path.join(m.images_dir, "lien.png"))
+    except (OSError, NotImplementedError):
+        lien_ok = False
+    r = m.lancer()
+    items = items_de(s)
+    it = [i for i in items if i["id"] == "bg-2201"]
+    # attendus : ok.png et lim.png (8 388 608 octets, la limite) sont portées ; texte (type), grosse (trop), 5 noms (..\, sous\, lien, a b, a..b), 3 absentes (absente, dossier, vide)
+    ims = it[0].get("images", []) if it else []
+    attendu_nom = 6 if lien_ok else 5          # ..\config.json, sous\image.png, a b.png, a..b.png, le repertoire dossier.png (X5) et le lien
+    attendu_abs = 2 if lien_ok else 3          # absente.png, vide.png (et le lien, s'il est impossible au banc)
+    total_ign = 1 + 1 + attendu_nom + attendu_abs
+    ligne = " ".join(m.lignes_images())
+    ok_ = (r.rc == 0 and len(it) == 1 and [im["sha256"] for im in ims] == [sha(F["ok.png"]), sha(lim)] and ign_hdr(s) == str(total_ign) and len(items) == 67 and len(s.requetes("POST", ROUTE_BG)) == 1
+           and f"images : 2 images, {total_ign} ignorees (nom refuse : {attendu_nom}, absente : {attendu_abs}, trop grosse : 1, type refuse : 1)" in ligne
+           and "ok.png" not in ligne and "texte.png" not in ligne and "config.json" not in ligne and m.images_dir not in m.journal())
+    ajoute("calque : images refusées (C3, D2, D3)", "dans un seul dessin : un fichier de 8 388 608 octets est porté, un de 8 388 609 est « trop grosse », un .png qui est du texte est « type refusé », ..\\config.json, sous\\image.png, un nom avec un espace, un nom avec .. et un lien symbolique sont « nom refusé », un répertoire nommé comme une image est « nom refusé » (comme un lien), un fichier absent et un fichier vide sont « absente » ; le dessin part avec les images valides (le calque part comme en 1.4.2) ; l'en-tête X-RR-Calque-Images-Ignorees et la ligne du journal disent le compte par motif, sans chemin ni nom de fichier",
+           f"{len(ims)} images portées, ignorées {ign_hdr(s)} ; journal {m.lignes_images()} ; lien symbolique {'testé' if lien_ok else 'IMPOSSIBLE au banc'} ; jonction Windows : non testable sous Linux", ok_)
+    s.arreter()
+
+    # ---- B1, B2 : pas de dossier d'images
+    det, ok_ = [], True
+    for etiq, mode, attendu_j in (("clé absente", "sans", "pas de dossier d images dans la configuration"), ("chemin relatif", "relatif", "pas de dossier d images dans la configuration"),
+                                  ("chemin qui n'est pas une chaîne", "nombre", "pas de dossier d images dans la configuration"), ("dossier absent du disque", "absent", "dossier d images introuvable")):
+        F = {"ok.png": img("png", "ok")}
+        s, m, r, f2 = passe_img([ligne_img(2301, "markpoint", [CS + "ok.png"]), ligne_img(2302, "recon", [CS + "ok.png", HTTPS])], F, dossier_images=mode)
+        att, ign = ref.attendu(f2, fx.SERVEUR, "blue", None)
+        items = items_de(s)
+        ok_c, ecarts, _ = comparer(items, att)
+        lj = m.lignes_images()
+        ok1 = (r.rc == 0 and ok_c and not any("images" in i for i in items) and ign_hdr(s) == "0" and not m.requetes_images() and lj == ["images : " + attendu_j]
+               and m.lignes_calque() == [f"envoye 201 : {len(att)} objets, {ign} ignores"] and m.images_dir not in m.journal())
+        ok_ = ok_ and ok1
+        det.append(f"{etiq} : {'OK' if ok1 else 'ECART ' + str((ecarts[:1], lj, ign_hdr(s)))}")
+        s.arreter()
+    ajoute("calque : pas de dossier d'images (B1, B2)", "assets_path_external absent, relatif, pas une chaîne, ou dossier absent du disque : le calque part comme en 1.4.2 (aucune clé images, les liens https gardés), aucune image n'est envoyée même si la Ready Room en demande, une seule ligne au journal par passage (sans chemin) ; l'en-tête dit 0",
+           " ; ".join(det), ok_)
+
+    # ---- doublons
+    F = {"a.png": img("png", "a"), "copie.png": img("png", "a"), "b.png": img("png", "b")}
+    GEN = {"a.png": "png", "copie.png": "png", "b.png": "png"}
+    s, m, r, f2 = passe_img([ligne_img(2401, "markpoint", [CS + "a.png", CS + "a.png", CS + "copie.png", CS + "b.png"]), ligne_img(2402, "zone", [CS + "a.png"])], F)
+    att, ign = ref.attendu(f2, fx.SERVEUR, "blue", carte(F, GEN))
+    items = items_de(s)
+    ok_c, ecarts, _ = comparer(items, att)
+    p1 = [i for i in items if i["id"] == "bg-2401"][0]
+    ok_ = (ok_c and [im["sha256"] for im in p1["images"]] == [sha(F["a.png"]), sha(F["b.png"])] and len(m.requetes_images()) == 2 and
+           sorted(x["entetes"]["X-RR-Sha256"] for x in m.requetes_images()) == sorted([sha(F["a.png"]), sha(F["b.png"])]) and ign_hdr(s) == "0")
+    ajoute("calque : images, doublons (C2, C4)", "la même image deux fois dans un dessin (même nom, ou deux noms de même contenu) : une seule entrée, la première ; la même image dans deux dessins : un seul envoi",
+           f"images du premier dessin {len(p1['images'])}, requêtes d'images {len(m.requetes_images())} (deux empreintes distinctes), écarts {ecarts[:1] or 'aucun'}", ok_)
+    s.arreter()
+
+    # ---- C2 : 10 par dessin ; C4 : 300 images distinctes par calque
+    F = {"p%02d.png" % k: img("png", "p%d" % k) for k in range(11)}
+    s, m, r, f2 = passe_img([ligne_img(2501, "markpoint", [CS + n for n in F])], F, manquantes=None)
+    items = items_de(s)
+    p1 = [i for i in items if i["id"] == "bg-2501"][0]
+    ok_ = [im["sha256"] for im in p1["images"]] == [sha(F["p%02d.png" % k]) for k in range(10)] and ign_hdr(s) == "0"
+    ajoute("calque : images, 10 par dessin (C2)", "onze images valides sur un dessin : les dix premières sont portées, dans l'ordre de screenshot",
+           f"{len(p1['images'])} images portées, la onzième absente : {sha(F['p10.png']) not in [im['sha256'] for im in p1['images']]}", ok_)
+    s.arreter()
+    F = {"q%03d.png" % k: img("png", "q%d" % k) for k in range(310)}
+    L = [ligne_img(3001 + k, "markpoint", [CS + "q%03d.png" % j for j in range(10 * k, 10 * k + 10)]) for k in range(31)]
+    s, m, r, f2 = passe_img(L, F, manquantes=None)
+    noms = sorted(F)
+    att, ign = ref.attendu(f2, fx.SERVEUR, "blue", carte(F, {n: "png" for n in noms[:300]}))
+    items = items_de(s)
+    ok_c, ecarts, _ = comparer(items, att)
+    nb_img = len({im["sha256"] for i in items for im in i.get("images", [])})
+    ok_ = ok_c and nb_img == 300 and ign_hdr(s) == "10" and "images : 300 images, 10 ignorees (au-dela du plafond : 10)" in " ".join(m.lignes_images()) and r.rc == 0
+    ajoute("calque : images, 300 par calque (C4)", "310 images distinctes sur 31 dessins : les 300 premières (dans l'ordre du calque) sont portées, les dix suivantes ne sont ni lues ni portées et comptées « au-delà du plafond » (en-tête 10, journal) ; plafond réel de 300, non abaissé",
+           f"{nb_img} images portées, ignorées {ign_hdr(s)}, écarts {ecarts[:1] or 'aucun'}, journal {m.lignes_images()}", ok_)
+    s.arreter()
+    # C4 : 256 Mio lus (33 images de 8 Mio : 32 lues, la 33e au-delà du plafond ; plafond réel)
+    F = {"g%02d.png" % k: img("png", "g%d" % k, 8388608) for k in range(33)}
+    L = [ligne_img(3101, "markpoint", [CS + "g%02d.png" % j for j in range(0, 10)]), ligne_img(3102, "markpoint", [CS + "g%02d.png" % j for j in range(10, 20)]),
+         ligne_img(3103, "markpoint", [CS + "g%02d.png" % j for j in range(20, 30)]), ligne_img(3104, "markpoint", [CS + "g%02d.png" % j for j in range(30, 33)])]
+    t0 = time.monotonic()
+    s, m, r, f2 = passe_img(L, F, manquantes=None)
+    duree_256 = time.monotonic() - t0
+    noms = sorted(F)
+    att, ign = ref.attendu(f2, fx.SERVEUR, "blue", carte(F, {n: "png" for n in noms[:32]}))
+    items = items_de(s)
+    ok_c, ecarts, _ = comparer(items, att)
+    ok_ = ok_c and ign_hdr(s) == "1" and "images : 32 images, 1 ignorees (au-dela du plafond : 1)" in " ".join(m.lignes_images()) and r.rc == 0
+    ajoute("calque : images, 256 Mio lus (C4)", "33 images de 8 Mio (8 388 608 octets, la limite) : les 32 premières (256 Mio) sont lues et portées, la 33e n'est pas lue, comptée « au-delà du plafond » ; plafond réel de 256 Mio, non abaissé",
+           f"{len({im['sha256'] for i in items for im in i.get('images', [])})} images portées, ignorées {ign_hdr(s)}, écarts {ecarts[:1] or 'aucun'}, passe de {duree_256:.1f} s", ok_)
+    s.arreter()
+    shutil.rmtree(m.racine, ignore_errors=True)
+
+    # ---- l'App ancienne, les réponses hors forme
+    F = {"a.png": img("png", "ma"), "b.png": img("png", "mb"), "c.png": img("png", "mc")}
+    GEN = {n: "png" for n in F}
+    L = [ligne_img(2601, "markpoint", [CS + "a.png", CS + "b.png"]), ligne_img(2602, "zone", [CS + "c.png"])]
+    s, m, r, f2 = passe_img(L, F, manquantes=None)
+    att_, ign_ = ref.attendu(f2, fx.SERVEUR, "blue", None)
+    det, ok_ = [], r.rc == 0 and not m.requetes_images() and m.lignes_calque() == [f"envoye 201 : {len(att_)} objets, {ign_} ignores"] and "images : 3 images, 0 ignorees" in " ".join(m.lignes_images())
+    det.append(f"corps vide : {len(m.requetes_images())} requête d'image")
+    sha_a, sha_b, sha_c = (sha(F[n]) for n in ("a.png", "b.png", "c.png"))
+    # une App ancienne : { "statut": "recu" } ; puis des corps hors forme : aucun envoi
+    hors_forme = [("{\"statut\": \"recu\"}", b'{"statut": "recu"}'), ("images_manquantes : une chaîne", json.dumps({"images_manquantes": sha_a}).encode()),
+                  ("images_manquantes : un objet", json.dumps({"images_manquantes": {"x": sha_a}}).encode()), ("un tableau JSON", json.dumps([sha_a]).encode()),
+                  ("pas du JSON", b"images_manquantes " + sha_a.encode()), ("entrées hors forme (nombre, null, majuscules, trop court)", json.dumps({"images_manquantes": [1, None, sha_a.upper(), sha_a[:63], True]}).encode()),
+                  ("un corps de plus de 64 Kio", json.dumps({"images_manquantes": [sha_a], "x": "a" * 70000}).encode()), ("liste vide", b'{"images_manquantes": []}'),
+                  ("empreinte inconnue du passage", json.dumps({"images_manquantes": ["f" * 64]}).encode())]
+    for etiq, corps in hors_forme:
+        s.regler_calque(manquantes=corps)
+        s.vider()
+        r = m.lancer()
+        ok1 = r.rc == 0 and not m.requetes_images() and len(s.requetes("POST", ROUTE_BG)) == 1
+        ok_ = ok_ and ok1
+        det.append(f"{etiq} : {len(m.requetes_images())} requête{'' if ok1 else ' ECART'}")
+    ajoute("calque : images, l'App ancienne et les réponses hors forme (E1)", "une réponse sans corps, {\"statut\": \"recu\"}, une chaîne ou un objet à la place de la liste, un tableau JSON, du texte, des entrées hors forme seules, un corps de plus de 64 Kio, une liste vide, une empreinte inconnue du passage : aucune image ne part, le calque est parti normalement (code de sortie 0)",
+           " ; ".join(det), ok_)
+    # E1 : une liste valide : l'ordre du calque, sans doublon, l'inconnue ignorée, les entrées hors forme ignorées une à une ; un corps de 60 Kio est lu
+    s.regler_calque(manquantes=json.dumps({"statut": "recu", "images_manquantes": [sha_c, "f" * 64, sha_b, sha_c, 7, sha_b.upper()], "bourrage": "a" * 60000}).encode())
+    s.vider()
+    r = m.lancer()
+    envoyes = [x["entetes"].get("X-RR-Sha256") for x in m.requetes_images()]
+    bons = []
+    for x in m.requetes_images():
+        e = x["entetes"]
+        n_ = [n for n in F if sha(F[n]) == e.get("X-RR-Sha256")]
+        bons.append(bool(n_) and x["brut"] == F[n_[0]] and e.get("Content-Type") == "image/png" and e.get("Authorization") == "Bearer " + JETON)
+    ok_ = envoyes == [sha_b, sha_c] and all(bons) and r.rc == 0
+    ajoute("calque : images, les manquantes (E1, E2)", "la Ready Room en demande deux sur trois (dans le désordre, avec un doublon, une empreinte inconnue du passage, une entrée qui n'est pas une chaîne, une empreinte en majuscules, et un corps de 60 Kio) : deux requêtes seulement, dans l'ordre du calque, avec les octets, le Content-Type, X-RR-Sha256 et le jeton justes",
+           f"requêtes : {len(envoyes)}, dans l'ordre du calque : {envoyes == [sha_b, sha_c]}, conformes : {sum(bons)}", ok_)
+    s.arreter()
+
+    # ---- E3 : les réponses à l'envoi d'une image
+    F = {"a.png": img("png", "ra"), "b.png": img("png", "rb"), "c.png": img("png", "rc")}
+    L = [ligne_img(2701, "markpoint", [CS + "a.png", CS + "b.png", CS + "c.png"])]
+    s, m, r, f2 = passe_img(L, F, statuts=[413])
+    j1 = " ".join(m.lignes_images())
+    codes1 = [x["code"] for x in m.requetes_images()]
+    ok_ = codes1 == [413, 201, 201] and "images envoyees : 2 (" in j1 and "refusees : 1" in j1 and "restantes : 0" in j1 and r.rc == 0
+    det = [f"413 puis 201, 201 : codes {codes1}"]
+    s.arreter()
+    s, m, r, f2 = passe_img(L, F, statuts=[422, 200])
+    codes2 = [x["code"] for x in m.requetes_images()]
+    ok_ = ok_ and codes2 == [422, 200, 201] and "deja la : 1" in " ".join(m.lignes_images()) and "refusees : 1" in " ".join(m.lignes_images())
+    det.append(f"422, 200, 201 : codes {codes2}")
+    s.arreter()
+    for etiq, st, imgs_ in (("401", [401], None), ("403", [403], None), ("404", [404], None), ("500", [500], None), ("502", [502], None), ("302", [302], None), ("connexion coupée", None, {"coupe": True})):
+        s, m, r, f2 = passe_img(L, F, statuts=st, imgs=imgs_)
+        n1 = len(m.requetes_images())
+        jj = " ".join(m.lignes_images())
+        ok1 = r.rc == 0 and n1 == 1 and m.etat_calque() is None and "restantes : 3" in jj and (("arret : " + etiq) in jj if etiq[0].isdigit() else "arret : aucune reponse (" in jj) and m.marqueurs() == [m.nom_rrlog + ".envoye"]
+        # le passage suivant : le calque part normalement, et les trois images partent (aucune suspension d'une heure pour les images)
+        s.regler_images(statuts=[], statut=None, coupe=False)
+        s.vider()
+        r2 = m.lancer()
+        ok2 = r2.rc == 0 and len(s.requetes("POST", ROUTE_BG)) == 1 and len(m.requetes_images()) == 3 and m.etat_calque() is None
+        ok_ = ok_ and ok1 and ok2
+        det.append(f"{etiq} : 1 requête puis arrêt {ok1}, passage suivant : calque + 3 images {ok2}")
+        s.arreter()
+    ajoute("calque : images, les réponses (E3)", "413 : cette image est sautée, la suivante part ; 422 : de même ; 200 : déjà là, on continue ; 401, 403, 404, 500, 502, 302, aucune réponse : la boucle s'arrête à la première requête (journal : restantes et le code) ; ni suspension d'une heure ni calque\\etat.json ; au passage suivant le calque part normalement et les trois images partent",
+           " ; ".join(det), ok_)
+
+    # ---- E4 : 32 Mio envoyés par passage ; 120 s pour toute la boucle (abaissé par le banc)
+    F = {"m%d.png" % k: img("png", "m%d" % k, 8388608) for k in range(5)}
+    L = [ligne_img(2801, "markpoint", [CS + "m0.png", CS + "m1.png", CS + "m2.png"]), ligne_img(2802, "zone", [CS + "m3.png", CS + "m4.png"])]
+    s, m, r, f2 = passe_img(L, F)
+    j1 = " ".join(m.lignes_images())
+    ok_ = len(m.requetes_images()) == 4 and "images envoyees : 4 (32.0 Mio)" in j1 and "restantes : 1" in j1 and "arret : plafond de 32 Mio" in j1 and r.rc == 0
+    s.regler_calque(manquantes=[sha(F["m4.png"])])
+    s.vider()
+    r2 = m.lancer()
+    ok_ = ok_ and len(m.requetes_images()) == 1 and m.requetes_images()[0]["entetes"]["X-RR-Sha256"] == sha(F["m4.png"]) and "restantes : 0" in " ".join(m.lignes_images()[-1:])
+    ajoute("calque : images, 32 Mio par passage (E4)", "cinq images de 8 Mio demandées : quatre partent (32 Mio), la cinquième n'est pas envoyée et la boucle s'arrête (journal : restantes 1, plafond de 32 Mio) ; au passage suivant la cinquième part ; plafond réel de 32 Mio, non abaissé",
+           f"passe 1 : {len(m.srv.requetes('POST', ROUTE_IMG)) - 1} requêtes ; journal {m.lignes_images()[:3]}", ok_)
+    s.arreter()
+    shutil.rmtree(m.racine, ignore_errors=True)
+    t_mod_b = lire(MODULE).decode("utf-8")
+    assert "$script:CalqueImagesDelaiS = 120" in t_mod_b
+    F = {"d%d.png" % k: img("png", "d%d" % k) for k in range(3)}
+    L = [ligne_img(2901, "markpoint", [CS + n for n in F])]
+    s, m, r, f2 = passe_img(L, F, imgs={"retard": 1.5}, module_texte=t_mod_b.replace("$script:CalqueImagesDelaiS = 120", "$script:CalqueImagesDelaiS = 2").encode("utf-8"))
+    j1 = " ".join(m.lignes_images())
+    ok_ = len(m.requetes_images()) == 2 and "restantes : 1" in j1 and "arret : plafond de 120 s" in j1 and r.rc == 0
+    ajoute("calque : images, 120 s pour la boucle (E4)", "chaque requête met 1,5 s à répondre et le plafond est abaissé à 2 s par le banc (le module du banc est le vrai, avec la seule constante CalqueImagesDelaiS changée) : deux images partent, plus de nouvelle requête ensuite (journal : restantes 1, plafond de 120 s)",
+           f"{len(m.requetes_images())} requêtes ; journal {m.lignes_images()}", ok_)
+    s.arreter()
+
+    # ---- E2 : le fichier change entre la lecture et l'envoi
+    F = {"a.png": img("png", "ea"), "b.png": img("png", "eb"), "c.png": img("png", "ec")}
+    L = [ligne_img(3201, "markpoint", [CS + n for n in F])]
+    f2 = fixture_avec(L)
+    charger(f2)
+    s = serveur()
+    s.regler_calque(manquantes="toutes", retard=2.5)
+    m = Monde(s, PG)
+    for n_, o_ in F.items():
+        m.poser_image(n_, o_)
+    nouveau = img("png", "eb-change")
+
+    def modifier():
+        t_ = time.monotonic()
+        while time.monotonic() - t_ < 30 and not s.requetes("POST", ROUTE_BG):
+            time.sleep(0.05)
+        m.poser_image("b.png", nouveau)
+    fil = threading.Thread(target=modifier)
+    fil.start()
+    r = m.lancer(tolere=("imgs" + os.sep + "b.png",))
+    fil.join()
+    SECRETS.append((m.journal() + r.sortie, m, list(F)))
+    envoyes = [x["entetes"].get("X-RR-Sha256") for x in m.requetes_images()]
+    j1 = " ".join(m.lignes_images())
+    ok_ = r.rc == 0 and envoyes == [sha(F["a.png"]), sha(F["c.png"])] and not any(x["brut"] == nouveau for x in m.requetes_images()) and "changees : 1" in j1 and "images envoyees : 2 (" in j1
+    ajoute("calque : images, un fichier qui change (E2)", "une image remplacée par une autre entre la lecture du passage et son envoi (la réponse du calque est retardée de 2,5 s, le banc réécrit le fichier pendant ce temps) : elle n'est pas envoyée, comptée « changées » ; les deux autres partent",
+           f"{len(envoyes)} requêtes, empreintes {['a' if e == sha(F['a.png']) else 'c' if e == sha(F['c.png']) else '?' for e in envoyes]} ; journal {m.lignes_images()}", ok_)
+    s.arreter()
+
+    # ---- addendum : X1 (256 Mio lus, refus compris), X4 (noms de Windows), X5 (répertoire), X6 (chemin absolu), X3 (300 sur les empreintes), X2 (corps lent), X7 (BOM)
+    F = {"t%02d.png" % k: (b"ceci est du texte\n" * 524288)[:8388608] for k in range(40)}        # 40 fichiers de 8 Mio de texte nommés .png
+    L = [ligne_img(3300 + k, "markpoint", [CS + "t%02d.png" % j for j in range(10 * k, 10 * k + 10)]) for k in range(4)]
+    charger(fixture_avec(L))
+    s = serveur()
+    m = Monde(s, PG)
+    for n_, o_ in F.items():
+        m.poser_image(n_, o_)
+    sorties_, _ = harnais([{"op": "lecture", "bg_dossier": m.bg, "bg_psql": PG.psql, "coalition": "blue", "candidats": [m.inst]}])
+    sx = sorties_[0]
+    ok_ = sx["ok"] and sx["images_n"] == 0 and sx["images_ignorees"] == 40 and sx["images_motifs"]["type"] == 40 and sx["images_lus"] == 40 * 12 and sx["images_lus"] <= 268435456 + 8388608
+    ajoute("calque : images, le plafond compte toute lecture (X1)", "40 fichiers de 8 Mio de texte nommés .png : le type se juge sur les 12 premiers octets et la lecture s'arrête là ; les octets lus, refus compris, sont comptés (480) et restent sous 256 Mio + 8 Mio ; les 40 sont « type refusé »",
+           f"ok {sx['ok']}, {sx['images_ignorees']} ignorées (type : {sx['images_motifs']['type']}), octets lus {sx['images_lus']}", ok_)
+    shutil.rmtree(m.racine, ignore_errors=True)
+    s.arreter()
+    F = {"CON": img("png", "x1"), "nul.png": img("png", "x2"), "Com1.jpg": img("png", "x3"), "x.png.": img("png", "x4"), "CON.png": img("png", "x5"), "console.png": img("png", "x6"), "lpt9": img("png", "x7")}
+    charger(fixture_avec([ligne_img(3401, "markpoint", [CS + n for n in F]), ligne_img(3402, "zone", [CS + "d.png"])]))
+    s = serveur()
+    s.regler_calque(manquantes=None)
+    m = Monde(s, PG)
+    for n_, o_ in F.items():
+        m.poser_image(n_, o_)
+    os.makedirs(os.path.join(m.images_dir, "d.png"))
+    r = m.lancer()
+    items = items_de(s)
+    p1 = [i for i in items if i["id"] == "bg-3401"][0]
+    ok_ = [im["sha256"] for im in p1["images"]] == [sha(F["console.png"])] and ign_hdr(s) == "7" and "(nom refuse : 7)" in " ".join(m.lignes_images())
+    ajoute("calque : images, les noms de forme Windows et un répertoire (X4, X5)", "CON, nul.png, Com1.jpg, CON.png, lpt9 (noms réservés, casse ignorée), x.png. (point final) et un répertoire nommé d.png sont « nom refusé » (console.png est portée) ; le répertoire n'est plus « absente »",
+           f"{len(p1['images'])} image portée, ignorées {ign_hdr(s)}, journal {m.lignes_images()}", ok_)
+    s.arreter()
+    cas_ = [("D:\\bg\\files", True, True), ("D:/bg/files", True, True), ("\\\\srv\\partage\\files", True, True), ("\\\\srv-1.exemple\\p", True, True), ("\\\\?\\D:\\x", True, False), ("\\\\.\\D:\\x", True, False),
+            ("files", True, False), ("\\x", True, False), ("D:x", True, False), ("\\\\\\x", True, False), ("\\\\srv", True, False), ("/srv/bg", False, True), ("srv/bg", False, False), ("D:\\bg", False, False)]
+    sorties_, _ = harnais([{"op": "chemin_images", "cas": [{"chemin": c, "windows": w} for c, w, _a in cas_]}])
+    res_ = sorties_[0]
+    ok_ = res_ == [a for _c, _w, a in cas_]
+    ajoute("calque : images, le chemin absolu (X6)", "mode Windows : D:\\bg\\files, D:/bg/files, \\\\srv\\partage\\files acceptés ; \\\\?\\D:\\x, \\\\.\\D:\\x, files, \\x, D:x, \\\\\\x, \\\\srv refusés ; autre système : /srv/bg accepté, srv/bg refusé",
+           f"{sum(1 for g, (_c, _w, a) in zip(res_, cas_) if g == a)}/{len(cas_)} cas ; écarts {[c for g, (c, _w, a) in zip(res_, cas_) if g != a] or 'aucun'}", ok_)
+    # X3 : le plafond de 300 porte sur les empreintes
+    F = {"q%03d.png" % k: img("png", "x3q%d" % k) for k in range(300)}
+    F["copie.png"] = F["q000.png"]
+    F["nouvelle.png"] = img("png", "x3nouvelle")
+    L = [ligne_img(3501 + k, "markpoint", [CS + "q%03d.png" % j for j in range(10 * k, 10 * k + 10)]) for k in range(30)] + [ligne_img(3531, "markpoint", [CS + "copie.png", CS + "nouvelle.png"])]
+    s, m, r, f2 = passe_img(L, F, manquantes=None)
+    att, ign = ref.attendu(f2, fx.SERVEUR, "blue", carte(F, {n: "png" for n in F if n != "nouvelle.png"}))
+    items = items_de(s)
+    ok_c, ecarts, _ = comparer(items, att)
+    d31 = [i for i in items if i["id"] == "bg-3531"][0]
+    ok_ = ok_c and [im["sha256"] for im in d31["images"]] == [sha(F["q000.png"])] and ign_hdr(s) == "1" and "images : 300 images, 1 ignorees (au-dela du plafond : 1)" in " ".join(m.lignes_images())
+    ajoute("calque : images, 300 empreintes distinctes (X3)", "300 images distinctes, puis une 301e de contenu identique à la première sous un autre nom (portée : c'est la même empreinte), puis une 302e nouvelle (au-delà du plafond)",
+           f"{len({im['sha256'] for i in items for im in i.get('images', [])})} empreintes portées, dernier dessin {len(d31['images'])} image, ignorées {ign_hdr(s)}, écarts {ecarts[:1] or 'aucun'}", ok_)
+    s.arreter()
+    # X2 : le corps de la réponse n'arrive qu'après 75 s
+    F = {"a.png": img("png", "la"), "b.png": img("png", "lb")}
+    s, m, r, f2 = passe_img([ligne_img(3601, "markpoint", [CS + "a.png", CS + "b.png"])], F, manquantes="toutes", calque={"corps_lent": 75})
+    att_, ign_ = ref.attendu(f2, fx.SERVEUR, "blue", carte(F, {n: "png" for n in F}))
+    ok_ = r.rc == 0 and r.duree < 70 and not m.requetes_images() and m.lignes_calque() == [f"envoye 201 : {len(att_)} objets, {ign_} ignores"]
+    ajoute("calque : images, le corps de la réponse sous délai réel (X2)", "la réponse du calque envoie ses en-têtes puis attend 75 s avant le corps : le calque est journalisé « envoye 201 », aucune image ne part, l'étape se termine en moins de 70 s (délai de lecture de 60 s)",
+           f"passe de {r.duree:.1f} s, requêtes d'images {len(m.requetes_images())}, journal {m.lignes_calque()}", ok_)
+    s.arreter()
+    # X7 : un corps avec BOM
+    s, m, r, f2 = passe_img([ligne_img(3701, "markpoint", [CS + "a.png", CS + "b.png"])], F, manquantes=b"\xef\xbb\xbf" + json.dumps({"images_manquantes": [sha(F["b.png"])]}).encode())
+    ok_ = r.rc == 0 and [x["entetes"]["X-RR-Sha256"] for x in m.requetes_images()] == [sha(F["b.png"])]
+    ajoute("calque : images, un corps de réponse avec BOM (X7)", "le corps de la réponse commence par U+FEFF : la liste est lue, l'image demandée part",
+           f"{len(m.requetes_images())} requête(s)", ok_)
+    s.arreter()
+
+    # ---- le secret : ni le mot de passe, ni le jeton, ni le dossier des images, ni un nom de fichier d'image au journal ni à la sortie, dans aucune des passes d'images
+    vus = []
+    for texte, mo, noms_f in SECRETS:
+        interdits = [JETON, pg_banc.MDP_COMPTE, mo.images_dir, os.path.basename(mo.images_dir) + os.sep] + [n for n in noms_f if len(n) > 5 and n != "ok.png"]
+        vus += [x for x in interdits if x and x in texte]
+    ajoute("calque : images, le secret (D3, E5)", "dans chacune des passes d'images de ce banc (refus, plafonds, réponses, fichier changé...) : ni le mot de passe de la base, ni le jeton, ni le chemin du dossier des images, ni un nom de fichier d'image au journal ni à la sortie du script",
+           f"{len(SECRETS)} passes, interdits retrouvés : {sorted(set(vus)) or 'aucun'}", not vus)
 
     # ============================================================ ce qu'il touche
     ajoute("calque : ce qu'il touche", "toutes les passes de ce banc : rien n'est créé, modifié ni supprimé hors du journal et du verrou de l'envoi, de calque\\etat.json, des marqueurs des .rrlog et (quand la mise à jour joue) de maj\\ ; ni le dossier de Battleground, ni serverSettings.lua, ni le JSON du calque ni la sortie de psql ne sont écrits ; aucune requête autre que les POST des deux routes et le GET de la version",

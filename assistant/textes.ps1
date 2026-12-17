@@ -1,4 +1,4 @@
-﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.4.2 -- 17 décembre 2026
+﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.5.0 -- 17 décembre 2026
 # Deux tables de memes cles : fr et en. Charge par '.' (dot-source). Fichier en UTF-8 avec BOM (accents).
 # Les libelles de la fenetre (titre ... case_envoi) sont ceux du cadrage, au mot pres ; les autres sont courts, au vouvoiement.
 
@@ -129,6 +129,14 @@ function Get-TablesTextes {
         bg_v_sv_absent = "serverSettings.lua introuvable (cherché : {0})"
         bg_v_sv_illisible = "{0} illisible"
         bg_v_sv_sans_nom = "aucun nom de serveur dans {0}"
+        bg_v_img_ok = "dossier d'images trouvé"
+        bg_v_img_absent = "dossier d'images introuvable : {0}"
+        bg_v_img_sans = "pas de dossier d'images dans la configuration (assets_path_external)"
+        bg_img_un = "1 image"
+        bg_img_n = "{0} images"
+        bg_imgign_un = "(1 ignorée)"
+        bg_imgign_n = "({0} ignorées)"
+        bg_img_sans = "sans images"
         bg_v_psql_ok = "psql trouvé"
         bg_v_psql_absent = "psql introuvable"
         bg_essai_zero = "Aucun dessin de la coalition {0} : un calque vide partirait."
@@ -546,6 +554,14 @@ function Get-TablesTextes {
         bg_v_sv_absent = "serverSettings.lua not found (looked for: {0})"
         bg_v_sv_illisible = "{0} unreadable"
         bg_v_sv_sans_nom = "no server name in {0}"
+        bg_v_img_ok = "images folder found"
+        bg_v_img_absent = "images folder not found: {0}"
+        bg_v_img_sans = "no images folder in the configuration (assets_path_external)"
+        bg_img_un = "1 image"
+        bg_img_n = "{0} images"
+        bg_imgign_un = "(1 skipped)"
+        bg_imgign_n = "({0} skipped)"
+        bg_img_sans = "no images"
         bg_v_psql_ok = "psql found"
         bg_v_psql_absent = "psql not found"
         bg_essai_zero = "No drawing for the {0} coalition: an empty layer would be sent."

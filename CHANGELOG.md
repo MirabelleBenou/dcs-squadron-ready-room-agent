@@ -12,6 +12,16 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 
 The components of the package carry the version of the release: the agent core `readyroom_agent_noyau.lua` (written in the first line of every recording), the upload script, its update module and its installer in `envoi\`, and the assistant (shown in its diagnostic). `maj.json`, at the root of the package, states the version, the revision of the scheduled task (1) and the revision of the loader (1); a test checks that it matches the code before any release. In `RRA-V1.3.0` all of them are at 1.3.0; the loader `readyroom_agent.lua`, which almost never changes, keeps its own number (loader 1). The `.rrlog` format has its own number, currently 6 (`FORMAT_RRLOG_v6.md`), which is the second field of the first line of every recording.
 
+## RRA-V1.5.0 — 2026-12-17
+
+**Battleground drawings: their pictures reach the Ready Room**
+- The pictures attached to a Battleground drawing, of any type, are read from Battleground's own pictures folder (`assets_path_external` in its configuration): PNG, JPEG, WebP or GIF, recognised by their content, 8 MiB at most, 10 per drawing. Each drawing names its pictures by their SHA-256 in the layer.
+- The Ready Room answers the layer with the pictures it does not hold yet; the agent then sends them, one per request, at most 32 MiB and 120 seconds per pass. The rest goes at the next pass. A Ready Room that does not ask receives none.
+- `https` links are kept on every type of drawing, not only on recon points.
+- The assistant says whether Battleground's pictures folder was found, and "Try reading" counts the pictures.
+
+**Version numbers only**: loader rev 1, task rev 1, `.rrlog` format v6 unchanged.
+
 ## RRA-V1.4.2 — 2026-12-17
 
 **Battleground drawings: the DCS server name is read when DCSServerBot manages the server**

@@ -1,4 +1,4 @@
-﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.4.2 -- 17 décembre 2026
+﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.5.0 -- 17 décembre 2026
 # Toute la logique de l'assistant (detection, etats, installation, desinstallation, sonde, passe, diagnostic), SANS WinForms.
 # Charge par '.' (dot-source) par assistant.ps1 (la fenetre, une couche mince) et par le banc (banc/assistant/).
 # Windows PowerShell 5.1 et PowerShell 7, sans module. Fichier en UTF-8 avec BOM (les textes accentues sont dans textes.ps1).
@@ -271,7 +271,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.4.2'
+        Version  = '1.5.0'
     }
 }
 
@@ -1906,6 +1906,14 @@ function Get-VerifDossierBg {
         $res.Config = $true
         $null = $parts.Add((Get-Texte $Ctx 'bg_v_config_ok' @([string]$bg.Fichier)))
         $null = $parts.Add((Get-Texte $Ctx 'bg_v_base' @(($bg.Compte + '@' + $bg.Hote + ':' + $bg.Port + '/' + $bg.Base))))
+        # F1 : le dossier des images (assets_path_external) : trouve, introuvable (avec son chemin : ici seulement, a l'ecran de l'administrateur) ou absent de la configuration
+        $imgDos = [string]$bg.DossierImages
+        if ($imgDos.Length -eq 0) { $null = $parts.Add((Get-Texte $Ctx 'bg_v_img_sans')) }
+        else {
+            $imgOk = $false
+            try { $imgOk = [System.IO.Directory]::Exists($imgDos) } catch { $imgOk = $false }
+            if ($imgOk) { $null = $parts.Add((Get-Texte $Ctx 'bg_v_img_ok')) } else { $null = $parts.Add((Get-Texte $Ctx 'bg_v_img_absent' @($imgDos))) }
+        }
         if (-not $sv.Ok) { $null = $parts.Add((Get-MotifServeurBg -Ctx $Ctx -KAbsent 'bg_v_sv_absent' -KIllisible 'bg_v_sv_illisible' -KSansNom 'bg_v_sv_sans_nom' -Motif ([string]$sv.Motif) -Fichier ([string]$sv.Fichier) -Cherches @($sv.Cherches))) }
         else {
             $trouve = $false
@@ -1971,6 +1979,13 @@ function Invoke-EssaiLectureBg {
             else { $ligne = Get-Texte $Ctx 'bg_essai_n' @($lec.Objets, $nomCoal) }
             if ($lec.Ignores -eq 1) { $ligne += ' ' + (Get-Texte $Ctx 'bg_ign_un') }
             elseif ($lec.Ignores -gt 1) { $ligne += ' ' + (Get-Texte $Ctx 'bg_ign_n' @($lec.Ignores)) }
+            # F2 : les images, lues et hachees comme au passage (plafonds compris), jamais envoyees
+            if (([string]$lec.ImagesEtat) -ceq 'ok') {
+                if ($lec.ImagesN -eq 1) { $ligne += ' · ' + (Get-Texte $Ctx 'bg_img_un') } else { $ligne += ' · ' + (Get-Texte $Ctx 'bg_img_n' @($lec.ImagesN)) }
+                if ($lec.ImagesIgnorees -eq 1) { $ligne += ' ' + (Get-Texte $Ctx 'bg_imgign_un') }
+                elseif ($lec.ImagesIgnorees -gt 1) { $ligne += ' ' + (Get-Texte $Ctx 'bg_imgign_n' @($lec.ImagesIgnorees)) }
+            }
+            else { $ligne += ' · ' + (Get-Texte $Ctx 'bg_img_sans') }
             $null = $L.Add($ligne)
             $res.Ok = $true
         }

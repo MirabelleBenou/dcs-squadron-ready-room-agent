@@ -31,12 +31,13 @@ try {
             'lecture' {
                 $cfg = [pscustomobject]@{ BgDossier = [string]$op.bg_dossier; BgPsql = [string](Get-Opt $op 'bg_psql' '') }
                 $x = Get-CalqueLecture -Cfg $cfg -Cote ([string]$op.coalition) -Candidats @($op.candidats | ForEach-Object { [string]$_ })
-                $r = @{ ok = $x.Ok; code = $x.Code; detail = $x.Detail; objets = $x.Objets; ignores = $x.Ignores; serveur = $x.Serveur; octets = $x.Octets; compte = $x.Compte; hote = $x.Hote; port = $x.Port; base = $x.Base; json = $x.Json; fichier = $x.Fichier; fichiers = @($x.Fichiers) }
+                $r = @{ images_n = $x.ImagesN; images_ignorees = $x.ImagesIgnorees; images_lus = $x.ImagesLus; images_motifs = $x.ImagesMotifs; ok = $x.Ok; code = $x.Code; detail = $x.Detail; objets = $x.Objets; ignores = $x.Ignores; serveur = $x.Serveur; octets = $x.Octets; compte = $x.Compte; hote = $x.Hote; port = $x.Port; base = $x.Base; json = $x.Json; fichier = $x.Fichier; fichiers = @($x.Fichiers) }
             }
             'lecture_config' {
                 $x = Read-BgConfig -Dossier ([string]$op.bg_dossier) -AvecMdp ([bool](Get-Opt $op 'avec_mdp' $false)) -NomServeur ([string](Get-Opt $op 'nom_serveur' ''))
                 $r = @{ ok = $x.Ok; code = $x.Code; fichier = $x.Fichier; fichiers = @($x.Fichiers); compte = $x.Compte; hote = $x.Hote; port = $x.Port; base = $x.Base; mdp = $x.Mdp; serveurs = @($x.Serveurs) }
             }
+            'chemin_images' { $r = @(@($op.cas) | ForEach-Object { Test-BgCheminImages -Chemin ([string]$_.chemin) -Windows ([bool]$_.windows) }) }
             'adresse_base' {
                 $x = ConvertFrom-BgAdresseBase -Adresse ([string]$op.adresse)
                 if ($null -eq $x) { $r = $null } else { $r = @{ compte = $x.Compte; mdp = $x.Mdp; hote = $x.Hote; port = $x.Port; base = $x.Base } }

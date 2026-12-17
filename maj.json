@@ -1,6 +1,6 @@
 {
-  "version": "RRA-V1.4.2",
+  "version": "RRA-V1.5.0",
   "tache": 1,
   "chargeur": "1",
-  "noyau": "1.4.2"
+  "noyau": "1.5.0"
 }
