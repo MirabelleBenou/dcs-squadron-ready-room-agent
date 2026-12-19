@@ -1,4 +1,4 @@
-# Agent serveur Ready Room — v1.7.0 — notice pour l'administrateur
+# Agent serveur Ready Room — v1.7.1 — notice pour l'administrateur
 
 *[English version](README_ADMIN.md)*
 
@@ -143,7 +143,7 @@ Le journal nomme l'instance sur chaque ligne (`Instance\fichier`). On peut insta
 | `maj_mode` | `"prevenir"` (défaut), `"automatique"` | `prevenir` : le voyant « Mise à jour » de l'assistant passe à l'orange quand une version plus récente est désignée, rien n'est installé (exception : case ci-dessous cochée et Ready Room en mode manuel, le voyant est vert, « Pilotée par la Ready Room : <version> disponible », et il n'y a rien à faire ici). `automatique` : le script l'installe de lui-même. |
 | `maj_pilotage` | `false` (défaut), `true` | `true` : vous laissez la Ready Room piloter : son mode (`prevenir` ou `automatique`) remplace le vôtre et son « maintenant » déclenche l'installation. `false` : quoi qu'elle dise, seul votre mode compte. |
 
-L'assistant montre les deux (une liste de mode et une case « Laisser la Ready Room piloter les mises à jour ») et les écrit pour vous. Quand la case est cochée, la liste du mode est grisée (sa valeur est gardée telle quelle) et une courte mention dit « décidé par la Ready Room », suivie de son mode (« : manuel » ou « : automatique ») quand la Ready Room en a désigné un ; décochée, la liste revient avec la valeur gardée.
+L'assistant montre les deux (une liste de mode et une case « Mises à jour décidées par la Ready Room ») et les écrit pour vous. Quand la case est cochée, la liste du mode est grisée (sa valeur est gardée telle quelle) et une courte mention dit « décidé par la Ready Room », suivie de son mode (« : manuel » ou « : automatique ») quand la Ready Room en a désigné un ; décochée, la liste revient avec la valeur gardée.
 
 **Ce qu'il fait et ne fait pas.** L'adresse de l'archive n'est **jamais donnée par la Ready Room** : le script construit lui-même `https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent/releases/download/<version>/ReadyRoom-Agent-<version>.zip` (la redirection que GitHub répond n'est suivie que vers ses propres hôtes de stockage, en HTTPS), et le téléchargement ne porte jamais votre jeton. Il vérifie le SHA-256 reçu **avant** d'ouvrir le fichier, accepte 20 Mio au plus, refuse toute entrée qui tomberait hors du paquet ou sur un fichier protégé (votre configuration, `maj\`, le journal), et **n'installe jamais une version plus ancienne** par ce chemin. Le noyau de l'agent est remplacé dans chaque instance où l'agent est en place, les fichiers du paquet aussi, chacun écrit à côté puis renommé ; vos réglages de chaque instance et `readyroom_envoi.json` ne sont **jamais touchés** ; le chargeur n'est réécrit que si sa propre révision change (DCS le lit alors à son prochain démarrage ; le voyant reste orange d'ici là). Le dossier garde son nom et sa place.
 
@@ -180,7 +180,7 @@ Si votre serveur fait tourner DCSServerBot avec le plugin **Battleground**, le s
 
 Depuis la version 1.7.0, le script d'envoi peut laisser votre Ready Room lui **demander** trois choses, au lieu d'attendre le passage suivant. **Il ne fait rien tant que vous ne cochez pas la case dans l'assistant** (`ordres`, `false` par défaut) ; décochée, la passe du script est exactement celle de la 1.6.0 : aucun appel, les mêmes lignes de journal, le même code de sortie.
 
-**La case.** Dans l'assistant, sous la rangée de la mise à jour : « Laisser la Ready Room demander : envoyer les enregistrements, consulter la mise à jour, donner la version » (décochée). Elle s'écrit comme les réglages de la mise à jour, dans `readyroom_envoi.json`, et le résumé dit « Ordres de la Ready Room : oui » ou « non ».
+**La case.** Dans l'assistant, sous la rangée de la mise à jour : « Accepter les commandes de la Ready Room » (décochée). Elle s'écrit comme les réglages de la mise à jour, dans `readyroom_envoi.json`, et le résumé dit « Commandes de la Ready Room : oui » ou « non ».
 
 | clé | valeurs | effet |
 |---|---|---|

@@ -2110,13 +2110,13 @@ cas.append(("le mode choisi (automatique) est gardé quand la case est cochée p
 cas.append(("code : Update-EtatListeMaj grise la liste (Enabled), montre la mention ; la case appelle Invoke-ChangementPilotage ; la mention suit le dernier bouton de la rangée",
             all(x in F.get("Update-EtatListeMaj", "") for x in ("ListeMaj.Enabled = (-not $pilote)", "MentionPilotage.Visible = $pilote", "Get-MentionPilotage")) and "CheckedChanged({ Invoke-ChangementPilotage })" in src_a
             and "MentionPilotage.Left = $x + 8" in F.get("Set-PositionBoutonsMaj", "") and "Update-EtatListeMaj" in F.get("Update-ReglagesMajFenetre", "")))
-ajoute("réglages visibles : la liste du mode sous pilotage (V5)", "case « Laisser la Ready Room piloter les mises à jour » cochée : la liste est grisée (sa valeur gardée, toujours écrite telle quelle : readyroom_envoi.json ne change que la valeur de la case, à l'octet) et une mention « décidé par la Ready Room » à côté, suivie de « : <mode> » quand maj\\etat.json porte un designee_mode non vide ; décochée : la liste se réactive avec la valeur gardée et le fichier revient à l'octet ; une actualisation relit l'état ; fr et en",
+ajoute("réglages visibles : la liste du mode sous pilotage (V5)", "case « Mises à jour décidées par la Ready Room » cochée : la liste est grisée (sa valeur gardée, toujours écrite telle quelle : readyroom_envoi.json ne change que la valeur de la case, à l'octet) et une mention « décidé par la Ready Room » à côté, suivie de « : <mode> » quand maj\\etat.json porte un designee_mode non vide ; décochée : la liste se réactive avec la valeur gardée et le fichier revient à l'octet ; une actualisation relit l'état ; fr et en",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], (c[2] if len(c) > 2 else '')[:300]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
-# ---- 1.7.0 (B2) : la case « Laisser la Ready Room demander », décochée au départ, écrite comme maj_pilotage
-TEXTE_ORDRES = {"fr": "Laisser la Ready Room demander : envoyer les enregistrements, consulter la mise à jour, donner la version",
-                "en": "Let the Ready Room ask: send the recordings, check for an update, give the version"}
-LIGNE_ORDRES = {"fr": ("Ordres de la Ready Room : oui", "Ordres de la Ready Room : non"), "en": ("Ready Room requests: yes", "Ready Room requests: no")}
+# ---- 1.7.0 (B2) : la case « Accepter les commandes de la Ready Room », décochée au départ, écrite comme maj_pilotage
+TEXTE_ORDRES = {"fr": "Accepter les commandes de la Ready Room",
+                "en": "Accept commands from the Ready Room"}
+LIGNE_ORDRES = {"fr": ("Commandes de la Ready Room : oui", "Commandes de la Ready Room : non"), "en": ("Ready Room commands: yes", "Ready Room commands: no")}
 cas = []
 for lg in ("fr", "en"):
     T_ = fr_ if lg == "fr" else en_
@@ -2177,7 +2177,7 @@ cas.append(("code : mise en page sans recouvrement : liste 614 à 638, case des 
             all(x in src_a for x in ("New-Object System.Drawing.Point(190, 614)", "New-Object System.Drawing.Point(16, 644)", "New-Object System.Drawing.Point(16, 670)", "New-Etiquette '' 400 678 200 16", "New-Object System.Drawing.Point(16, 712)",
                                      "New-Object System.Drawing.Point(16, 850)", "New-Object System.Drawing.Point(16, 918)", "New-Object System.Drawing.Point(0, 1034)", "New-Object System.Drawing.Size(800, 1086)"))
             and all(len(TEXTE_ORDRES[l_]) * 6.2 < 768 for l_ in ("fr", "en"))))
-ajoute("assistant : la case « Laisser la Ready Room demander » (B2)", "une case décochée au départ, sous la liste et la case du pilotage : « Laisser la Ready Room demander : envoyer les enregistrements, consulter la mise à jour, donner la version » (fr et en) ; elle s'écrit comme maj_pilotage (même chemin d'écriture, même message de confirmation, une ligne de résumé de plus « Ordres de la Ready Room : oui/non ») dans la clé ordres de readyroom_envoi.json ; sans la clé, un autre réglage ne l'ajoute pas ; cochée la clé s'ajoute seule, à l'octet ; l'infobulle de la ligne « Envoi » ajoute la ligne ; la mise en page est à la main, sans recouvrement, le reste descend de 26 px",
+ajoute("assistant : la case « Accepter les commandes de la Ready Room » (B2)", "une case décochée au départ, sous la liste et la case du pilotage : « Accepter les commandes de la Ready Room » (fr et en) ; elle s'écrit comme maj_pilotage (même chemin d'écriture, même message de confirmation, une ligne de résumé de plus « Commandes de la Ready Room : oui/non ») dans la clé ordres de readyroom_envoi.json ; sans la clé, un autre réglage ne l'ajoute pas ; cochée la clé s'ajoute seule, à l'octet ; l'infobulle de la ligne « Envoi » ajoute la ligne ; la mise en page est à la main, sans recouvrement, le reste descend de 26 px",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], (c[2] if len(c) > 2 else '')[:300]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
 # ---- V6 : la version 1.3.1, la tâche et le chargeur inchangés

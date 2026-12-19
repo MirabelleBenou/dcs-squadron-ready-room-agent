@@ -299,18 +299,18 @@ function Update-ReglagesLus {
 }
 
 function Invoke-ChangementPilotage {
-    # la case « Laisser la Ready Room piloter » vient de changer : la liste se grise ou se reactive tout de suite, puis le choix est ecrit
+    # la case « Mises à jour décidées par la Ready Room » vient de changer : la liste se grise ou se reactive tout de suite, puis le choix est ecrit
     if (-not $script:EnMajReglages) { Update-EtatListeMaj }
     Save-ReglagesDepuisFenetre
 }
 
 function Invoke-ChangementOrdres {
-    # la case « Laisser la Ready Room demander » vient de changer : le choix est ecrit (comme celui du pilotage)
+    # la case « Accepter les commandes de la Ready Room » vient de changer : le choix est ecrit (comme celui du pilotage)
     Save-ReglagesDepuisFenetre
 }
 
 function Update-EtatListeMaj {
-    # case « Laisser la Ready Room piloter » cochee : la liste est grisee (desactivee ; sa valeur est gardee, Save-ReglagesDepuisFenetre l'ecrit telle quelle)
+    # case « Mises à jour décidées par la Ready Room » cochee : la liste est grisee (desactivee ; sa valeur est gardee, Save-ReglagesDepuisFenetre l'ecrit telle quelle)
     # et une mention dit qui decide (et le mode designe, si maj\etat.json en porte un) ; decochee : la liste se reactive avec la valeur gardee
     $pilote = [bool]$script:CaseMajPilotage.Checked
     $script:ListeMaj.Enabled = (-not $pilote)
@@ -1160,7 +1160,7 @@ function Show-Fenetre {
     $script:CaseMajPilotage.Location = New-Object System.Drawing.Point(376, 616)
     $script:Form.Controls.Add($script:CaseMajPilotage)
     Set-CleTexte $script:CaseMajPilotage 'maj_case_pilotage'
-    # la case « Laisser la Ready Room demander » (version 1.7.0) : sous la liste et la case du pilotage, sur une ligne a elle (le texte est long) ; la rangee des boutons de la mise a jour et tout ce qui est dessous sont descendus de 26 px
+    # la case « Accepter les commandes de la Ready Room » (version 1.7.0) : sous la liste et la case du pilotage, sur une ligne a elle (le texte est long) ; la rangee des boutons de la mise a jour et tout ce qui est dessous sont descendus de 26 px
     $script:CaseOrdres = New-Object System.Windows.Forms.CheckBox
     $script:CaseOrdres.Checked = $false
     $script:CaseOrdres.AutoSize = $true

@@ -1,8 +1,8 @@
 <#
-readyroom_ordres.ps1 -- v1.7.0 -- 19 decembre 2026
+readyroom_ordres.ps1 -- v1.7.1 -- 19 decembre 2026
 Le canal d'ordres : la Ready Room peut demander a l'agent d'envoyer les enregistrements, de consulter la mise a jour, de donner sa version.
-Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, quand la case "Laisser la Ready
-Room demander" est cochee (cle "ordres" de readyroom_envoi.json, eteinte par defaut), apres la passe, le calque et la mise a jour, sous le verrou
+Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, quand la case "Accepter les commandes de
+la Ready Room" est cochee (cle "ordres" de readyroom_envoi.json, eteinte par defaut), apres la passe, le calque et la mise a jour, sous le verrou
 du passage. Ce fichier ne s'execute pas seul.
 
 Ce qu'il fait : tant que le passage a moins de 265 s, un GET d'attente longue sur l'adresse de la configuration dont le dernier segment rrlog
@@ -44,7 +44,7 @@ $script:OrdresRapideS = 5                 # un 204 venu en moins de 5 s : la Rea
 $script:OrdresMax = 10                    # les ordres executes par reponse
 $script:OrdresReponseMax = 65536          # 64 Kio : le corps lu d'une reponse
 $script:OrdresDetailMax = 200             # un detail : 200 caracteres au plus
-$script:OrdresVersionRepli = 'RRA-V1.7.0' # la version rendue quand maj.json ne se lit pas
+$script:OrdresVersionRepli = 'RRA-V1.7.1' # la version rendue quand maj.json ne se lit pas
 $script:OrdresTypes = 'rrlog,agent-maj,agent-version'
 $script:OrdresEtats = @('a-jour', 'disponible', 'installee', 'manuelle', 'echec')
 $script:OrdresJournal = $null
@@ -70,7 +70,7 @@ function Get-OrdresAdresse {
 
 function Get-OrdresVersion {
     param([string]$Paquet)
-    # " RRA-V1.7.0 " : la version de maj.json du paquet (la meme que celle de la mise a jour), a defaut celle de ce module
+    # " RRA-V1.7.1 " : la version de maj.json du paquet (la meme que celle de la mise a jour), a defaut celle de ce module
     try {
         $f = [System.IO.Path]::Combine($Paquet, 'maj.json')
         if ([System.IO.File]::Exists($f)) {

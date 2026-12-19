@@ -109,7 +109,7 @@ function Get-ConfigurationEnvoi {
     $majPilotage = $false
     $p = $c.PSObject.Properties['maj_pilotage']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
-    # ordres (facultatif, version 1.7.0) : la case "Laisser la Ready Room demander" ; une valeur hors forme vaut le defaut (le canal d'ordres reste ferme)
+    # ordres (facultatif, version 1.7.0) : la case "Accepter les commandes de la Ready Room" ; une valeur hors forme vaut le defaut (le canal d'ordres reste ferme)
     $ordres = $false
     $p = $c.PSObject.Properties['ordres']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $ordres = [bool]$p.Value }

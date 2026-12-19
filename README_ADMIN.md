@@ -1,4 +1,4 @@
-# Ready Room server agent — v1.7.0 — administrator's guide
+# Ready Room server agent — v1.7.1 — administrator's guide
 
 *[Version française](README_ADMIN.fr.md)*
 
@@ -143,7 +143,7 @@ From version 1.3.0 the upload script can also keep the agent up to date. It neve
 | `maj_mode` | `"prevenir"` (default), `"automatique"` | `prevenir`: the assistant's "Update" light turns orange when a newer version is designated, nothing is installed (exception: with the box below ticked and the Ready Room in manual mode, the light is green, "Managed by the Ready Room: <version> available", and there is nothing to do here). `automatique`: the script installs it by itself. |
 | `maj_pilotage` | `false` (default), `true` | `true`: you let the Ready Room drive: its mode (`prevenir` or `automatique`) replaces yours, and its "now" triggers the installation. `false`: whatever the Ready Room says, only your mode counts. |
 
-The assistant shows both (a mode list and a box "Let the Ready Room drive the updates") and writes them for you. When the box is ticked, the list of the mode is greyed (its value is kept as it is) and a short note says "decided by the Ready Room", followed by its mode (": manual" or ": automatic") when the Ready Room has designated one; unticked, the list comes back with the kept value.
+The assistant shows both (a mode list and a box "Updates decided by the Ready Room") and writes them for you. When the box is ticked, the list of the mode is greyed (its value is kept as it is) and a short note says "decided by the Ready Room", followed by its mode (": manual" or ": automatic") when the Ready Room has designated one; unticked, the list comes back with the kept value.
 
 **What it will and will not do.** The address of the archive is **never given by the Ready Room**: the script builds `https://github.com/MirabelleBenou/dcs-squadron-ready-room-agent/releases/download/<version>/ReadyRoom-Agent-<version>.zip` itself (the redirection GitHub answers with is followed only to GitHub's own storage hosts, over HTTPS), and the download never carries your token. It checks the SHA-256 it was given **before** opening the file, accepts 20 MiB at most, refuses any entry that would land outside the package or on a protected file (your configuration, `maj\`, the log), and **never installs an older version** this way. The agent core is replaced in every instance where the agent is in place, the files of the package are replaced, each written beside and then renamed; your settings of each instance and `readyroom_envoi.json` are **never touched**; the loader is rewritten only if its own revision changes (DCS then reads it at its next start; the light stays orange until then). The folder keeps its name and its place.
 
@@ -180,7 +180,7 @@ If your server runs DCSServerBot with the **Battleground** plugin, the upload sc
 
 From version 1.7.0 the upload script can let your Ready Room **ask** it for three things, instead of waiting for the next pass. **It does nothing until you tick the box in the assistant** (`ordres`, `false` by default); unticked, the script's pass is exactly what it was in 1.6.0: no call, the same log lines, the same exit code.
 
-**The box.** In the assistant, under the update row: "Let the Ready Room ask: send the recordings, check for an update, give the version" (unticked). It is written like the update settings, in `readyroom_envoi.json`, and the summary says "Ready Room requests: yes" or "no".
+**The box.** In the assistant, under the update row: "Accept commands from the Ready Room" (unticked). It is written like the update settings, in `readyroom_envoi.json`, and the summary says "Ready Room commands: yes" or "no".
 
 | key | values | effect |
 |---|---|---|

@@ -271,7 +271,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.7.0'
+        Version  = '1.7.1'
     }
 }
 
@@ -366,7 +366,7 @@ function Get-ConfigurationEnvoi {
     $majPilotage = $false
     $p = $c.PSObject.Properties['maj_pilotage']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
-    # ordres (facultatif, version 1.7.0) : la case "Laisser la Ready Room demander" ; une valeur hors forme vaut le defaut (le canal d'ordres reste ferme)
+    # ordres (facultatif, version 1.7.0) : la case "Accepter les commandes de la Ready Room" ; une valeur hors forme vaut le defaut (le canal d'ordres reste ferme)
     $ordres = $false
     $p = $c.PSObject.Properties['ordres']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $ordres = [bool]$p.Value }
@@ -1758,7 +1758,7 @@ function Set-ValeurJsonTexte {
 
 function Save-ReglagesMaj {
     param($Ctx, [string]$Mode, [bool]$Pilotage, $Ordres = $null)
-    # ecrit maj_mode et maj_pilotage (et, depuis la 1.7.0, ordres : la case "Laisser la Ready Room demander", $null = laissee telle quelle) dans readyroom_envoi.json sans toucher au reste du texte (aucun champ n'est reformate) : le nouveau texte est ecrit
+    # ecrit maj_mode et maj_pilotage (et, depuis la 1.7.0, ordres : la case "Accepter les commandes de la Ready Room", $null = laissee telle quelle) dans readyroom_envoi.json sans toucher au reste du texte (aucun champ n'est reformate) : le nouveau texte est ecrit
     # a cote (readyroom_envoi.json.tmp), valide par Get-ConfigurationEnvoi, puis seulement remplace. Rien n'est ecrit si la configuration d'origine ne se lit pas.
     $res = New-Resultat
     $L = $res.Lignes

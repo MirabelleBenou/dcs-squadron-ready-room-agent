@@ -1,5 +1,5 @@
 <#
-readyroom_envoi.ps1 -- v1.7.0 -- 19 decembre 2026
+readyroom_envoi.ps1 -- v1.7.1 -- 19 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :
@@ -18,7 +18,7 @@ Version 1.4.0 : si le calque Battleground est active (bg_actif, eteint par defau
 il lit les dessins de DCS Battleground dans la base de DCSServerBot (psql, en lecture seule), les convertit et les envoie a la Ready Room, a
 l'adresse de la configuration dont le dernier segment rrlog devient battleground : tout cela est dans readyroom_calque.ps1. Il n'ecrit alors aussi que
 calque\etat.json (a cote de lui). Une panne du calque est une ligne au journal et rien d'autre.
-Version 1.7.0 : si la case " Laisser la Ready Room demander " est cochee (cle ordres, eteinte par defaut), apres la mise a jour (mode periodique seulement),
+Version 1.7.0 : si la case " Accepter les commandes de la Ready Room " est cochee (cle ordres, eteinte par defaut), apres la mise a jour (mode periodique seulement),
 il attend les ordres de la Ready Room (envoyer les enregistrements, consulter la mise a jour, donner la version) jusqu'a 4 min 30 s apres son depart,
 puis s'arrete : tout cela est dans readyroom_ordres.ps1. Il n'ecrit alors rien de plus. Une panne du canal est une ligne au journal et rien d'autre.
 
@@ -145,7 +145,7 @@ function Get-ConfigurationEnvoi {
     $majPilotage = $false
     $p = $c.PSObject.Properties['maj_pilotage']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
-    # ordres (facultatif, version 1.7.0) : la case "Laisser la Ready Room demander" ; une valeur hors forme vaut le defaut (le canal d'ordres reste ferme)
+    # ordres (facultatif, version 1.7.0) : la case "Accepter les commandes de la Ready Room" ; une valeur hors forme vaut le defaut (le canal d'ordres reste ferme)
     $ordres = $false
     $p = $c.PSObject.Properties['ordres']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $ordres = [bool]$p.Value }
