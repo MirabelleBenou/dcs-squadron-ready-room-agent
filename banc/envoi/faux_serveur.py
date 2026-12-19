@@ -15,6 +15,10 @@ connexion coupee, retard) ; il garde le corps decompresse et ses en-tetes.
 Version 1.5.0 : la reponse du calque peut porter {"images_manquantes": [...]} (une liste reglee par la porte, ou « toutes celles du calque recu », ou un corps
 brut), et il tient la route des images (POST /api/agent/battleground/images : jeton, Content-Type d'image, X-RR-Sha256 = le sha256 des octets bruts ;
 201 la premiere fois, 200 ensuite, 401, 413, 422 ; reglable : une file de statuts, un statut force, connexion coupee, retard). Il garde les octets recus.
+Version 1.7.0 : il tient aussi le canal d'ordres (GET /api/agent/ordres?attente=25 et POST /api/agent/ordres/<id>, meme jeton) : le GET rend, dans l'ordre,
+les reponses que la porte a posees (poser_ordres : une liste d'ordres, un corps brut, un statut, une attente avant de repondre, un corps lent, une redirection,
+une connexion coupee, une taille annoncee), puis la reponse par defaut (regler_ordres : 204 tout de suite) ; le POST garde le corps JSON recu (resultats) et rend
+le statut regle (regler_ordres_post). Chaque requete est datee (rec["t"], l'horloge monotone du banc) : de quoi mesurer l'ecart entre deux appels.
 Il garde ce qu'il recoit (en-tetes, corps decompresse) pour les portes. Reglable : statut force (500...), connexion
 coupee, reponse retardee de n s, taille maximale ; et il peut s'arreter (ne plus ecouter) puis repartir sur le meme port.
 """
@@ -36,6 +40,8 @@ class FauxServeur:
         self.calque = {"statut": None, "coupe": False, "retard": 0.0, "max_octets": None}     # la route du calque Battleground (version 1.4.0)
         self.calque["manquantes"] = None      # None : corps vide (une App ancienne) ; une liste d'empreintes ; "toutes" : celles du calque recu ; bytes : un corps brut
         self.images = {"statuts": [], "statut": None, "coupe": False, "retard": 0.0, "max_octets": None}    # la route des images (version 1.5.0)
+        self.ordres = {"file": [], "defaut": {"statut": 204}}       # le canal d'ordres (version 1.7.0) : les reponses du GET, dans l'ordre, puis la reponse par defaut
+        self.ordres_post = {"statut": 200, "retard": 0.0, "coupe": False}      # la reponse du POST d'un resultat
         self.depot = {}          # chemin -> reglages d'une reponse du depot de releases (voir servir)
         self.recus = []          # un dict par requete recue, dans l'ordre d'arrivee
         self.vus = set()         # sha256 deja recus (201 la premiere fois, 200 ensuite)
@@ -67,6 +73,24 @@ class FauxServeur:
     def regler_images(self, **kw):
         """statuts (une file : un code par requete, dans l'ordre), statut (force), coupe, retard (s), max_octets : la route /api/agent/battleground/images."""
         self.images.update(kw)
+
+    def poser_ordres(self, *reponses):
+        """Les reponses suivantes du GET /api/agent/ordres, une par appel : un dict {ordres: [ {id, type, emis} ... ] | brut: bytes | statut | retard (s avant de repondre)
+        | corps_lent (s entre les en-tetes et le corps) | location | coupe | annonce (un Content-Length annonce)}."""
+        with self.verrou:
+            self.ordres["file"].extend(reponses)
+
+    def regler_ordres(self, **kw):
+        """La reponse par defaut du GET (file vide) : les memes cles que poser_ordres ; sans reglage : 204 tout de suite."""
+        self.ordres["defaut"] = dict(kw) if kw else {"statut": 204}
+
+    def regler_ordres_post(self, **kw):
+        """statut (200 par defaut), retard (s), coupe : la reponse du POST /api/agent/ordres/<id>."""
+        self.ordres_post.update(kw)
+
+    def resultats(self):
+        """[(id, corps JSON decode)] des POST de resultats recus, dans l'ordre."""
+        return [(r["chemin"].rsplit("/", 1)[1], r["json"]) for r in self.recus if r["methode"] == "POST" and r["chemin"].startswith("/api/agent/ordres/") and r.get("json") is not None]
 
     def regler_version(self, **kw):
         """statut (force), json (le corps du contrat), brut (octets), retard (s), coupe."""
@@ -145,6 +169,8 @@ class FauxServeur:
                     return self._calque(rec, corps)
                 if self.path == "/api/agent/battleground/images":
                     return self._image(rec, corps)
+                if self.path.startswith("/api/agent/ordres/"):
+                    return self._resultat_ordre(rec, corps)
                 if self.path != "/api/agent/rrlog":          # une autre route que celle du contrat : 404 (sonde de l'assistant, version 0.2.1)
                     rec["code"] = self._repondre(404)
                     return
@@ -284,6 +310,64 @@ class FauxServeur:
                     srv.vus.add(("image", sha))
                 rec["code"] = self._repondre(200 if deja else 201)
 
+            def _couper(self, rec):
+                rec["code"] = "coupe"
+                self.close_connection = True
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+            def _resultat_ordre(self, rec, corps):
+                r = srv.ordres_post
+                if r["retard"]:
+                    time.sleep(r["retard"])
+                if r["coupe"]:
+                    return self._couper(rec)
+                if self.headers.get("Authorization", "") != "Bearer " + srv.jeton:
+                    rec["code"] = self._repondre(401)
+                    return
+                try:
+                    rec["json"] = json.loads(corps.decode("utf-8"))
+                except ValueError:
+                    rec["json"] = None
+                    rec["code"] = self._repondre(422)
+                    return
+                rec["code"] = self._repondre(r["statut"])
+
+            def _ordres(self, rec):
+                with srv.verrou:
+                    rep = srv.ordres["file"].pop(0) if srv.ordres["file"] else dict(srv.ordres["defaut"])
+                if rep.get("retard"):
+                    time.sleep(rep["retard"])
+                if rep.get("coupe"):
+                    return self._couper(rec)
+                if self.headers.get("Authorization", "") != "Bearer " + srv.jeton:
+                    rec["code"] = self._repondre(401)
+                    return
+                corps = rep.get("brut")
+                if corps is None and "ordres" in rep:
+                    corps = json.dumps({"ordres": rep["ordres"]}).encode("utf-8")
+                statut = rep.get("statut", 200 if corps is not None else 204)
+                self.send_response(statut)
+                if rep.get("location"):
+                    self.send_header("Location", rep["location"])
+                if corps is None:
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                else:
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(rep["annonce"] if rep.get("annonce") is not None else len(corps)))
+                    self.end_headers()
+                    try:
+                        if rep.get("corps_lent"):
+                            self.wfile.flush()
+                            time.sleep(rep["corps_lent"])
+                        self.wfile.write(corps)
+                    except OSError:
+                        pass
+                rec["code"] = statut
+
             def _autre(self):
                 rec = self._enregistrer(self.command, b"")
                 rec["code"] = self._repondre(405)
@@ -291,6 +375,8 @@ class FauxServeur:
             def do_GET(self):
                 rec = self._enregistrer("GET", b"")
                 p = self.path.split("?")[0]
+                if p == "/api/agent/ordres":
+                    return self._ordres(rec)
                 if p == "/api/agent/version":
                     v = srv.version
                     if v["retard"]:

@@ -113,7 +113,7 @@ function New-Bouton {
     # Invoke-DessinBouton (active ou non) ; sa position et sa largeur, par Set-PositionBoutons, sur le texte de la langue courante.
     param([string]$Cle, [bool]$Gras)
     $b = New-Object System.Windows.Forms.Button
-    $b.Location = New-Object System.Drawing.Point(16, 824)
+    $b.Location = New-Object System.Drawing.Point(16, 850)
     $b.Size = New-Object System.Drawing.Size(120, 32)
     $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $b.UseVisualStyleBackColor = $false
@@ -233,7 +233,7 @@ function New-BoutonMaj {
     # un bouton de la rangee « mise a jour » (version 1.3.0), dessine comme les autres boutons d'action ; Set-PositionBoutonsMaj le place
     param([string]$Cle)
     $b = New-Object System.Windows.Forms.Button
-    $b.Location = New-Object System.Drawing.Point(16, 644)
+    $b.Location = New-Object System.Drawing.Point(16, 670)
     $b.Size = New-Object System.Drawing.Size(120, 32)
     $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $b.UseVisualStyleBackColor = $false
@@ -284,6 +284,7 @@ function Update-ReglagesMajFenetre {
         [void]$script:ListeMaj.Items.Add((T 'maj_mode_automatique'))
         if ($r.Mode -eq 'automatique') { $script:ListeMaj.SelectedIndex = 1 } else { $script:ListeMaj.SelectedIndex = 0 }
         $script:CaseMajPilotage.Checked = [bool]$r.Pilotage
+        $script:CaseOrdres.Checked = [bool]$r.Ordres
     }
     finally { $script:EnMajReglages = $false }
     Update-EtatListeMaj
@@ -303,6 +304,11 @@ function Invoke-ChangementPilotage {
     Save-ReglagesDepuisFenetre
 }
 
+function Invoke-ChangementOrdres {
+    # la case « Laisser la Ready Room demander » vient de changer : le choix est ecrit (comme celui du pilotage)
+    Save-ReglagesDepuisFenetre
+}
+
 function Update-EtatListeMaj {
     # case « Laisser la Ready Room piloter » cochee : la liste est grisee (desactivee ; sa valeur est gardee, Save-ReglagesDepuisFenetre l'ecrit telle quelle)
     # et une mention dit qui decide (et le mode designe, si maj\etat.json en porte un) ; decochee : la liste se reactive avec la valeur gardee
@@ -317,8 +323,9 @@ function Save-ReglagesDepuisFenetre {
     $mode = 'prevenir'
     if ($script:ListeMaj.SelectedIndex -eq 1) { $mode = 'automatique' }
     $pil = [bool]$script:CaseMajPilotage.Checked
+    $ord = [bool]$script:CaseOrdres.Checked
     Invoke-Geste {
-        $r = Save-ReglagesMaj -Ctx $script:Ctx -Mode $mode -Pilotage $pil
+        $r = Save-ReglagesMaj -Ctx $script:Ctx -Mode $mode -Pilotage $pil -Ordres $ord
         [void](Update-Fenetre)
         Show-Lignes $r.Lignes
     }
@@ -678,7 +685,7 @@ function Update-Credit {
     $script:Credit.Height = $lignes * $hauteur
     $pied = 52 + (($lignes - 1) * $hauteur)
     $script:Pied.Height = $pied
-    $script:Form.ClientSize = Get-TailleClient -Contenu (1008 + $pied)
+    $script:Form.ClientSize = Get-TailleClient -Contenu (1034 + $pied)
 }
 
 # ------------------------------------------------------------------ la marque : police, insigne (fichiers a cote du script)
@@ -1003,7 +1010,7 @@ function Show-Fenetre {
     $script:Form.Font = [System.Drawing.SystemFonts]::MessageBoxFont
     $script:Form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
     $script:Form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Dpi
-    $script:Form.ClientSize = New-Object System.Drawing.Size(800, 1060)
+    $script:Form.ClientSize = New-Object System.Drawing.Size(800, 1086)
     $script:Form.AutoScroll = $true
     $script:Form.BackColor = $c.Papier
     $script:Form.ForeColor = $c.Texte
@@ -1153,10 +1160,17 @@ function Show-Fenetre {
     $script:CaseMajPilotage.Location = New-Object System.Drawing.Point(376, 616)
     $script:Form.Controls.Add($script:CaseMajPilotage)
     Set-CleTexte $script:CaseMajPilotage 'maj_case_pilotage'
+    # la case « Laisser la Ready Room demander » (version 1.7.0) : sous la liste et la case du pilotage, sur une ligne a elle (le texte est long) ; la rangee des boutons de la mise a jour et tout ce qui est dessous sont descendus de 26 px
+    $script:CaseOrdres = New-Object System.Windows.Forms.CheckBox
+    $script:CaseOrdres.Checked = $false
+    $script:CaseOrdres.AutoSize = $true
+    $script:CaseOrdres.Location = New-Object System.Drawing.Point(16, 644)
+    $script:Form.Controls.Add($script:CaseOrdres)
+    Set-CleTexte $script:CaseOrdres 'ordres_case'
     $script:BtnMettreAJour = New-BoutonMaj 'mettre_a_jour'
     $script:BtnRetour = New-BoutonMaj 'revenir'
     $script:BtnReglages = New-BoutonMaj 'reglages_en_place'
-    $script:MentionPilotage = New-Etiquette '' 400 652 200 16 $false
+    $script:MentionPilotage = New-Etiquette '' 400 678 200 16 $false
     $script:MentionPilotage.ForeColor = $c.Gris
     $script:MentionPilotage.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8)
     $script:MentionPilotage.UseMnemonic = $false
@@ -1164,7 +1178,7 @@ function Show-Fenetre {
 
     # ---- le calque Battleground (version 1.4.0) : un cadre sous la rangee de la mise a jour ; les boutons d'action, le resultat et le pied sont descendus de 140 px
     $script:CadreBg = New-Object System.Windows.Forms.Panel
-    $script:CadreBg.Location = New-Object System.Drawing.Point(16, 686)
+    $script:CadreBg.Location = New-Object System.Drawing.Point(16, 712)
     $script:CadreBg.Size = New-Object System.Drawing.Size(768, 132)
     $script:CadreBg.BackColor = $c.Carte
     $script:CadreBg.Add_Paint({ param($s, $e) Invoke-DessinCadreBg $s $e })
@@ -1220,7 +1234,7 @@ function Show-Fenetre {
     $script:BtnActualiser = New-Bouton 'actualiser' $false
     $script:Form.AcceptButton = $script:BtnInstaller
 
-    $lr = New-Etiquette '' 16 868 400 22 $false
+    $lr = New-Etiquette '' 16 894 400 22 $false
     $lr.Font = New-PoliceMarque 17
     $lr.UseCompatibleTextRendering = $true
     $lr.ForeColor = $c.Nuit
@@ -1232,13 +1246,13 @@ function Show-Fenetre {
     $script:Resultat.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $script:Resultat.BackColor = $c.Blanc
     $script:Resultat.Font = New-Object System.Drawing.Font('Consolas', 9)
-    $script:Resultat.Location = New-Object System.Drawing.Point(16, 892)
+    $script:Resultat.Location = New-Object System.Drawing.Point(16, 918)
     $script:Resultat.Size = New-Object System.Drawing.Size(768, 104)
     $script:Form.Controls.Add($script:Resultat)
 
     # ---- le pied : trois liens or, la ligne de credit dessous
     $script:Pied = New-Object System.Windows.Forms.Panel
-    $script:Pied.Location = New-Object System.Drawing.Point(0, 1008)
+    $script:Pied.Location = New-Object System.Drawing.Point(0, 1034)
     $script:Pied.Size = New-Object System.Drawing.Size(800, 52)
     $script:Pied.BackColor = $c.Nuit
     $script:Form.Controls.Add($script:Pied)
@@ -1341,6 +1355,7 @@ function Show-Fenetre {
     $script:BtnOeil.Add_Click({ Switch-JetonAffiche })
     $script:ListeMaj.Add_SelectedIndexChanged({ Save-ReglagesDepuisFenetre })
     $script:CaseMajPilotage.Add_CheckedChanged({ Invoke-ChangementPilotage })
+    $script:CaseOrdres.Add_CheckedChanged({ Invoke-ChangementOrdres })
     $script:CaseBg.Add_CheckedChanged({ Invoke-ChangementBg })
     $script:RadioBgBleue.Add_CheckedChanged({ param($s, $e) if ($s.Checked) { Save-ReglagesBgDepuisFenetre } })
     $script:RadioBgRouge.Add_CheckedChanged({ param($s, $e) if ($s.Checked) { Save-ReglagesBgDepuisFenetre } })

@@ -12,6 +12,15 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 
 The components of the package carry the version of the release: the agent core `readyroom_agent_noyau.lua` (written in the first line of every recording), the upload script, its update module and its installer in `envoi\`, and the assistant (shown in its diagnostic). `maj.json`, at the root of the package, states the version, the revision of the scheduled task (1) and the revision of the loader (1); a test checks that it matches the code before any release. In `RRA-V1.3.0` all of them are at 1.3.0; the loader `readyroom_agent.lua`, which almost never changes, keeps its own number (loader 1). The `.rrlog` format has its own number, currently 6 (`FORMAT_RRLOG_v6.md`), which is the second field of the first line of every recording.
 
+## RRA-V1.7.0 — 2026-12-19
+
+**The Ready Room can ask the agent: send the recordings, check for an update, give the version**
+- A new box in the assistant, off by default: "Let the Ready Room ask". Ticked, each 5-minute pass of the upload, once its work is done, waits for requests from the Ready Room until 4 min 30 s after it started (an outgoing long-poll call; nothing listens on the server).
+- Three requests: send the recordings now; check for an update now (installing still needs the Ready Room's designation, its SHA-256 and the update box); give the agent's version.
+- Unticked, the agent does exactly what 1.6.0 did.
+
+**Version numbers only**: loader rev 1, task rev 1, `.rrlog` format v6 unchanged.
+
 ## RRA-V1.6.0 — 2026-12-17
 
 **Weapons: their height above the ground**

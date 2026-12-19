@@ -109,6 +109,10 @@ function Get-ConfigurationEnvoi {
     $majPilotage = $false
     $p = $c.PSObject.Properties['maj_pilotage']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
+    # ordres (facultatif, version 1.7.0) : la case "Laisser la Ready Room demander" ; une valeur hors forme vaut le defaut (le canal d'ordres reste ferme)
+    $ordres = $false
+    $p = $c.PSObject.Properties['ordres']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $ordres = [bool]$p.Value }
     # bg_actif, bg_dossier, bg_coalition et bg_psql (facultatifs, version 1.4.0) : le calque Battleground, eteint par defaut ; une valeur hors forme vaut le defaut
     # (calque eteint, rien ne part) : le calque ne refuse jamais la configuration. bg_dossier et bg_psql : des chemins absolus.
     $bgActif = $false
@@ -141,6 +145,7 @@ function Get-ConfigurationEnvoi {
         BorneS      = $nombres['borne_extinction_s']
         MajMode     = $majMode
         MajPilotage = $majPilotage
+        Ordres      = $ordres
         BgActif     = $bgActif
         BgDossier   = $bgDossier
         BgCoalition = $bgCoalition

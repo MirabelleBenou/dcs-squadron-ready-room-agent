@@ -44,7 +44,11 @@ try {
             'diagnostic' { $t = Get-Diagnostic -Ctx $ctx -Instance $inst; $r = @{ texte = $t; fichier = (Save-Diagnostic -Ctx $ctx -Texte $t) } }
             'maj_etat' { $r = Get-EtatMaj -Ctx $ctx }
             'maj_reglages_lire' { $x = Get-ReglagesMaj -Ctx $ctx; $r = @{ Mode = $x.Mode; Pilotage = $x.Pilotage } }
-            'maj_reglages_ecrire' { $r = Convert-Resultat (Save-ReglagesMaj -Ctx $ctx -Mode ([string]$op.mode) -Pilotage ([bool]$op.pilotage)) }
+            'ordres_lire' { $x = Get-ReglagesMaj -Ctx $ctx; $r = @{ Ordres = $x.Ordres; Mode = $x.Mode; Pilotage = $x.Pilotage } }
+            'maj_reglages_ecrire' {
+                if ($null -ne $op.PSObject.Properties['ordres']) { $r = Convert-Resultat (Save-ReglagesMaj -Ctx $ctx -Mode ([string]$op.mode) -Pilotage ([bool]$op.pilotage) -Ordres ([bool]$op.ordres)) }
+                else { $r = Convert-Resultat (Save-ReglagesMaj -Ctx $ctx -Mode ([string]$op.mode) -Pilotage ([bool]$op.pilotage)) }
+            }
             'mettre_a_jour' { $r = Convert-Resultat (Invoke-MiseAJour -Ctx $ctx) }
             'revenir' { $r = Convert-Resultat (Invoke-RetourPrecedente -Ctx $ctx) }
             'precedente' { $r = @{ Existe = (Test-PrecedenteExiste -Ctx $ctx) } }

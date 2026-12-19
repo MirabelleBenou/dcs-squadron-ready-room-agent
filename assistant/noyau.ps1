@@ -271,7 +271,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.6.0'
+        Version  = '1.7.0'
     }
 }
 
@@ -366,6 +366,10 @@ function Get-ConfigurationEnvoi {
     $majPilotage = $false
     $p = $c.PSObject.Properties['maj_pilotage']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
+    # ordres (facultatif, version 1.7.0) : la case "Laisser la Ready Room demander" ; une valeur hors forme vaut le defaut (le canal d'ordres reste ferme)
+    $ordres = $false
+    $p = $c.PSObject.Properties['ordres']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $ordres = [bool]$p.Value }
     # bg_actif, bg_dossier, bg_coalition et bg_psql (facultatifs, version 1.4.0) : le calque Battleground, eteint par defaut ; une valeur hors forme vaut le defaut
     # (calque eteint, rien ne part) : le calque ne refuse jamais la configuration. bg_dossier et bg_psql : des chemins absolus.
     $bgActif = $false
@@ -398,6 +402,7 @@ function Get-ConfigurationEnvoi {
         BorneS      = $nombres['borne_extinction_s']
         MajMode     = $majMode
         MajPilotage = $majPilotage
+        Ordres      = $ordres
         BgActif     = $bgActif
         BgDossier   = $bgDossier
         BgCoalition = $bgCoalition
@@ -655,6 +660,12 @@ function New-TexteConfiguration {
         if ($Brute.ContainsKey('maj_pilotage') -and ($Brute['maj_pilotage'] -is [bool]) -and $Brute['maj_pilotage']) { $pil = 'true' }
         $t += ",`r`n" + '  "maj_mode": ' + (ConvertTo-ChaineJson $mode) + ",`r`n" + '  "maj_pilotage": ' + $pil
     }
+    # la cle ordres (1.7.0) : reprise si elle etait dans la configuration lue (une reinstallation ne la perd pas) ; une valeur hors forme redevient false
+    if (($null -ne $Brute) -and $Brute.ContainsKey('ordres')) {
+        $ordresTxt = 'false'
+        if (($Brute['ordres'] -is [bool]) -and $Brute['ordres']) { $ordresTxt = 'true' }
+        $t += ",`r`n" + '  "ordres": ' + $ordresTxt
+    }
     # les cles du calque Battleground (1.4.0) : reprises si elles etaient dans la configuration lue (une reinstallation ne les perd pas) ; une valeur d'un autre type est laissee
     if ($null -ne $Brute) {
         if ($Brute.ContainsKey('bg_actif')) {
@@ -693,7 +704,7 @@ function Read-ConfigurationBrute {
         $c = ConvertFrom-Json -InputObject $texte
         if (($null -eq $c) -or ($c -isnot [System.Management.Automation.PSCustomObject])) { return $null }
         $res = @{}
-        foreach ($cle in 'adresse', 'jeton', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s', 'maj_mode', 'maj_pilotage', 'bg_actif', 'bg_dossier', 'bg_coalition', 'bg_psql') {
+        foreach ($cle in 'adresse', 'jeton', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s', 'maj_mode', 'maj_pilotage', 'ordres', 'bg_actif', 'bg_dossier', 'bg_coalition', 'bg_psql') {
             $p = $c.PSObject.Properties[$cle]
             if ($null -ne $p) { $res[$cle] = $p.Value }
         }
@@ -990,6 +1001,9 @@ function Get-EtatEnvoi {
         $faitsFenetre += (Get-Texte $Ctx 'fait_saved_games_cfg' @((Get-ValeurSavedGamesAffichee -Ctx $Ctx -SavedGames $cfg.SavedGames -Dossier $cfg.Dossier)))
         $faitsFenetre += (Get-Texte $Ctx 'fait_jeton_masque' @((Get-JetonMasque $cfg.Jeton)))
         $faitsFenetre += (Get-Texte $Ctx 'fait_maj_reglages' @($cfg.MajMode, $pilTxt))
+        $ordresTxt = Get-Texte $Ctx 'non'
+        if ($cfg.Ordres) { $ordresTxt = Get-Texte $Ctx 'oui' }
+        $faitsFenetre += (Get-Texte $Ctx 'fait_ordres' @($ordresTxt))
         # les quatre cles du calque Battleground (1.4.0), avec « (defaut : ... ) » pour une cle absente : l'infobulle seulement (le diagnostic n'en change pas)
         $faitsFenetre += @(Get-LignesBgReglages -Ctx $Ctx -Brute (Read-ConfigurationBrute -Chemin $Reperes.Config))
     }
@@ -1709,17 +1723,19 @@ function Invoke-Installation {
 # ------------------------------------------------------------------ la mise a jour de l'agent : les reglages locaux, les deux boutons
 function Get-ReglagesMaj {
     param($Ctx)
-    # les reglages locaux de la mise a jour, lus de la configuration en place : { Mode ; Pilotage ; Config ; Brute }. Sans ces cles : prevenir, sans pilotage.
+    # les reglages locaux de la mise a jour, lus de la configuration en place : { Mode ; Pilotage ; Ordres ; Config ; Brute }. Sans ces cles : prevenir, sans pilotage, sans ordres de la Ready Room.
     $tache = Get-TacheEnvoi -Nom $Ctx.NomTache
     $rep = Get-Reperes -Ctx $Ctx -Tache $tache
     $brute = Read-ConfigurationBrute -Chemin $rep.Config
     $mode = 'prevenir'
     $pil = $false
+    $ordres = $false
     if ($null -ne $brute) {
         if ($brute.ContainsKey('maj_mode') -and (($brute['maj_mode'] -ceq 'prevenir') -or ($brute['maj_mode'] -ceq 'automatique'))) { $mode = [string]$brute['maj_mode'] }
         if ($brute.ContainsKey('maj_pilotage') -and ($brute['maj_pilotage'] -is [bool])) { $pil = [bool]$brute['maj_pilotage'] }
+        if ($brute.ContainsKey('ordres') -and ($brute['ordres'] -is [bool])) { $ordres = [bool]$brute['ordres'] }
     }
-    return @{ Mode = $mode; Pilotage = $pil; Config = $rep.Config; Brute = $brute }
+    return @{ Mode = $mode; Pilotage = $pil; Ordres = $ordres; Config = $rep.Config; Brute = $brute }
 }
 
 function Set-ValeurJsonTexte {
@@ -1741,8 +1757,8 @@ function Set-ValeurJsonTexte {
 }
 
 function Save-ReglagesMaj {
-    param($Ctx, [string]$Mode, [bool]$Pilotage)
-    # ecrit maj_mode et maj_pilotage dans readyroom_envoi.json sans toucher au reste du texte (aucun champ n'est reformate) : le nouveau texte est ecrit
+    param($Ctx, [string]$Mode, [bool]$Pilotage, $Ordres = $null)
+    # ecrit maj_mode et maj_pilotage (et, depuis la 1.7.0, ordres : la case "Laisser la Ready Room demander", $null = laissee telle quelle) dans readyroom_envoi.json sans toucher au reste du texte (aucun champ n'est reformate) : le nouveau texte est ecrit
     # a cote (readyroom_envoi.json.tmp), valide par Get-ConfigurationEnvoi, puis seulement remplace. Rien n'est ecrit si la configuration d'origine ne se lit pas.
     $res = New-Resultat
     $L = $res.Lignes
@@ -1760,6 +1776,9 @@ function Save-ReglagesMaj {
     $utf8 = New-Object System.Text.UTF8Encoding($false)
     $texte = Set-ValeurJsonTexte -Texte $utf8.GetString([byte[]]$octets) -Cle 'maj_mode' -ValeurJson ('"' + $Mode + '"')
     if ($null -ne $texte) { $pilJson = 'false'; if ($Pilotage) { $pilJson = 'true' }; $texte = Set-ValeurJsonTexte -Texte $texte -Cle 'maj_pilotage' -ValeurJson $pilJson }
+    # ordres : ecrit si la case est cochee ou si la cle est deja dans le fichier ; une case decochee sans cle laisse le fichier au caractere pres
+    $ecrireOrdres = (($null -ne $Ordres) -and (([bool]$Ordres) -or $b.ContainsKey('ordres')))
+    if (($null -ne $texte) -and $ecrireOrdres) { $ordJson = 'false'; if ([bool]$Ordres) { $ordJson = 'true' }; $texte = Set-ValeurJsonTexte -Texte $texte -Cle 'ordres' -ValeurJson $ordJson }
     if ($null -eq $texte) { $null = $L.Add((Get-Texte $Ctx 'maj_reglages_illisible')); return $res }
     $tmp = $r.Config + '.tmp'
     try {
@@ -1767,6 +1786,7 @@ function Save-ReglagesMaj {
         $null = Get-ConfigurationEnvoi -Chemin $tmp
         $b2 = Read-ConfigurationBrute -Chemin $tmp
         if (($null -eq $b2) -or ($b2['maj_mode'] -cne $Mode) -or ($b2['maj_pilotage'] -ne $Pilotage)) { throw 'configuration refusee : relecture differente' }
+        if ($ecrireOrdres -and ((-not $b2.ContainsKey('ordres')) -or ($b2['ordres'] -isnot [bool]) -or ($b2['ordres'] -ne [bool]$Ordres))) { throw 'configuration refusee : relecture differente' }
         foreach ($cle in 'adresse', 'jeton', 'dossier') { if ($b2[$cle] -cne $b[$cle]) { throw 'configuration refusee : un champ a change' } }
         [System.IO.File]::Replace($tmp, $r.Config, [NullString]::Value)
     }
@@ -1779,6 +1799,11 @@ function Save-ReglagesMaj {
     $pilTxt = Get-Texte $Ctx 'non'
     if ($Pilotage) { $pilTxt = Get-Texte $Ctx 'oui' }
     $null = $L.Add((Get-Texte $Ctx 'maj_reglages_ok' @($Mode, $pilTxt, $r.Config)))
+    if ($null -ne $Ordres) {
+        $ordTxt = Get-Texte $Ctx 'non'
+        if ([bool]$Ordres) { $ordTxt = Get-Texte $Ctx 'oui' }
+        $null = $L.Add((Get-Texte $Ctx 'fait_ordres' @($ordTxt)))
+    }
     $res.Ok = $true
     return $res
 }
@@ -2338,11 +2363,11 @@ function Get-LignesReglagesEnPlace {
         return @($L.ToArray())
     }
     $null = $L.Add('')
-    $defauts = @{ 'purge_jours' = '30'; 'stable_min' = '15'; 'borne_extinction_s' = '90'; 'maj_mode' = 'prevenir'; 'maj_pilotage' = 'false'
+    $defauts = @{ 'purge_jours' = '30'; 'stable_min' = '15'; 'borne_extinction_s' = '90'; 'maj_mode' = 'prevenir'; 'maj_pilotage' = 'false'; 'ordres' = 'false'
         'bg_actif' = 'false'; 'bg_dossier' = (Get-Texte $Ctx 'reg_aucun'); 'bg_coalition' = (Get-Texte $Ctx 'bg_def_coalition'); 'bg_psql' = (Get-Texte $Ctx 'bg_def_psql') }
     $dossier = ''
     if ($b.ContainsKey('dossier') -and ($b['dossier'] -is [string])) { $dossier = [string]$b['dossier'] }
-    foreach ($cle in 'adresse', 'jeton', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s', 'maj_mode', 'maj_pilotage', 'bg_actif', 'bg_dossier', 'bg_coalition', 'bg_psql') {
+    foreach ($cle in 'adresse', 'jeton', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s', 'maj_mode', 'maj_pilotage', 'ordres', 'bg_actif', 'bg_dossier', 'bg_coalition', 'bg_psql') {
         if (-not $b.ContainsKey($cle)) {
             if ($cle -eq 'saved_games') { $val = (Get-ValeurSavedGamesAffichee -Ctx $Ctx -SavedGames '' -Dossier $dossier) }
             elseif ($defauts.ContainsKey($cle)) { $val = (Get-Texte $Ctx 'reg_defaut' @($defauts[$cle])) }
@@ -2357,7 +2382,7 @@ function Get-LignesReglagesEnPlace {
         elseif (($cle -eq 'maj_mode') -and (-not (($b[$cle] -ceq 'prevenir') -or ($b[$cle] -ceq 'automatique')))) {
             $val = (Get-Texte $Ctx 'reg_hors_forme' @((Format-ValeurReglage $b[$cle]), 'prevenir'))
         }
-        elseif ((($cle -eq 'maj_pilotage') -or ($cle -eq 'bg_actif')) -and ($b[$cle] -isnot [bool])) {
+        elseif ((($cle -eq 'maj_pilotage') -or ($cle -eq 'ordres') -or ($cle -eq 'bg_actif')) -and ($b[$cle] -isnot [bool])) {
             $val = (Get-Texte $Ctx 'reg_hors_forme' @((Format-ValeurReglage $b[$cle]), 'false'))
         }
         elseif (($cle -eq 'bg_coalition') -and (-not (($b[$cle] -ceq 'blue') -or ($b[$cle] -ceq 'red')))) {

@@ -1,5 +1,5 @@
 <#
-readyroom_envoi.ps1 -- v1.4.0 -- 15 decembre 2026
+readyroom_envoi.ps1 -- v1.7.0 -- 19 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :
@@ -18,6 +18,9 @@ Version 1.4.0 : si le calque Battleground est active (bg_actif, eteint par defau
 il lit les dessins de DCS Battleground dans la base de DCSServerBot (psql, en lecture seule), les convertit et les envoie a la Ready Room, a
 l'adresse de la configuration dont le dernier segment rrlog devient battleground : tout cela est dans readyroom_calque.ps1. Il n'ecrit alors aussi que
 calque\etat.json (a cote de lui). Une panne du calque est une ligne au journal et rien d'autre.
+Version 1.7.0 : si la case " Laisser la Ready Room demander " est cochee (cle ordres, eteinte par defaut), apres la mise a jour (mode periodique seulement),
+il attend les ordres de la Ready Room (envoyer les enregistrements, consulter la mise a jour, donner la version) jusqu'a 4 min 30 s apres son depart,
+puis s'arrete : tout cela est dans readyroom_ordres.ps1. Il n'ecrit alors rien de plus. Une panne du canal est une ligne au journal et rien d'autre.
 
 Usage : powershell.exe -NoProfile -ExecutionPolicy Bypass -File readyroom_envoi.ps1 [-Config <chemin>] [-Mode periodique|extinction]
 Codes de sortie : 0 passe faite (meme si des envois ont echoue, ou si une autre passe tient le verrou) ; 2 configuration refusee ;
@@ -46,6 +49,13 @@ $script:MajDispo = $false
 $script:MajErreurChargement = ''
 $script:CalqueDispo = $false
 $script:CalqueErreurChargement = ''
+$script:OrdresDispo = $false
+$script:OrdresErreurChargement = ''
+$script:DernierePasse = $null           # les compteurs de la derniere passe (Invoke-Passe) : le detail de l'ordre rrlog
+$script:BorneCanalS = $null             # posee par l'ordre rrlog du canal (et seulement par lui) : aucun envoi de .rrlog ne commence au-dela, en s depuis $script:Debut
+$script:BorneCanalReseauS = $null       # idem : le delai d'un envoi est ramene au temps restant jusqu'a cet instant (au plus 60 s)
+$script:BorneCanalJouee = $false        # la borne ci-dessus a arrete un envoi
+$script:VersionDebutPasse = ''          # la version de maj.json au debut du passage (lue seulement quand le canal peut s'ouvrir)
 $script:DossierScript = $PSScriptRoot
 if ([string]::IsNullOrEmpty($script:DossierScript)) { $script:DossierScript = Split-Path -Parent $MyInvocation.MyCommand.Path }
 if ([string]::IsNullOrEmpty($Config)) { $Config = Join-Path $script:DossierScript 'readyroom_envoi.json' }
@@ -135,6 +145,10 @@ function Get-ConfigurationEnvoi {
     $majPilotage = $false
     $p = $c.PSObject.Properties['maj_pilotage']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
+    # ordres (facultatif, version 1.7.0) : la case "Laisser la Ready Room demander" ; une valeur hors forme vaut le defaut (le canal d'ordres reste ferme)
+    $ordres = $false
+    $p = $c.PSObject.Properties['ordres']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $ordres = [bool]$p.Value }
     # bg_actif, bg_dossier, bg_coalition et bg_psql (facultatifs, version 1.4.0) : le calque Battleground, eteint par defaut ; une valeur hors forme vaut le defaut
     # (calque eteint, rien ne part) : le calque ne refuse jamais la configuration. bg_dossier et bg_psql : des chemins absolus.
     $bgActif = $false
@@ -167,6 +181,7 @@ function Get-ConfigurationEnvoi {
         BorneS      = $nombres['borne_extinction_s']
         MajMode     = $majMode
         MajPilotage = $majPilotage
+        Ordres      = $ordres
         BgActif     = $bgActif
         BgDossier   = $bgDossier
         BgCoalition = $bgCoalition
@@ -433,6 +448,8 @@ function Write-Marqueur {
 
 function Test-BorneAtteinte {
     param($Cfg)
+    # la borne du canal (1.7.0) : posee par l'ordre rrlog, seulement le temps de cet ordre ; hors canal elle est $null et rien ne change
+    if (($null -ne $script:BorneCanalS) -and ($script:Debut.Elapsed.TotalSeconds -ge $script:BorneCanalS)) { $script:BorneCanalJouee = $true; return $true }
     return (($script:Mode -eq 'extinction') -and ($script:Debut.Elapsed.TotalSeconds -ge $Cfg.BorneS))
 }
 
@@ -463,7 +480,12 @@ function New-ClientHttp {
     $h = New-Object System.Net.Http.HttpClientHandler
     $h.AllowAutoRedirect = $false          # une redirection n'est pas une reponse du contrat : panne passagere
     $c = New-Object System.Net.Http.HttpClient($h)
-    $c.Timeout = [TimeSpan]::FromSeconds(60)
+    $delai = 60
+    if ($null -ne $script:BorneCanalReseauS) {
+        # sous l'ordre rrlog du canal : le delai d'un envoi est ramene au temps restant jusqu'a la borne du reseau (au moins 1 s)
+        $delai = [Math]::Max(1.0, [Math]::Min(60.0, $script:BorneCanalReseauS - $script:Debut.Elapsed.TotalSeconds))
+    }
+    $c.Timeout = [TimeSpan]::FromSeconds($delai)
     return , $c
 }
 
@@ -543,7 +565,10 @@ function Invoke-Passe {
                 if (Test-BorneAtteinte -Cfg $Cfg) { Write-Journal '-' 'borne atteinte : plus aucun envoi ne commence'; break }
                 $sha = Get-Sha256Hex -Octets $octets
                 $gz = ConvertTo-Gzip -Octets $octets
-                if ($null -eq $client) { $client = New-ClientHttp }
+                if (($null -eq $client) -or ($null -ne $script:BorneCanalReseauS)) {
+                    if ($null -ne $client) { $client.Dispose() }
+                    $client = New-ClientHttp          # sous la borne du canal : un client par envoi, au delai du temps restant
+                }
                 $code = Send-Rrlog -Client $client -Cfg $Cfg -Nom $fi.Name -Sha $sha -Gz $gz
                 if (($code -eq 201) -or ($code -eq 200)) {
                     Write-Marqueur -Chemin $fi.FullName -Suffixe '.envoye' -Code ([string]$code) -Sha $sha
@@ -573,6 +598,7 @@ function Invoke-Passe {
     }
     finally { if ($null -ne $client) { $client.Dispose() } }
     $script:Envoyes = $n.envoye
+    $script:DernierePasse = $n
     Write-Journal '-' ('passe : fin, envoyes ' + $n.envoye + ', sans joueur ' + $n.sansjoueur + ', refuses ' + $n.refuse + ', echecs ' + $n.echec + ', en cours ' + $n.attente)
 }
 
@@ -619,6 +645,48 @@ function Invoke-EtapeCalque {
     catch { Write-Journal 'calque' ('erreur : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ', rien n est envoye') }
 }
 
+function Get-VersionManifeste {
+    # la version de maj.json (RRA-Vx.y.z) du paquet, ou '' si le fichier manque ou ne se lit pas
+    try {
+        $f = Join-Path (Split-Path -Parent $script:DossierScript) 'maj.json'
+        if (-not [System.IO.File]::Exists($f)) { return '' }
+        $o = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($f, $script:Utf8))
+        if (($null -eq $o) -or ($o -isnot [System.Management.Automation.PSCustomObject])) { return '' }
+        $p = $o.PSObject.Properties['version']
+        if (($null -ne $p) -and ($p.Value -is [string]) -and ([regex]::IsMatch([string]$p.Value, '\ARRA-V[0-9]+\.[0-9]+\.[0-9]+\z'))) { return [string]$p.Value }
+    }
+    catch { }
+    return ''
+}
+
+function Invoke-EtapeOrdres {
+    param($Cfg)
+    # le canal d'ordres, apres la mise a jour : jamais une erreur ici ne change le code de sortie, les marqueurs ni la mise a jour.
+    # Case decochee (le defaut) ou mode extinction : rien, pas une ligne au journal, et le module n'est meme pas ouvert.
+    try {
+        if ((-not $Cfg.Ordres) -or ($script:Mode -ne 'periodique')) { return }
+        # une mise a jour installee dans ce passage : le canal ne s'ouvre pas (le module du disque serait neuf, le script d'envoi en memoire l'ancien)
+        if (($script:VersionDebutPasse.Length -gt 0) -and ((Get-VersionManifeste) -cne $script:VersionDebutPasse)) {
+            Write-Journal 'ordres' 'canal non ouvert : mise a jour installee dans ce passage'
+            return
+        }
+        # le canal (version 1.7.0) : son code est a cote, dans readyroom_ordres.ps1 ; il ne se charge qu'ici (mode periodique, case cochee) : decochee, ou a l'extinction,
+        # le script fait exactement ce qu'il faisait avant ; s'il ne se charge pas, le passage finit sans lui
+        try {
+            . (Join-Path $script:DossierScript 'readyroom_ordres.ps1')
+            $script:OrdresJournal = { param($t) Write-Journal 'ordres' $t }
+            $script:OrdresDispo = $true
+        }
+        catch { $script:OrdresErreurChargement = (Get-ErreurInterne -Ex $_.Exception).GetType().Name }
+        if (-not $script:OrdresDispo) {
+            Write-Journal 'ordres' ('canal indisponible : readyroom_ordres.ps1 ne se charge pas (' + $script:OrdresErreurChargement + ')')
+            return
+        }
+        Invoke-Ordres -Cfg $Cfg -Paquet (Split-Path -Parent $script:DossierScript)
+    }
+    catch { Write-Journal 'ordres' ('erreur : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ', le canal se ferme') }
+}
+
 function Invoke-Envoi {
     try { $cfg = Get-ConfigurationEnvoi -Chemin $Config }
     catch {
@@ -647,10 +715,12 @@ function Invoke-Envoi {
             $script:CodeSortie = 1
             return
         }
+        if ($cfg.Ordres -and ($script:Mode -eq 'periodique')) { $script:VersionDebutPasse = Get-VersionManifeste }
         Invoke-Passe -Cfg $cfg
         if ($script:Mode -eq 'periodique') {
             Invoke-EtapeCalque -Cfg $cfg
             Invoke-EtapeMaj -Cfg $cfg
+            Invoke-EtapeOrdres -Cfg $cfg
         }
         $script:CodeSortie = 0
     }

@@ -28,6 +28,7 @@ ENVOI = os.environ.get("ENVOI") or os.path.join(RACINE, "envoi")      # ENVOI=<d
 SCRIPT = os.path.join(ENVOI, "readyroom_envoi.ps1")
 INSTALLEUR = os.path.join(ENVOI, "installer_envoi.ps1")
 CALQUE = os.path.join(ENVOI, "readyroom_calque.ps1")        # le module du calque Battleground (1.4.0)
+ORDRES = os.path.join(ENVOI, "readyroom_ordres.ps1")        # le module du canal des demandes de la Ready Room (1.7.0)
 EXEMPLE = os.path.join(ENVOI, "readyroom_envoi.exemple.json")
 PWSH = os.environ.get("PWSH") or "pwsh"
 JETON = "JETON-DU-BANC-0123456789"
@@ -272,10 +273,13 @@ T_MAIN, T_INST = open(SCRIPT, "rb").read(), open(INSTALLEUR, "rb").read()
 CALQUE_PRESENT = os.path.exists(CALQUE)
 A_CAL = ast(CALQUE) if CALQUE_PRESENT else {"erreurs": ["module absent"], "types": [], "params": [], "commandes": [], "fonctions": [], "jetons": [], "clean": False, "textes": {}}
 T_CAL = open(CALQUE, "rb").read() if CALQUE_PRESENT else b""
+ORDRES_PRESENT = os.path.exists(ORDRES)
+A_ORD = ast(ORDRES) if ORDRES_PRESENT else {"erreurs": ["module absent"], "types": [], "params": [], "commandes": [], "fonctions": [], "jetons": [], "clean": False, "textes": {}}
+T_ORD = open(ORDRES, "rb").read() if ORDRES_PRESENT else b""
 
-ajoute("syntaxe", "le parseur de PowerShell lit les deux scripts et le module du calque sans erreur",
-       f"readyroom_envoi.ps1 : {len(A_MAIN['erreurs'])} erreur(s) ; installer_envoi.ps1 : {len(A_INST['erreurs'])} erreur(s) ; readyroom_calque.ps1 : {len(A_CAL['erreurs'])} erreur(s)",
-       not A_MAIN["erreurs"] and not A_INST["erreurs"] and not A_CAL["erreurs"])
+ajoute("syntaxe", "le parseur de PowerShell lit les deux scripts et les modules du calque et du canal des demandes sans erreur",
+       f"readyroom_envoi.ps1 : {len(A_MAIN['erreurs'])} erreur(s) ; installer_envoi.ps1 : {len(A_INST['erreurs'])} erreur(s) ; readyroom_calque.ps1 : {len(A_CAL['erreurs'])} erreur(s) ; readyroom_ordres.ps1 : {len(A_ORD['erreurs'])} erreur(s)",
+       not A_MAIN["erreurs"] and not A_INST["erreurs"] and not A_CAL["erreurs"] and not A_ORD["erreurs"])
 
 PS7_TYPES = {"TernaryExpressionAst", "PipelineChainAst", "NullConditionalMemberAccessAst", "NullConditionalIndexExpressionAst"}
 PS7_JETONS = {"QuestionQuestion", "QuestionQuestionEquals", "QuestionDot", "QuestionLBracket", "AndAnd", "OrOr", "Question"}
@@ -284,7 +288,7 @@ PS7_PARAMS = {"Parallel", "SkipCertificateCheck", "SkipHttpErrorCheck", "AsHasht
 PS7_TEXTE = [r"ToHexString", r"HashData", r"\[(System\.)?IO\.Path\]::Join\(", r"GetRelativePath", r"\$IsWindows", r"\$IsLinux",
              r"\$IsMacOS", r"\$IsCoreCLR", r"\$PSStyle", r"Get-Error", r"Join-String", r"Test-Json", r"utf8NoBOM", r"::Move\([^)]*,[^)]*,"]
 mauvais = []
-for nom, a, t in (("envoi", A_MAIN, T_MAIN), ("installateur", A_INST, T_INST), ("calque", A_CAL, T_CAL)):
+for nom, a, t in (("envoi", A_MAIN, T_MAIN), ("installateur", A_INST, T_INST), ("calque", A_CAL, T_CAL), ("ordres", A_ORD, T_ORD)):
     for k in sorted(PS7_TYPES & set(a["types"])):
         mauvais.append(f"{nom} : {k}")
     for k in sorted(PS7_JETONS & set(a["jetons"])):
@@ -301,7 +305,7 @@ for nom, a, t in (("envoi", A_MAIN, T_MAIN), ("installateur", A_INST, T_INST), (
         mauvais.append(f"{nom} : octet hors ASCII (PowerShell 5.1 lit un fichier sans BOM dans la page de code du systeme)")
     if t.startswith(b"\xef\xbb\xbf"):
         mauvais.append(f"{nom} : BOM")
-ajoute("5.1", "l'arbre syntaxique des deux scripts et du module du calque n'a aucune construction propre à PowerShell 7 (ni ?? ?. ternaire && || -Parallel -SkipCertificateCheck -SkipHttpErrorCheck…), ni API .NET absente de 5.1, et le texte est en ASCII pur",
+ajoute("5.1", "l'arbre syntaxique des deux scripts et des modules du calque et du canal des demandes n'a aucune construction propre à PowerShell 7 (ni ?? ?. ternaire && || -Parallel -SkipCertificateCheck -SkipHttpErrorCheck…), ni API .NET absente de 5.1, et le texte est en ASCII pur",
        "aucune" if not mauvais else "; ".join(mauvais), not mauvais)
 
 # ================================================================== envoyé / déjà reçu
@@ -819,21 +823,23 @@ ajoute("installateur : -Desinstaller (hors cadrage)", "retire la tâche « Ready
 
 # ================================================================== interdits (extra) : liste blanche des commandes
 OK_MAIN = {"Set-StrictMode", "Split-Path", "Join-Path", "Add-Type", "New-Object", "ConvertFrom-Json", "Where-Object", "Sort-Object", "Write-Host",
-           "Invoke-MajSurPasse", "Invoke-Calque", "<dynamique>"} | set(A_MAIN["fonctions"])   # la mise a jour : le point-source du module commun (porte « maj : l'envoi » de portes_maj.py)
+           "Invoke-MajSurPasse", "Invoke-Calque", "Invoke-Ordres", "<dynamique>"} | set(A_MAIN["fonctions"])   # la mise a jour : le point-source du module commun (porte « maj : l'envoi » de portes_maj.py)
 OK_INST = {"Set-StrictMode", "Split-Path", "Join-Path", "New-Object", "ConvertFrom-Json", "Write-Host", "Get-ScheduledTask", "Unregister-ScheduledTask",
            "New-ScheduledTaskAction", "New-ScheduledTaskPrincipal", "New-ScheduledTaskSettingsSet", "New-ScheduledTaskTrigger",
            "Register-ScheduledTask", "New-TimeSpan", "Get-Date"} | set(A_INST["fonctions"])
 OK_CAL = {"Add-Type", "New-Object", "ConvertFrom-Json", "ForEach-Object", "Sort-Object", "Get-ErreurInterne", "<dynamique>"} | set(A_CAL["fonctions"])   # le module du calque : ses fonctions, Get-ErreurInterne (celle du script d'envoi) et quatre commandes de base ; ni Set-Content, Out-File, New-Item, Copy-Item, Move-Item, Remove-Item, Start-Process, Invoke-* : ses seules ecritures sont .NET (l'etat, le JSON en memoire)
+OK_ORD = {"Add-Type", "New-Object", "ConvertFrom-Json", "ForEach-Object", "Sort-Object", "Get-ErreurInterne", "Invoke-Passe", "Invoke-MajSurPasse", "Get-RacineSavedGames", "<dynamique>"} | set(A_ORD["fonctions"])   # le module du canal : ses fonctions, les fonctions du script d'envoi qu'il appelle par leur nom (l'envoi d'une passe, la mise a jour, le dossier des parties) et quelques commandes de base ; ses seules ecritures sont .NET (aucune ecriture de fichier)
 hors = ([f"envoi : {c}" for c in A_MAIN["commandes"] if c not in OK_MAIN] + [f"installateur : {c}" for c in A_INST["commandes"] if c not in OK_INST]
-        + [f"calque : {c}" for c in A_CAL["commandes"] if c not in OK_CAL])
+        + [f"calque : {c}" for c in A_CAL["commandes"] if c not in OK_CAL] + [f"ordres : {c}" for c in A_ORD["commandes"] if c not in OK_ORD])
 interdit_txt = re.compile(r"Invoke-Expression|\biex\b|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|Start-Process|DownloadString|DownloadFile|WebClient|"
                           r"Set-ExecutionPolicy|RunAs|Remove-Item|Net\.Sockets|TcpClient|Invoke-Command|Enable-PSRemoting|Get-Credential|ConvertTo-SecureString|-Verb")
-trouve = [f"{n} : {mm.group(0)}" for n, t in (("envoi", T_MAIN), ("installateur", T_INST), ("calque", T_CAL)) for mm in interdit_txt.finditer(t.decode("utf-8"))]
+trouve = [f"{n} : {mm.group(0)}" for n, t in (("envoi", T_MAIN), ("installateur", T_INST), ("calque", T_CAL), ("ordres", T_ORD)) for mm in interdit_txt.finditer(t.decode("utf-8"))]
 nb_send = T_MAIN.decode("utf-8").count(".SendAsync(")
 nb_send_cal = T_CAL.decode("utf-8").count(".SendAsync(")
-ok_i = not hors and not trouve and nb_send == 1 and nb_send_cal == 1 and CALQUE_PRESENT
-ajoute("interdits (hors cadrage)", "aucune commande hors liste blanche ; ni Invoke-Expression, ni code téléchargé, ni élévation, ni suppression hors de la purge (File.Delete) ; un seul appel réseau dans le script d'envoi (le POST des .rrlog) et un seul dans le module du calque (le POST du calque) ; le module n'écrit que par .NET (aucune commande d'écriture de fichier)",
-       f"commandes hors liste : {hors or 'aucune'} ; motifs interdits : {trouve or 'aucun'} ; appels réseau (SendAsync) : envoi {nb_send}, calque {nb_send_cal}", ok_i)
+nb_send_ord = T_ORD.decode("utf-8").count(".SendAsync(")
+ok_i = not hors and not trouve and nb_send == 1 and nb_send_cal == 1 and nb_send_ord == 1 and CALQUE_PRESENT and ORDRES_PRESENT
+ajoute("interdits (hors cadrage)", "aucune commande hors liste blanche ; ni Invoke-Expression, ni code téléchargé, ni élévation, ni suppression hors de la purge (File.Delete) ; un seul appel réseau dans le script d'envoi (le POST des .rrlog) et un seul dans le module du calque (le POST du calque) et un seul dans le module du canal (la requête commune au GET et au POST des demandes) ; les modules n'écrivent que par .NET (aucune commande d'écriture de fichier)",
+       f"commandes hors liste : {hors or 'aucune'} ; motifs interdits : {trouve or 'aucun'} ; appels réseau (SendAsync) : envoi {nb_send}, calque {nb_send_cal}, canal {nb_send_ord}", ok_i)
 
 # ================================================================== version 1.1.0 : plusieurs instances
 import stat as _stat  # noqa: E402

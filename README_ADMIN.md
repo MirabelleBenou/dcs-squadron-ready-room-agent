@@ -1,4 +1,4 @@
-# Ready Room server agent — v1.5.0 — administrator's guide
+# Ready Room server agent — v1.7.0 — administrator's guide
 
 *[Version française](README_ADMIN.fr.md)*
 
@@ -113,7 +113,7 @@ The agent itself sends nothing. The upload is **a separate script**, `envoi\read
 - **a file in which no player connected is not sent**;
 - next to each processed file, it puts **a small marker** (one line of text): `.envoye` (received), `.sansjoueur` (skipped), `.refuse` (the Ready Room refused it: it is not sent again);
 - an upload that fails (network, Ready Room outage) is not marked: the file is sent again at the next pass;
-- it writes only these markers (in `Logs\ReadyRoom\`), its log and its lock (next to itself). **No elevation of rights, no module to install. The only other network calls are the optional, off-by-default update check of §8 (a `GET` on your Ready Room, and a download from the project's GitHub releases only if you allow it) and the optional, off-by-default Battleground layer of §9 (a `POST` on your Ready Room for the layer, and one per picture it asks for).** The token is written only once, in its configuration, and never in the log.
+- it writes only these markers (in `Logs\ReadyRoom\`), its log and its lock (next to itself). **No elevation of rights, no module to install. The only other network calls are the optional, off-by-default update check of §8 (a `GET` on your Ready Room, and a download from the project's GitHub releases only if you allow it), the optional, off-by-default Battleground layer of §9 (a `POST` on your Ready Room for the layer, and one per picture it asks for) and, only if you tick the box of §10, a waiting call that fetches the Ready Room's requests (a `GET`, and a `POST` for the result of each request).** The token is written only once, in its configuration, and never in the log.
 
 The log names the instance on each line (`Instance\file`). You can install or update the agent while DCS is running: the assistant then says that the new agent will be loaded at the next DCS start and that the running mission keeps its agent version.
 
@@ -175,6 +175,33 @@ If your server runs DCSServerBot with the **Battleground** plugin, the upload sc
 | `bg_psql` | a full path (optional) | the `psql.exe` to use, if the registry does not find it. |
 
 **In the assistant.** A box "Battleground drawings", under the update row: the box "Send the Battleground drawings to the Ready Room" (unticked), the folder that holds Battleground's configuration file (often `DCSBattleground.json` or `config.json`) with **Browse…**, the choice **Blue / Red** (none chosen at first) and **Try reading**. The field, the choice and the button are greyed while the box is unticked. Under the folder, one line checks it, without connecting to the database: the name of the configuration file found (for example "DCSBattleground.json found"), the database as `account@host:port/database` (never the password), the DCS server of this instance found or not in `servers`, `psql` found or "psql not found". **Try reading** does everything a pass does up to the JSON, **sends nothing and writes nothing**, and says "12 drawings of the blue coalition ready to be sent (1 skipped)" or why it cannot. Under the folder, the line also says whether Battleground's pictures folder was found ("images folder found", "images folder not found: <path>" or "no images folder in the configuration (assets_path_external)"), and **Try reading** adds "· 3 images (1 skipped)" or "· no images" to its answer (it reads and hashes the pictures like a pass, and sends nothing). **Current settings** and the tooltips of the "Upload" line list the four keys, with "(default: …)" for a missing one.
+
+## 10. The Ready Room's requests (optional, off by default)
+
+From version 1.7.0 the upload script can let your Ready Room **ask** it for three things, instead of waiting for the next pass. **It does nothing until you tick the box in the assistant** (`ordres`, `false` by default); unticked, the script's pass is exactly what it was in 1.6.0: no call, the same log lines, the same exit code.
+
+**The box.** In the assistant, under the update row: "Let the Ready Room ask: send the recordings, check for an update, give the version" (unticked). It is written like the update settings, in `readyroom_envoi.json`, and the summary says "Ready Room requests: yes" or "no".
+
+| key | values | effect |
+|---|---|---|
+| `ordres` | `false` (default), `true` | `true`: during the periodic pass, once the update check is done, the script opens a channel to your Ready Room and answers its requests. A missing or malformed value is `false`, and never makes the script refuse the configuration. |
+
+**The three requests, and only these.**
+- `rrlog`: send the finished recordings now, by the very pass of the script (the same code, the same rules and the same markers as the 5-minute pass). The answer gives the counters: sent, without player, refused, failed, in progress.
+- `agent-maj`: run the update step of §8 now, **with your settings** (`maj_mode`, `maj_pilotage`): the Ready Room cannot install anything your settings do not already allow, and the address of an archive is still never given by it. The answer gives the state of the update afterwards. If a version was installed, the channel closes after the answer.
+- `agent-version`: give the installed version and the state of the update, nothing else is done.
+
+Any other request is answered "refused" ("unknown request of this version"). A request that fails is answered "failed" with the type of the error only; a failure of the channel never changes the exit code of the pass, nor the markers, nor the state of the update.
+
+**How it works.** It is a waiting call (long polling), only in the periodic pass (never at Windows shutdown), after the `.rrlog` files, the Battleground layer and the update check. The script makes a `GET` on the address of your configuration, its last segment `rrlog` replaced by `ordres`, followed by `?attente=25`, with the same token and the headers `X-RR-Agent-Version`, `X-RR-Agent-Mode`, `X-RR-Agent-Pilotage` and `X-RR-Agent-Ordres` (the types it knows: `rrlog,agent-maj,agent-version`). The Ready Room holds the call for 25 seconds at most; if it has requests, it answers them (10 are handled at most per answer, 64 KiB at most; any request beyond the tenth is not run, it is answered "refused": the Ready Room never sends more than ten), and the script calls again at once. Redirections are not followed. The delay of a call is 35 seconds at most, reduced to the time left before 285 seconds from the start of the pass, and no call starts if that delay would be under 20 seconds. A `204` answer, or any failure (`5xx`, no answer, no reply within the delay), is followed by a pause so that the script never calls more than once every 20 seconds; a `404`, `401` or `403` closes the channel for this pass (the Ready Room is older, or refuses the token). Each request is answered by a `POST` on `.../ordres/<identifier>` before the next one is taken (15 seconds at most, never after 290 seconds: nothing goes over the network after that). A request that is handed over but not run (already handled in this pass, beyond the tenth, channel closed, more than 30 in the pass) is answered "refused" with the reason, as long as that rule allows it.
+
+**How long.** The channel stays open for the pass only: it closes at 270 seconds, its last call at 290 seconds at the latest (no `GET` starts after 265 seconds, and a request that runs begins no later than 270 seconds), before the next 5-minute pass (the task never runs two passes at once). Each request has its own limit so that a long one cannot push the pass past 300 seconds: `rrlog` is not started after 200 seconds (answered "refused", "too late in this pass: ask again"), no recording starts to be sent after 225 seconds and the delay of a send is cut to the time left before 285 seconds (the detail then says "borne atteinte"); `agent-maj` is not started after 150 seconds, and its download keeps its 120 seconds. At most 30 requests are run in one pass, and a request identifier already handled in the pass is refused ("deja traite"), not run again. If the version installed changed during the pass (the update step installed one), the channel does not open.
+
+**What leaves the server.** The result of each request, nothing else: its status (`fait`, `refuse` or `echec`), a short detail (200 characters at most, **never a path or a file name**: the counters, the state of the update, or the type of an error) and the version of the agent. Never the token, never the content of a recording. The headers above carry the version, your two update settings and the list of the types the script knows.
+
+**The log.** One line per event, in the `ordres` file column: "channel opened", each request (identifier, type, status), each refusal or outage (the code, or "no answer" and the type of the error), and "channel closed: n calls, m requests (reason)". Never the token, never a path.
+
+**What does not change.** The scheduled task and the loader are the same as in 1.6.0 (revision 1 and `"1"`): the new file `envoi\readyroom_ordres.ps1` is placed by the update like the others. If it is missing or broken, the log says so in one line and the pass ends as in 1.6.0. The recordings format (v6) does not change.
 
 Do not hesitate to tell the project what bothers you, through one of these three channels (the same links are at the foot of the assistant's window):
 
