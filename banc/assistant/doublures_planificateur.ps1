@@ -17,7 +17,14 @@ function Get-ScheduledTask {
 
 function Unregister-ScheduledTask {
     param($TaskName, [switch]$Confirm)
-    Add-BancAppel 'Unregister-ScheduledTask' @{ TaskName = $TaskName; Confirm = [bool]$Confirm }
+    # « passe_reelle » : le verrou du script d'envoi etait-il libre au moment du retrait ?
+    $libre = $null
+    $m = Get-BancMonde
+    if ($null -ne $m.PSObject.Properties['passe_reelle']) {
+        try { (New-Object System.IO.FileStream([string]$m.passe_reelle.verrou, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)).Dispose(); $libre = $true }
+        catch { $libre = $false }
+    }
+    Add-BancAppel 'Unregister-ScheduledTask' @{ TaskName = $TaskName; Confirm = [bool]$Confirm; VerrouLibre = $libre }
     Set-BancTache $null
 }
 

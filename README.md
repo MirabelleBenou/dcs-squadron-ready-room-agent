@@ -64,6 +64,8 @@ nothing itself, and a file in which no player connected is not sent. Nothing is 
 downloaded, and without the upload script nothing leaves the server. Sent files are deleted from the server 30 days
 after they were sent; a file that was not sent is never deleted.
 
+**The server's state (on by default, from 1.9.0).** Once installed, the upload script also tells the same Ready Room, for each DCS instance the agent is installed in, whether a mission is running, its name, the server's name, the name of the instance's folder and the **number** of players, never their names. It also answers three commands of the Ready Room: send the recordings, check for an update, give the version. To turn them off: `"etat": false` and `"ordres": false` in `readyroom_envoi.json`. Details: [`README_ADMIN.md`](README_ADMIN.md), §10.
+
 **The Battleground layer (optional, off by default, from 1.4.0).** If you tick the box in the assistant, the upload script also reads the DCS Battleground drawings of your server from the DCSServerBot database, **read-only**, through the server's own `psql.exe`, keeps only the coalition you choose, and sends them to the same Ready Room as one map layer. What leaves: the title, shape, position, colour and notes of each drawing, its author's name as typed in Battleground, its time of last change. What never leaves: the database address, account and password (read at each pass, never stored, never on a command line, in the log or in a file), hidden drawings, the other coalition, avatar addresses, non-HTTPS links, the other servers' rows, the users table. Details: [`README_ADMIN.md`](README_ADMIN.md), §9.
 
 ## Uninstalling

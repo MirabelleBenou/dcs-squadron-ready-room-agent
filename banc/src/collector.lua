@@ -1,11 +1,11 @@
--- Collecteur Ready Room v1.8.0 : environnement de script de la mission.
+-- Collecteur Ready Room v1.9.0 : environnement de script de la mission.
 -- Injecte par le hook via net.dostring_in("mission", "return (...)(a_do_script(...))").
 -- Seules des chaines (et un 0 de bourrage en fin de chunk) traversent a_do_script : jamais une table.
 -- Ce code ne doit contenir aucun crochet fermant suivi de 4 ou 5 signes egal (verifie a la construction).
 if RRAGENT then return RRAGENT.meta(), 0 end
 
 local CFG = RRAGENT_CFG
-local VERSION = "1.8.0"
+local VERSION = "1.9.0"
 local floor, ceil, sqrt, atan2, abs, max, min = math.floor, math.ceil, math.sqrt, math.atan2, math.abs, math.max, math.min
 local fmt, concat = string.format, table.concat
 local pcall, tostring, type, pairs, ipairs = pcall, tostring, type, pairs, ipairs

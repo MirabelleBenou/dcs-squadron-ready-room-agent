@@ -12,6 +12,16 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 
 The components of the package carry the version of the release: the agent core `readyroom_agent_noyau.lua` (written in the first line of every recording), the upload script, its update module and its installer in `envoi\`, and the assistant (shown in its diagnostic). `maj.json`, at the root of the package, states the version, the revision of the scheduled task (1) and the revision of the loader (1); a test checks that it matches the code before any release. In `RRA-V1.3.0` all of them are at 1.3.0; the loader `readyroom_agent.lua`, which almost never changes, keeps its own number (loader 1). The `.rrlog` format has its own number, currently 6 (`FORMAT_RRLOG_v6.md`), which is the second field of the first line of every recording.
 
+## RRA-V1.9.0 — 2026-12-23
+
+**Reading is on by default, acting takes one box.** The server's state (each DCS instance: running, paused, no mission, stopped; the mission's name; the number of players) and the Ready Room's three harmless commands (send the recordings now, check for an update, give the version) no longer need a box. To turn them off: `"etat": false` and `"ordres": false` in `readyroom_envoi.json`. A choice already written there is kept.
+
+**One new box, off by default: "Control the server from the Ready Room".** It does nothing yet. It will allow the coming functions: load, pause, resume, stop or upload a mission; start, stop or restart DCS. The two boxes of 1.7 and 1.8 are gone.
+
+**The upload task now runs almost all the time**, waiting for the Ready Room. While it waits, the upload at Windows shutdown and the assistant's "run a pass" take over from it within seconds; the assistant shows a running task in green.
+
+**Unchanged**: loader rev 1, task rev 1, `.rrlog` format v6, updates and their own settings.
+
 ## RRA-V1.8.0 — 2026-12-23
 
 **The server's state in the Ready Room**: a new box in the assistant, off by default, "Send the server state to the Ready Room". Ticked, the agent sends, for each DCS instance it is installed in: running, paused, no mission, DCS stopped or unknown; since when; the mission's name; the number of players. Never a player's name, an address, a password or a path.

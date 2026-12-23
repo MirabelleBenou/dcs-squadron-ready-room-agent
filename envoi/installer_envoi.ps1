@@ -109,14 +109,18 @@ function Get-ConfigurationEnvoi {
     $majPilotage = $false
     $p = $c.PSObject.Properties['maj_pilotage']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
-    # ordres (facultatif, version 1.7.0) : la case "Accepter les commandes de la Ready Room" ; une valeur hors forme vaut le defaut (le canal d'ordres reste ferme)
-    $ordres = $false
+    # ordres et etat (facultatifs, versions 1.7.0 et 1.8.0) : le canal d'ordres et l'etat du serveur, permis de base depuis la 1.9.0 (cle absente = true) ;
+    # une cle presente est respectee ; une valeur hors forme vaut false : quelqu'un a voulu ecrire un reglage, on ne devine pas
+    $ordres = $true
     $p = $c.PSObject.Properties['ordres']
-    if (($null -ne $p) -and ($p.Value -is [bool])) { $ordres = [bool]$p.Value }
-    # etat (facultatif, version 1.8.0) : la case "Transmettre l'etat du serveur a la Ready Room" ; une valeur hors forme vaut le defaut (rien n'est transmis)
-    $etat = $false
+    if ($null -ne $p) { $ordres = ($p.Value -is [bool]) -and [bool]$p.Value }
+    $etat = $true
     $p = $c.PSObject.Properties['etat']
-    if (($null -ne $p) -and ($p.Value -is [bool])) { $etat = [bool]$p.Value }
+    if ($null -ne $p) { $etat = ($p.Value -is [bool]) -and [bool]$p.Value }
+    # pilotage_serveur (facultatif, version 1.9.0) : la case "Piloter le serveur depuis la Ready Room" ; absente ou hors forme vaut false
+    $pilotageServeur = $false
+    $p = $c.PSObject.Properties['pilotage_serveur']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $pilotageServeur = [bool]$p.Value }
     # bg_actif, bg_dossier, bg_coalition et bg_psql (facultatifs, version 1.4.0) : le calque Battleground, eteint par defaut ; une valeur hors forme vaut le defaut
     # (calque eteint, rien ne part) : le calque ne refuse jamais la configuration. bg_dossier et bg_psql : des chemins absolus.
     $bgActif = $false
@@ -151,6 +155,7 @@ function Get-ConfigurationEnvoi {
         MajPilotage = $majPilotage
         Ordres      = $ordres
         Etat        = $etat
+        PilotageServeur = $pilotageServeur
         BgActif     = $bgActif
         BgDossier   = $bgDossier
         BgCoalition = $bgCoalition

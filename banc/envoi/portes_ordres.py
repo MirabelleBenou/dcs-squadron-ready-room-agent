@@ -14,6 +14,7 @@ de duree (270 s, 265 s, 35 s, 15 s, 20 s, 5 s ramenees a quelques secondes) ; un
 readyroom_maj.ps1 ne differe du fichier du depot que par ses constantes d'origine (le faux depot). PowerShell est lance avec un environnement vide. Aucun appel reseau
 reel : tout passe par 127.0.0.1. Code de sortie : 1 s'il reste au moins un ecart.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -125,6 +126,7 @@ class Monde:
     """Un monde de banc. cfg : surcharges de la configuration (None : la cle est retiree). ordres : la cle « ordres » (None : absente). module : le texte du module
     du canal (None : la copie du banc ; False : le fichier est absent). script : le texte du script d'envoi (None : le vrai)."""
 
+    # depuis la 1.9.0 une cle « ordres » ou « etat » absente vaut true : ce banc ecrit « etat » a false (surcharge par cfg ; None : la cle est retiree)
     def __init__(self, srv, cfg=None, ordres=True, module=None, script=None, avec_maj=True, constantes=None, avec_calque=False):
         self.srv = srv
         self.racine = tempfile.mkdtemp(prefix="rrordres_")
@@ -163,7 +165,7 @@ class Monde:
         self.ecrire_config(ordres=ordres, **(cfg or {}))
 
     def ecrire_config(self, ordres=True, **kw):
-        c = {"adresse": self.srv.adresse, "jeton": JETON, "dossier": self.rr, "saved_games": self.saved}
+        c = {"adresse": self.srv.adresse, "jeton": JETON, "dossier": self.rr, "saved_games": self.saved, "etat": False}
         if ordres is not None:
             c["ordres"] = ordres
         c.update(kw)
@@ -358,15 +360,15 @@ ajoute("ordres : interdits et chargement", "aucune commande hors liste blanche (
        f"commandes hors liste : {hors or 'aucune'} ; motifs interdits : {trouve or 'aucun'} ; SendAsync : module {nb_send_ord}, envoi {nb_send_env} ; points-sources : {charge} ; chargé après le test de la case et du mode : {garde_etape} ; appelé après la mise à jour : {appel_apres_maj}", ok)
 
 # les vraies valeurs : par lecture du module (le banc ne joue que des temps ramenes a quelques secondes)
-valeurs = {n: re.search(r"(?m)^\$script:Ordres" + n + r" = ([0-9.]+)", TXT_ORD) for n in ("FinS", "ReseauFinS", "GetMinS", "PostFinS", "PostMinS", "RrlogMaxS", "RrlogEnvoiS", "MajMaxS", "ParPassage", "AttenteS", "DelaiGetS", "DelaiPostS", "RepliS", "RapideS", "Max", "ReponseMax", "DetailMax")}
+valeurs = {n: re.search(r"(?m)^\$script:Ordres" + n + r" = ([0-9.]+)", TXT_ORD) for n in ("FinS", "ReseauFinS", "GetMinS", "PostFinS", "PostMinS", "RrlogMaxS", "RrlogEnvoiS", "MajMaxS", "ParPassage", "AttenteS", "DelaiGetS", "DelaiPostS", "DelaiCedeS", "RepliS", "RapideS", "Max", "ReponseMax", "DetailMax")}
 vals = {n: (m.group(1) if m else None) for n, m in valeurs.items()}
-attendu = {"FinS": "270", "ReseauFinS": "285", "GetMinS": "20", "PostFinS": "290", "PostMinS": "3", "RrlogMaxS": "200", "RrlogEnvoiS": "225", "MajMaxS": "150", "ParPassage": "30", "AttenteS": "25", "DelaiGetS": "35", "DelaiPostS": "15", "RepliS": "20", "RapideS": "5", "Max": "10", "ReponseMax": "65536", "DetailMax": "200"}
+attendu = {"FinS": "270", "ReseauFinS": "285", "GetMinS": "20", "PostFinS": "290", "PostMinS": "3", "RrlogMaxS": "200", "RrlogEnvoiS": "225", "MajMaxS": "150", "ParPassage": "30", "AttenteS": "25", "DelaiGetS": "35", "DelaiPostS": "15", "DelaiCedeS": "3", "RepliS": "20", "RapideS": "5", "Max": "10", "ReponseMax": "65536", "DetailMax": "200"}
 type_ent = re.search(r"(?m)^\$script:OrdresTypes = '([^']*)'", TXT_ORD)
 url_get = "'?attente=' + $script:OrdresAttenteS" in TXT_ORD
 sans_redir = "$h.AllowAutoRedirect = $false" in TXT_ORD
 sans_expect = "$req.Headers.ExpectContinue = $false" in TXT_ORD
 version_repli = re.search(r"(?m)^\$script:OrdresVersionRepli = '([^']*)'", TXT_ORD)
-ajoute("ordres : les valeurs réelles (C2, C3, C5)", "270 s (le canal s'arrête), 285 s et 20 s (le délai du GET est ramené au temps restant jusqu'à 285 s, aucun GET ne commence si ce délai serait de moins de 20 s : 265 s), 290 s et 3 s (rien de réseau après 290 s, pas de POST de moins de 3 s), 200 s (l'ordre rrlog n'est pas lancé après), 225 s (aucun envoi de .rrlog ne commence après), 150 s (l'ordre agent-maj n'est pas lancé après), 30 ordres par passage, attente=25, 35 s le GET, 15 s le POST, 20 s de repli, 5 s pour un 204 rapide, 10 ordres par réponse, 64 Kio de corps lu, 200 caractères de détail ; X-RR-Agent-Ordres : rrlog,agent-maj,agent-version ; aucune redirection suivie ; pas d'Expect: 100-continue ; la version rendue à défaut de maj.json est celle de maj.json du dépôt",
+ajoute("ordres : les valeurs réelles (C2, C3, C5)", "270 s (le canal s'arrête), 285 s et 20 s (le délai du GET est ramené au temps restant jusqu'à 285 s, aucun GET ne commence si ce délai serait de moins de 20 s : 265 s), 290 s et 3 s (rien de réseau après 290 s, pas de POST de moins de 3 s), 200 s (l'ordre rrlog n'est pas lancé après), 225 s (aucun envoi de .rrlog ne commence après), 150 s (l'ordre agent-maj n'est pas lancé après), 30 ordres par passage, attente=25, 35 s le GET, 15 s le POST (3 s pour un « refuse » quand le signal de cession est là), 20 s de repli, 5 s pour un 204 rapide, 10 ordres par réponse, 64 Kio de corps lu, 200 caractères de détail ; X-RR-Agent-Ordres : rrlog,agent-maj,agent-version ; aucune redirection suivie ; pas d'Expect: 100-continue ; la version rendue à défaut de maj.json est celle de maj.json du dépôt",
        f"{vals} ; types {type_ent and type_ent.group(1)} ; ?attente= construit de la constante : {url_get} ; sans redirection : {sans_redir} ; sans Expect : {sans_expect} ; version de repli {version_repli and version_repli.group(1)} (maj.json {NOUVELLE})",
        vals == attendu and type_ent and type_ent.group(1) == "rrlog,agent-maj,agent-version" and url_get and sans_redir and sans_expect and version_repli and version_repli.group(1) == NOUVELLE)
 
@@ -383,7 +385,7 @@ for nom_c, kw in (("coche", {"ordres": True}), ("decoche", {"ordres": False}), (
     p_ = os.path.join(td, nom_c + ".json")
     json.dump(c, open(p_, "w"))
     cfgs.append(p_)
-attendu_ordres = [True, False, False, False, False, False, False, False]
+attendu_ordres = [True, False, True, False, False, False, False, False]
 json.dump(cfgs, open(os.path.join(td, "liste.json"), "w"))
 verdicts = {}
 for nom_s, chemin_s in (("envoi", SCRIPT), ("installateur", INSTALLEUR), ("assistant", NOYAU_ASSISTANT)):
@@ -391,7 +393,7 @@ for nom_s, chemin_s in (("envoi", SCRIPT), ("installateur", INSTALLEUR), ("assis
     sp = os.path.join(td, "sortie_%s.json" % nom_s)
     res = json.load(open(sp, encoding="utf-8-sig")) if os.path.exists(sp) else []
     verdicts[nom_s] = [x.get("ordres") if x.get("ok") else "refusee" for x in res]
-ajoute("ordres : la clé de la configuration (B1)", "readyroom_envoi.json reçoit la clé facultative « ordres » (booléen) : Get-ConfigurationEnvoi (le même texte dans le script d'envoi, l'installateur et le noyau de l'assistant) rend Ordres vrai pour true ; absente ou hors forme (texte, nombre, null, tableau) : faux, sans jamais refuser la configuration",
+ajoute("ordres : la clé de la configuration (B1)", "readyroom_envoi.json reçoit la clé facultative « ordres » (booléen) : Get-ConfigurationEnvoi (le même texte dans le script d'envoi, l'installateur et le noyau de l'assistant) rend Ordres vrai pour true ou absente (1.9.0) ; faux pour false et hors forme (texte, nombre, null, tableau), sans jamais refuser la configuration",
        f"Ordres rendu (coché, décoché, absente, texte, nombre, null, tableau, « true » texte) : {verdicts}", all(v == attendu_ordres for v in verdicts.values()))
 
 # ================================================================== case decochee : la 1.6.0, a l'identique (A1)
@@ -416,7 +418,7 @@ def journal_1_6_0():
 
 
 cas = []
-for nom_c, ordres_v, module_v in (("clé absente", None, None), ("clé à false", False, None), ("clé à false, module absent", False, False), ("clé hors forme (texte)", "oui", None),
+for nom_c, ordres_v, module_v in (("clé hors forme (tableau)", [True], None), ("clé à false", False, None), ("clé à false, module absent", False, False), ("clé hors forme (texte)", "oui", None),
                                   ("clé hors forme (nombre)", 1, None), ("clé hors forme (texte \"true\")", "true", None)):
     s = serveur()
     s.poser_ordres({"ordres": [ordre(1, "rrlog")]})        # une Ready Room qui aurait un ordre : l'agent n'appelle pas
@@ -428,7 +430,7 @@ for nom_c, ordres_v, module_v in (("clé absente", None, None), ("clé à false"
           and m.marqueurs() == [NOM_A + ".envoye", NOM_B + ".sansjoueur"] and not s.resultats() and r.duree < 30)
     cas.append((nom_c, ok, f"rc {r.rc} ; journal conforme : {m.sans_ordres() == journal_1_6_0()} ; appels {appels}"))
     s.arreter()
-ajoute("ordres : case décochée = la 1.6.0 (A1)", "case décochée (le défaut), clé absente, à false ou hors forme (texte « oui », nombre, texte « true »), module présent ou non : aucun appel au canal (ni GET ni POST sur /api/agent/ordres), le journal est ligne pour ligne celui de la 1.6.0 dans le monde de référence (passe, un envoi, un sans joueur, un en cours, l'appel de la version), même code de sortie (0), mêmes marqueurs",
+ajoute("ordres : clé coupée = la 1.6.0 (A1)", "« ordres » et « etat » à false, ou « ordres » hors forme (tableau, texte « oui », nombre, texte « true »), module présent ou non : aucun appel au canal (ni GET ni POST sur /api/agent/ordres), le journal est ligne pour ligne celui de la 1.6.0 dans le monde de référence (passe, un envoi, un sans joueur, un en cours, l'appel de la version), même code de sortie (0), mêmes marqueurs",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
 # ---- l'extinction : aucun canal, case cochee
@@ -439,7 +441,7 @@ r = m.lancer("extinction")
 appels = [(x["methode"], x["chemin"]) for x in s.recus]
 ok = (r.rc == 0 and not gets(s) and not s.resultats() and not [x for x in m.lignes_journal() if x[2] == "ordres"] and [a_ for a_ in appels if a_[0] == "GET"] == []
       and m.marqueurs() == [NOM_A + ".envoye", NOM_B + ".sansjoueur", NOM_C + ".envoye"])
-ajoute("ordres : l'extinction n'ouvre aucun canal", "case cochée, mode extinction : aucun appel au canal, aucune ligne « ordres » au journal, le module n'est même pas lu ; l'extinction fait ce qu'elle faisait",
+ajoute("ordres : l'extinction n'ouvre aucun canal", "clé true, mode extinction : aucun appel au canal, aucune ligne « ordres » au journal, le module n'est même pas lu ; l'extinction fait ce qu'elle faisait",
        f"rc {r.rc} ; appels {appels} ; lignes du canal {[x for x in m.lignes_journal() if x[2] == 'ordres']}", ok)
 s.arreter()
 
@@ -617,7 +619,7 @@ def monde_etat(etat_v, reponse_etat=None):
     return s_, m_, r_
 
 
-s0, m0, r0 = monde_etat(None)
+s0, m0, r0 = monde_etat(False)
 cas = []
 for nom_c, rep_e, entete in (("état accepté", None, "etat-1"), ("route absente (404)", {"statut": 404}, None), ("état refusé (500)", {"statut": 500}, None)):
     s, m, r = monde_etat(True, rep_e)
@@ -791,10 +793,10 @@ hp = po["entetes"]
 corps_po = po["json"]
 ok = (r.rc == 0 and g["chemin"] == ROUTE_ORDRES + "?attente=25" and g["methode"] == "GET" and h.get("Authorization") == "Bearer " + JETON and h.get("X-RR-Agent-Version") == INSTALLEE
       and h.get("X-RR-Agent-Mode") == "automatique" and h.get("X-RR-Agent-Pilotage") == "1" and h.get("X-RR-Agent-Ordres") == "rrlog,agent-maj,agent-version"
-      and not any(k.lower() == "expect" for k in h)
+      and h.get("X-RR-Agent-Pilotage-Serveur") == "0" and not any(k.lower() == "expect" for k in h)
       and po["chemin"] == ROUTE_ORDRES + "/ordre-1" and hp.get("Authorization") == "Bearer " + JETON and hp.get("Content-Type", "").startswith("application/json")
       and not any(k.lower() == "expect" for k in hp) and set(corps_po) == {"statut", "detail", "version"} and corps_po["version"] == INSTALLEE and len(corps_po["detail"]) <= 200)
-ajoute("ordres : les deux appels (C3, C5)", "GET <adresse dont rrlog devient ordres>?attente=25 avec Authorization: Bearer, X-RR-Agent-Version (maj.json), X-RR-Agent-Mode, X-RR-Agent-Pilotage (1 ou 0) et X-RR-Agent-Ordres: rrlog,agent-maj,agent-version, sans Expect ; POST <même adresse>/<id> avec Authorization, JSON de trois clés exactement (statut, detail, version), détail de 200 caractères au plus",
+ajoute("ordres : les deux appels (C3, C5)", "GET <adresse dont rrlog devient ordres>?attente=25 avec Authorization: Bearer, X-RR-Agent-Version (maj.json), X-RR-Agent-Mode, X-RR-Agent-Pilotage (1 ou 0), X-RR-Agent-Pilotage-Serveur (0 : clé absente) et X-RR-Agent-Ordres: rrlog,agent-maj,agent-version, sans Expect ; POST <même adresse>/<id> avec Authorization, JSON de trois clés exactement (statut, detail, version), détail de 200 caractères au plus",
        f"GET {g['chemin']} ; en-têtes {[k + '=' + str(v) for k, v in h.items() if k.startswith('X-RR')]} ; POST {po['chemin']} {corps_po}", ok)
 s.arreter()
 
@@ -1058,6 +1060,280 @@ for nom_c, kw, ordres_posees, attendu in (
     s.arreter()
 ajoute("ordres : une erreur du canal ne change rien au reste (C1, C4)", "une exception dans un ordre (rrlog, agent-maj : « echec », le type de l'exception seul, les ordres suivants sont traités), dans le canal, ou le module absent, cassé ou vide : une ligne au journal, le code de sortie (0), les marqueurs des .rrlog, le journal de la passe, le paquet et l'état de la mise à jour (maj\\etat.json) sont ceux d'un passage sans le canal (comparés, fichier par fichier, à ceux d'un passage case décochée)",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ================================================================== la clé « pilotage_serveur » (1.9.0, A2, A3)
+cfgs = []
+for k, v in enumerate((True, False, "absente", "oui", 1, None, [True], "true")):
+    c = {"adresse": "https://readyroom.exemple.org/api/agent/rrlog", "jeton": "abc", "dossier": os.path.join(td, "dossier")}
+    if v != "absente":
+        c["pilotage_serveur"] = v
+    p_ = os.path.join(td, "ps%d.json" % k)
+    json.dump(c, open(p_, "w"))
+    cfgs.append(p_)
+json.dump(cfgs, open(os.path.join(td, "liste_ps.json"), "w"))
+verdicts = {}
+for nom_s, chemin_s in (("envoi", SCRIPT), ("installateur", INSTALLEUR), ("assistant", NOYAU_ASSISTANT)):
+    sp = os.path.join(td, "sortie_ps_%s.json" % nom_s)
+    pwsh_json(["-File", os.path.join(ici, "essai_config.ps1"), chemin_s, os.path.join(td, "liste_ps.json"), sp])
+    res = json.load(open(sp, encoding="utf-8-sig")) if os.path.exists(sp) else []
+    verdicts[nom_s] = [x.get("pilotage") if x.get("ok") else "refusee" for x in res]
+ajoute("pilotage serveur : la clé « pilotage_serveur » (1.9.0, A2)", "dans les trois Get-ConfigurationEnvoi : vrai pour true ; absente ou hors forme : faux, sans refuser la configuration",
+       verdicts, all(v == [True] + [False] * 7 for v in verdicts.values()))
+
+vus = []
+for valeur in (None, True):
+    s = serveur()
+    s.poser_ordres({"retard": 0.5, "ordres": [ordre(1, "agent-version"), ordre(2, "rrlog")]}, {"statut": 404})
+    m = Monde(s, cfg={"pilotage_serveur": valeur})
+    m.appel_recent()
+    r = m.lancer()
+    entetes = [{k: v for k, v in g["entetes"].items() if k != "Host"} for g in gets(s)]
+    vus.append({"rc": r.rc, "appels": [(x["methode"], x["chemin"]) for x in s.recus], "resultats": s.resultats(), "journal": [(x[2], x[3]) for x in m.lignes_journal()],
+                "annonce": [e.pop("X-RR-Agent-Pilotage-Serveur", None) for e in entetes], "entetes": entetes, "marqueurs": m.marqueurs()})
+    s.arreter()
+a_, b_ = vus
+differences = [k for k in ("rc", "appels", "resultats", "journal", "entetes", "marqueurs") if a_[k] != b_[k]]
+ok = a_["rc"] == 0 and not differences and set(a_["annonce"]) == {"0"} and set(b_["annonce"]) == {"1"} and len(a_["annonce"]) >= 2
+ajoute("pilotage serveur : annoncé seulement (1.9.0, A3)", "la clé à true ne change que l'en-tête X-RR-Agent-Pilotage-Serveur du GET (0 sans la clé, 1 avec) : mêmes appels, mêmes résultats, même journal, mêmes autres en-têtes, même code de sortie",
+       f"en-têtes {a_['annonce']} puis {b_['annonce']} ; différences {differences or 'aucune'}", ok)
+
+# ================================================================== céder la main (1.9.0, C1 à C4)
+LONG = {"FinS": 60, "ReseauFinS": 75, "DelaiGetS": 35, "PostFinS": 80}          # un canal qui, sans signal, attendrait des dizaines de secondes
+NOM_R = "rr_20261219-120000_R.rrlog"
+
+
+def signal_de(m):
+    return os.path.join(m.dir_envoi, "readyroom_envoi.ceder")
+
+
+def verrou_libre(m):
+    try:
+        with open(os.path.join(m.dir_envoi, "readyroom_envoi.verrou"), "ab") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, fcntl.LOCK_UN)
+        return True
+    except OSError:
+        return False
+
+
+def poser_signal(m):
+    """Pose le signal et rend le temps (s) jusqu'à ce que le verrou du passage soit libre."""
+    t = time.monotonic()
+    open(signal_de(m), "w").close()
+    attendre(lambda: verrou_libre(m), 40)
+    return time.monotonic() - t
+
+
+def ceder_pendant_get(module=None, constantes=None):
+    s = serveur()
+    s.regler_ordres(statut=204, retard=25)
+    m = Monde(s, module=module, constantes=constantes or LONG)
+    m.appel_recent()
+    p = m.lancer_async()
+    attendre(lambda: gets(s), 40)
+    time.sleep(1.5)
+    tenu = not verrou_libre(m)
+    delai = poser_signal(m)
+    r = m.finir_async(p)
+    return s, m, r, tenu, delai
+
+
+s, m, r, tenu, delai = ceder_pendant_get()
+ok = r.rc == 0 and tenu and delai <= 2.0 and len(gets(s)) == 1 and m.lignes_ordres() == ["canal ouvert", "canal ferme : 1 appels, 0 ordres (cede)"] and r.duree < 20
+ajoute("céder : signal pendant un GET de 25 s (C1)", "le verrou est rendu en 2 s au plus, le GET est abandonné, le canal se ferme (« cede »), le passage finit (code 0)",
+       f"rc {r.rc} ; verrou tenu avant {tenu} ; rendu en {delai:.2f} s ; {m.lignes_ordres()}", ok)
+s.arreter()
+
+# le GET annulé est sans effet sur le code et la sortie
+cas = []
+avec_gc = lire(MODULE, "r").replace("    Write-OrdresLog ('canal ferme : ' +", "    [System.GC]::Collect(); [System.GC]::WaitForPendingFinalizers(); [System.GC]::Collect()\n    Write-OrdresLog ('canal ferme : ' +")
+sans_lecture = "\n".join(l for l in avec_gc.split("\n") if "try { $null = $tache.Wait(500) }" not in l)
+assert avec_gc != lire(MODULE, "r") and sans_lecture != avec_gc
+for nom_c, texte in (("tâche annulée lue", avec_gc), ("tâche annulée jamais lue", sans_lecture)):
+    s, m, r, tenu, delai = ceder_pendant_get(module=module_ordres(texte=texte, **LONG))
+    hors_journal = [l for l in r.sortie.splitlines() if l.strip() and not re.match(r"\d{4}-\d\d-\d\dT[0-9:]{8}Z\t", l)]
+    cas.append((nom_c, r.rc == 0 and not hors_journal and m.lignes_ordres()[-1] == "canal ferme : 1 appels, 0 ordres (cede)", f"rc {r.rc} ; sortie hors journal {hors_journal[:3]} ; {m.lignes_ordres()}"))
+    s.arreter()
+ajoute("céder : le GET abandonné sans effet sur la sortie (C1)", "le GET annulé est sans effet sur le code et la sortie",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# pendant le repli (20 s en vrai)
+s = serveur()
+s.regler_ordres(statut=500)
+m = Monde(s, constantes=dict(LONG, RepliS=25))
+m.appel_recent()
+p = m.lancer_async()
+attendre(lambda: any(l.startswith("reponse 500") for l in m.lignes_ordres()), 40)
+time.sleep(1.0)
+delai = poser_signal(m)
+r = m.finir_async(p)
+ok = r.rc == 0 and delai <= 2.0 and len(gets(s)) == 1 and m.lignes_ordres()[-1] == "canal ferme : 1 appels, 0 ordres (cede)"
+ajoute("céder : signal pendant le repli (C1)", "le repli (25 s ici) s'arrête : verrou rendu en 2 s au plus, aucun nouveau GET, « cede »", f"rc {r.rc} ; rendu en {delai:.2f} s ; {m.lignes_ordres()}", ok)
+s.arreter()
+
+# pendant un ordre : après lui
+s = serveur()
+s.poser_ordres({"retard": 1.0, "ordres": [ordre(1, "rrlog"), ordre(2, "agent-version")]})
+s.regler_ordres(statut=204, retard=25)
+m = Monde(s, constantes=dict(LONG, RrlogMaxS=30, RrlogEnvoiS=40, DelaiPostS=5))
+m.appel_recent()
+
+
+def lent_et_fichier():
+    s.regler(retard=4.0)
+    m.rrlog(NOM_R, age_s=5 * MIN)
+
+
+p = m.lancer_async()
+attendre(lambda: gets(s), 40)
+lent_et_fichier()
+attendre(lambda: s.requetes("POST", ROUTE), 40)
+t_signal = time.monotonic()
+open(signal_de(m), "w").close()
+r = m.finir_async(p)
+j1, j2 = un_resultat(s, 1), un_resultat(s, 2)
+ok = (r.rc == 0 and j1 and j1["statut"] == "fait" and j1["detail"].startswith("envoy\u00e9s 1,") and m.marqueurs() == [NOM_R + ".envoye"]
+      and j2 == {"statut": "refuse", "detail": "canal ferme", "version": INSTALLEE} and len(gets(s)) == 1 and m.lignes_ordres()[-1] == "canal ferme : 3 appels, 1 ordres (cede)")
+ajoute("céder : signal pendant un ordre rrlog (C1)", "l'ordre en cours va à son terme (le .rrlog part, résultat « fait ») ; le suivant est refusé « canal ferme » ; le canal se ferme « cede », aucun nouveau GET",
+       f"rc {r.rc} ; résultats {j1} / {j2} ; marqueurs {m.marqueurs()} ; {m.lignes_ordres()}", ok)
+s.arreter()
+
+# apres « cede », un serveur devenu muet : les refus ne retiennent pas le verrou (vraies valeurs : 15 s le POST, 3 s apres cede)
+s = serveur()
+s.poser_ordres({"retard": 1.0, "ordres": [ordre(1, "rrlog"), ordre(2, "agent-version"), ordre(3, "agent-version")]})
+s.regler_ordres(statut=204, retard=25)
+s.regler_ordres_post(apres=1, retard=40)
+m = Monde(s, constantes=dict(LONG, RrlogMaxS=30, RrlogEnvoiS=40, DelaiPostS=15))
+m.appel_recent()
+p = m.lancer_async()
+attendre(lambda: gets(s), 40)
+s.regler(retard=4.0)
+m.rrlog(NOM_R, age_s=5 * MIN)
+attendre(lambda: s.requetes("POST", ROUTE), 40)
+open(signal_de(m), "w").close()
+attendre(lambda: posts_ordres(s) and "code" in posts_ordres(s)[0], 40)
+t0 = time.monotonic()
+attendre(lambda: verrou_libre(m), 45)
+rendu = time.monotonic() - t0
+r = m.finir_async(p)
+j1 = un_resultat(s, 1)
+coupe = "cede : pas de reponse, les refus suivants ne sont pas envoyes"
+ok = (r.rc == 0 and j1 and j1["statut"] == "fait" and rendu <= 5.0 and len(posts_ordres(s)) == 2 and m.lignes_ordres().count(coupe) == 1
+      and m.lignes_ordres()[-1] == "canal ferme : 3 appels, 1 ordres (cede)")
+ajoute("céder : serveur muet pendant les refus (C1)", "trois ordres, signal pendant le premier, plus aucune réponse ensuite : un seul refus envoyé (3 s au plus), une ligne au journal, le verrou est rendu en 5 s au plus après le premier ordre et son POST",
+       f"rc {r.rc} ; verrou rendu en {rendu:.2f} s ; POST de résultat {len(posts_ordres(s))} ; {m.lignes_ordres()}", ok)
+s.arreter()
+
+# canal fermé par « duree », puis le signal : les refus suivants ont aussi le délai court (ici 6 s le POST, 3 s avec le signal)
+s = serveur()
+s.poser_ordres({"retard": 1.0, "ordres": [ordre(1, "rrlog"), ordre(2), ordre(3), ordre(4)]})
+s.regler_ordres(statut=204, retard=25)
+s.regler_ordres_post(apres=1, retard=40)
+m = Monde(s, constantes=dict(LONG, FinS=6, ReseauFinS=40, RrlogMaxS=30, RrlogEnvoiS=40, DelaiPostS=6))
+m.appel_recent()
+p = m.lancer_async()
+attendre(lambda: gets(s), 40)
+s.regler(retard=7.0)
+m.rrlog(NOM_R, age_s=5 * MIN)
+attendre(lambda: len(posts_ordres(s)) >= 2, 40)
+open(signal_de(m), "w").close()            # pendant le POST du premier refus
+attendre(lambda: len(posts_ordres(s)) >= 3, 40)
+t0 = time.monotonic()
+attendre(lambda: verrou_libre(m), 45)
+rendu = time.monotonic() - t0
+r = m.finir_async(p)
+coupe = "cede : pas de reponse, les refus suivants ne sont pas envoyes"
+ok = (r.rc == 0 and rendu <= 5.0 and len(posts_ordres(s)) == 3 and m.lignes_ordres().count(coupe) == 1
+      and m.lignes_ordres()[-1] == "canal ferme : 4 appels, 1 ordres (duree)")
+ajoute("céder : signal sur un canal déjà fermé (C1)", "canal fermé par « duree », signal posé pendant le premier refus : le refus suivant a le délai court (3 s), sans réponse il arrête les suivants, la raison au journal reste « duree »",
+       f"rc {r.rc} ; verrou rendu {rendu:.2f} s après le 2e refus envoyé ; POST de résultat {len(posts_ordres(s))} ; {m.lignes_ordres()}", ok)
+s.arreter()
+
+# hors du canal, rien n'est interrompu
+s = serveur()
+s.regler(retard=2.0)
+s.regler_ordres(statut=204, retard=25)
+m = Monde(s, constantes=LONG)
+m.appel_recent()
+m.rrlog("rr_20261219-120000_A.rrlog", age_s=5 * MIN)
+m.rrlog("rr_20261219-120100_B.rrlog", age_s=4 * MIN, graine=1)
+p = m.lancer_async()
+attendre(lambda: s.requetes("POST", ROUTE), 40)
+open(signal_de(m), "w").close()
+r = m.finir_async(p)
+ok = (r.rc == 0 and m.marqueurs() == ["rr_20261219-120000_A.rrlog.envoye", "rr_20261219-120100_B.rrlog.envoye"] and not gets(s)
+      and m.lignes_ordres() == ["canal ouvert", "canal ferme : 0 appels, 0 ordres (cede)"])
+ajoute("céder : hors du canal, le signal n'interrompt rien (C1)", "signal posé pendant la passe : les deux .rrlog partent ; le canal, ensuite, se ferme « cede » sans un GET",
+       f"rc {r.rc} ; marqueurs {m.marqueurs()} ; GET {len(gets(s))} ; {m.lignes_ordres()}", ok)
+s.arreter()
+
+# un signal oublié
+cas = []
+for nom_c, mode in (("passage périodique", None), ("extinction", "extinction")):
+    s = serveur()
+    s.regler_ordres(statut=204, retard=1.5)
+    m = Monde(s)
+    m.appel_recent()
+    open(signal_de(m), "w").close()
+    r = m.lancer(mode)
+    ferme = m.lignes_ordres()[-1:]
+    ok = r.rc == 0 and not os.path.exists(signal_de(m)) and (mode == "extinction" or (len(gets(s)) >= 2 and ferme[0].endswith("(duree)")))
+    cas.append((nom_c, ok, f"rc {r.rc} ; signal resté {os.path.exists(signal_de(m))} ; GET {len(gets(s))} ; {ferme}"))
+    s.arreter()
+ajoute("céder : un signal oublié ne coupe pas (C4)", "signal présent avant le départ : effacé par qui obtient le verrou (périodique, extinction) ; le passage périodique tient son canal entier",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+cas = []
+bloque = lire(SCRIPT, "r").replace("[System.IO.File]::Delete($script:Signal)", "throw (New-Object System.UnauthorizedAccessException)")
+assert bloque != lire(SCRIPT, "r")
+for nom_c, script_v, poser in (("un dossier à sa place", None, lambda m: os.makedirs(signal_de(m))), ("un fichier qui ne s'efface pas", bloque.encode("ascii"), lambda m: open(signal_de(m), "w").close())):
+    s = serveur()
+    s.regler_ordres(statut=204, retard=1.5)
+    m = Monde(s, script=script_v)
+    m.appel_recent()
+    poser(m)
+    r = m.lancer()
+    dites = [x[3] for x in m.lignes_journal() if x[3].startswith("signal de cession non efface : ")]
+    ok = r.rc == 0 and len(dites) == 1 and len(gets(s)) >= 2 and m.lignes_ordres()[-1].endswith("(duree)")
+    cas.append((nom_c, ok, f"rc {r.rc} ; {dites} ; GET {len(gets(s))} ; {m.lignes_ordres()[-1:]}"))
+    s.arreter()
+ajoute("céder : un signal qui ne s'efface pas (C4)", "une ligne « signal de cession non efface : <type> », le passage et son canal se déroulent en entier",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# l'extinction pendant le canal
+s = serveur()
+s.regler_ordres(statut=204, retard=25)
+m = Monde(s, constantes=LONG)
+m.appel_recent()
+p = m.lancer_async()
+attendre(lambda: gets(s), 40)
+time.sleep(1.0)
+m.rrlog(NOM_R, finir=False, age_s=60)
+rx = m.lancer("extinction")
+parti = m.marqueurs() == [NOM_R + ".envoye"]
+r = m.finir_async(p)
+textes = [x[3] for x in m.lignes_journal()]
+ok = (rx.rc == 0 == r.rc and parti and rx.duree < 10 and not os.path.exists(signal_de(m)) and not any("une autre passe est en cours" in t for t in textes)
+      and m.lignes_ordres() == ["canal ouvert", "canal ferme : 1 appels, 0 ordres (cede)"])
+ajoute("céder : l'extinction pendant le canal (C2)", "l'extinction pose le signal, obtient le verrou et fait sa passe : le .rrlog de la partie en cours part ; le canal se ferme « cede » ; le signal est effacé",
+       f"rc {rx.rc} / {r.rc} ; extinction {rx.duree:.1f} s ; marqueurs {m.marqueurs()} ; {m.lignes_ordres()}", ok)
+s.arreter()
+
+# le verrou reste tenu : 15 s au plus, jamais au-delà de borne_extinction_s ; hors extinction, aucune attente ni signal
+cas = []
+for nom_c, mode, cfg_v, mini, maxi, signal_attendu in (("extinction", "extinction", {}, 15.0, 22.0, True), ("extinction, borne de 3 s", "extinction", {"borne_extinction_s": 3}, 3.0, 9.0, True),
+                                                        ("périodique", None, {}, 0.0, 8.0, False)):
+    s = serveur()
+    m = Monde(s, cfg=cfg_v)
+    with open(os.path.join(m.dir_envoi, "readyroom_envoi.verrou"), "ab") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        r = m.lancer(mode)
+    textes = [x[3] for x in m.lignes_journal()]
+    ok = r.rc == 0 and textes == ["une autre passe est en cours : rien a faire"] and mini <= r.duree <= maxi and os.path.exists(signal_de(m)) == signal_attendu and not s.recus
+    cas.append((nom_c, ok, f"rc {r.rc} ; {r.duree:.1f} s ; signal {os.path.exists(signal_de(m))} ; {textes}"))
+    s.arreter()
+ajoute("céder : le verrou reste tenu (C2)", "à l'extinction : 15 s au plus (moins si borne_extinction_s est plus courte), puis la ligne d'avant ; au passage périodique : la ligne tout de suite, aucun signal ; code 0",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'} ; durées {[c[2].split(' ; ')[1] for c in cas]}", all(c[1] for c in cas))
 
 # ================================================================== le secret (C6)
 corps_vus = [json.dumps(x["json"]) for sv in SERVEURS for x in sv.recus if x.get("json") is not None]

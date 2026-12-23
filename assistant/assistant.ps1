@@ -284,8 +284,7 @@ function Update-ReglagesMajFenetre {
         [void]$script:ListeMaj.Items.Add((T 'maj_mode_automatique'))
         if ($r.Mode -eq 'automatique') { $script:ListeMaj.SelectedIndex = 1 } else { $script:ListeMaj.SelectedIndex = 0 }
         $script:CaseMajPilotage.Checked = [bool]$r.Pilotage
-        $script:CaseOrdres.Checked = [bool]$r.Ordres
-        $script:CaseEtat.Checked = [bool]$r.Etat
+        $script:CasePilotageServeur.Checked = [bool]$r.PilotageServeur
     }
     finally { $script:EnMajReglages = $false }
     Update-EtatListeMaj
@@ -305,13 +304,8 @@ function Invoke-ChangementPilotage {
     Save-ReglagesDepuisFenetre
 }
 
-function Invoke-ChangementOrdres {
-    # la case « Accepter les commandes de la Ready Room » vient de changer : le choix est ecrit (comme celui du pilotage)
-    Save-ReglagesDepuisFenetre
-}
-
-function Invoke-ChangementEtat {
-    # la case « Transmettre l'état du serveur à la Ready Room » vient de changer : le choix est écrit (comme celui des ordres)
+function Invoke-ChangementPilotageServeur {
+    # la case « Piloter le serveur depuis la Ready Room » vient de changer : le choix est écrit (comme celui du pilotage des mises à jour)
     Save-ReglagesDepuisFenetre
 }
 
@@ -329,10 +323,9 @@ function Save-ReglagesDepuisFenetre {
     $mode = 'prevenir'
     if ($script:ListeMaj.SelectedIndex -eq 1) { $mode = 'automatique' }
     $pil = [bool]$script:CaseMajPilotage.Checked
-    $ord = [bool]$script:CaseOrdres.Checked
-    $etat = [bool]$script:CaseEtat.Checked
+    $pilServeur = [bool]$script:CasePilotageServeur.Checked
     Invoke-Geste {
-        $r = Save-ReglagesMaj -Ctx $script:Ctx -Mode $mode -Pilotage $pil -Ordres $ord -Etat $etat
+        $r = Save-ReglagesMaj -Ctx $script:Ctx -Mode $mode -Pilotage $pil -PilotageServeur $pilServeur
         [void](Update-Fenetre)
         Show-Lignes $r.Lignes
     }
@@ -667,6 +660,7 @@ function Update-Textes {
     $script:Info.SetToolTip($script:BtnLangueEn, (T 'langue_aide'))
     $script:Info.SetToolTip($script:BtnOeil, (T 'jeton_oeil_aide'))
     $script:Info.SetToolTip($script:BtnReglages, (T 'reglages_en_place_aide'))
+    $script:Info.SetToolTip($script:CasePilotageServeur, (T 'pilotage_serveur_aide'))
     Update-BoutonOeil
     Set-PositionLiens
     Set-PositionBoutons
@@ -1167,19 +1161,13 @@ function Show-Fenetre {
     $script:CaseMajPilotage.Location = New-Object System.Drawing.Point(376, 616)
     $script:Form.Controls.Add($script:CaseMajPilotage)
     Set-CleTexte $script:CaseMajPilotage 'maj_case_pilotage'
-    # la case « Accepter les commandes de la Ready Room » (version 1.7.0) : sous la liste et la case du pilotage, sur une ligne qu'elle partage avec la case de l'etat du serveur (1.8.0, a x 408) ; la rangee des boutons de la mise a jour et tout ce qui est dessous sont descendus de 26 px
-    $script:CaseOrdres = New-Object System.Windows.Forms.CheckBox
-    $script:CaseOrdres.Checked = $false
-    $script:CaseOrdres.AutoSize = $true
-    $script:CaseOrdres.Location = New-Object System.Drawing.Point(16, 644)
-    $script:Form.Controls.Add($script:CaseOrdres)
-    Set-CleTexte $script:CaseOrdres 'ordres_case'
-    $script:CaseEtat = New-Object System.Windows.Forms.CheckBox
-    $script:CaseEtat.Checked = $false
-    $script:CaseEtat.AutoSize = $true
-    $script:CaseEtat.Location = New-Object System.Drawing.Point(408, 644)
-    $script:Form.Controls.Add($script:CaseEtat)
-    Set-CleTexte $script:CaseEtat 'etat_case'
+    # la case « Piloter le serveur depuis la Ready Room » (version 1.9.0) : sous la liste et la case du pilotage des mises à jour, à la place des cases de la 1.7.0 et de la 1.8.0 ; la fenêtre garde sa taille
+    $script:CasePilotageServeur = New-Object System.Windows.Forms.CheckBox
+    $script:CasePilotageServeur.Checked = $false
+    $script:CasePilotageServeur.AutoSize = $true
+    $script:CasePilotageServeur.Location = New-Object System.Drawing.Point(16, 644)
+    $script:Form.Controls.Add($script:CasePilotageServeur)
+    Set-CleTexte $script:CasePilotageServeur 'pilotage_serveur_case'
     $script:BtnMettreAJour = New-BoutonMaj 'mettre_a_jour'
     $script:BtnRetour = New-BoutonMaj 'revenir'
     $script:BtnReglages = New-BoutonMaj 'reglages_en_place'
@@ -1368,8 +1356,7 @@ function Show-Fenetre {
     $script:BtnOeil.Add_Click({ Switch-JetonAffiche })
     $script:ListeMaj.Add_SelectedIndexChanged({ Save-ReglagesDepuisFenetre })
     $script:CaseMajPilotage.Add_CheckedChanged({ Invoke-ChangementPilotage })
-    $script:CaseOrdres.Add_CheckedChanged({ Invoke-ChangementOrdres })
-    $script:CaseEtat.Add_CheckedChanged({ Invoke-ChangementEtat })
+    $script:CasePilotageServeur.Add_CheckedChanged({ Invoke-ChangementPilotageServeur })
     $script:CaseBg.Add_CheckedChanged({ Invoke-ChangementBg })
     $script:RadioBgBleue.Add_CheckedChanged({ param($s, $e) if ($s.Checked) { Save-ReglagesBgDepuisFenetre } })
     $script:RadioBgRouge.Add_CheckedChanged({ param($s, $e) if ($s.Checked) { Save-ReglagesBgDepuisFenetre } })

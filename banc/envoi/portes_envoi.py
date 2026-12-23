@@ -158,7 +158,8 @@ class Monde:
         self.purge_jours = 30.0
 
     def ecrire_config(self, **kw):
-        cfg = {"adresse": self.serveur.adresse if self.serveur else "http://127.0.0.1:9" + ROUTE, "jeton": JETON, "dossier": self.rr}
+        # depuis la 1.9.0 une clé « ordres » ou « etat » absente vaut true : ce banc les écrit à false (surcharge par kw)
+        cfg = {"adresse": self.serveur.adresse if self.serveur else "http://127.0.0.1:9" + ROUTE, "jeton": JETON, "dossier": self.rr, "ordres": False, "etat": False}
         cfg.update(kw)
         cfg = {k: v for k, v in cfg.items() if v is not None}
         with open(self.config_json, "w", encoding="utf-8") as f:
@@ -847,7 +848,7 @@ nb_send_cal = T_CAL.decode("utf-8").count(".SendAsync(")
 nb_send_ord = T_ORD.decode("utf-8").count(".SendAsync(")
 nb_send_etat = T_ETAT.decode("utf-8").count(".SendAsync(")
 ok_i = not hors and not trouve and nb_send == 1 and nb_send_cal == 1 and nb_send_ord == 1 and nb_send_etat == 0 and CALQUE_PRESENT and ORDRES_PRESENT and ETAT_PRESENT
-ajoute("interdits (hors cadrage)", "aucune commande hors liste blanche ; ni Invoke-Expression, ni code téléchargé, ni élévation, ni suppression hors de la purge (File.Delete) ; un seul appel réseau dans le script d'envoi (le POST des .rrlog) et un seul dans le module du calque (le POST du calque) et un seul dans le module du canal (la requête commune au GET et au POST des demandes), aucun dans le module de l'état, qui passe par elle ; les modules n'écrivent que par .NET (aucune commande d'écriture de fichier)",
+ajoute("interdits (hors cadrage)", "aucune commande hors liste blanche ; ni Invoke-Expression, ni code téléchargé, ni élévation, ni suppression par commande (Remove-Item) ; le script d'envoi efface par File.Delete la purge, le journal précédent à la rotation et le fichier de signal ; un seul appel réseau dans le script d'envoi (le POST des .rrlog) et un seul dans le module du calque (le POST du calque) et un seul dans le module du canal (la requête commune au GET et au POST des demandes), aucun dans le module de l'état, qui passe par elle ; les modules n'écrivent que par .NET (aucune commande d'écriture de fichier)",
        f"commandes hors liste : {hors or 'aucune'} ; motifs interdits : {trouve or 'aucun'} ; appels réseau (SendAsync) : envoi {nb_send}, calque {nb_send_cal}, canal {nb_send_ord}, état {nb_send_etat}", ok_i)
 
 # ================================================================== version 1.1.0 : plusieurs instances

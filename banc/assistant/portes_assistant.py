@@ -16,6 +16,7 @@ PowerShell est lance avec un environnement vide (pas de proxy, pas de secret) et
 Le faux serveur de l'envoi (banc/envoi/faux_serveur.py) tient la route ; il garde ce qu'il recoit.
 Code de sortie : 1 s'il reste au moins un ecart.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ici = os.path.dirname(os.path.abspath(__file__))
@@ -986,6 +988,18 @@ attendu_t = ["rouge", "vert", "orange", "rouge", "orange", "rouge"]
 ajoute("tâche", "absente ; ce compte en S4U, ce paquet, 0 ; autre dossier ; autre compte ; 267011 ; désactivée : rouge ; vert ; orange ; rouge ; orange ; rouge",
        " ; ".join(f"{n} : {e['Couleur']} ({e['Titre']})" for n, e in res_t), [e["Couleur"] for _, e in res_t] == attendu_t)
 
+# la tâche qui tourne (267009) : verte, et tout autre défaut passe devant
+res_c = []
+for kw in ({}, {"Etat": "Disabled"}, {"script": ancien_script}):
+    m.tache(DernierResultat=267009, **kw)
+    s, _ = m.op([{"op": "etats", "instance": "DCS.server"}])
+    res_c.append(etat(s, 0, "tache") if s["ok"] else {"Couleur": "ERREUR", "Titre": s.get("erreur", "")[:60], "Detail": ""})
+ok = ([e["Couleur"] for e in res_c] == ["vert", "rouge", "orange"]
+      and [e["Titre"] for e in res_c] == [fr_["tache_en_cours"], fr_["tache_desactivee"], fr_["tache_autre"]]
+      and res_c[0]["Detail"] == fr_["tache_en_cours_detail"])
+ajoute("tâche en cours (1.9.0)", "267009 seul : vert, « c'est normal » ; avec une tâche désactivée : ce défaut, rouge ; avec un autre dossier : ce défaut, orange",
+       " ; ".join(f"{e['Couleur']} ({e['Titre']})" for e in res_c) + f" ; détail vert : {res_c[0]['Detail']}", ok)
+
 # ================================================================== envois
 m = Monde()
 m.rrlog("rr_a.rrlog", "envoye", 5 * H)
@@ -1034,10 +1048,99 @@ m.ecrire_monde()
 s, _ = m.op([{"op": "passe"}])
 r = s["sorties"][0]["r"] if s["ok"] else {"Ok": False, "Lignes": []}
 journalistiques = [l for l in r["Lignes"] if "\t" in l]
-lancements = [a for a in m.appels() if a["f"] == "Start-TacheEnvoiEtAttendre"]
+lancements = [a for a in m.appels() if a["f"] == "Start-TacheEnvoi"]
 ajoute("passe", "la doublure de la tâche ajoute deux lignes au journal : les deux lignes, et elles seules, au résultat",
        f"Ok {r['Ok']} ; lancements de la tâche : {len(lancements)} ; lignes du journal au résultat : {len(journalistiques)} ({'les deux nouvelles' if journalistiques == nouvelles else 'AUTRES'})",
        s["ok"] and r["Ok"] and journalistiques == nouvelles and len(lancements) == 1)
+
+# ---- 1.9.0 (C3) : « Lancer une passe » pendant le canal, avec le vrai script d'envoi
+def verrou_libre(chemin):
+    try:
+        with open(chemin, "ab") as f_:
+            fcntl.flock(f_, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f_, fcntl.LOCK_UN)
+        return True
+    except OSError:
+        return False
+
+
+def attendre(cond, delai=40.0):
+    fin = time.monotonic() + delai
+    while time.monotonic() < fin:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+srv = FauxServeur(jeton=JETON)
+srv.demarrer()
+srv.regler_ordres(statut=204, retard=25)
+m = Monde()
+m.maj_libre = True          # la vraie passe écrit ses marqueurs, son verrou, maj\\ et son journal
+m.config_paquet(adresse="http://127.0.0.1:%d%s" % (srv.port, ROUTE), etat=False)
+envoi_ = os.path.join(m.paquet, "envoi")
+module_ = os.path.join(envoi_, "readyroom_ordres.ps1")
+t_ = lire(module_).decode("ascii")
+for nom_, val_ in (("FinS", 60), ("ReseauFinS", 75)):
+    t_, n_ = re.subn(r"(?m)^\$script:Ordres" + nom_ + r" = [0-9.]+", "$script:Ordres%s = %d" % (nom_, val_), t_)
+    assert n_ == 1
+with open(module_, "wb") as f_:
+    f_.write(t_.encode("ascii"))
+verrou_, signal_, journal_ = os.path.join(envoi_, "readyroom_envoi.verrou"), os.path.join(envoi_, "readyroom_envoi.ceder"), os.path.join(envoi_, "readyroom_envoi.log")
+m.tache(Etat="Running")
+m.monde["passe_reelle"] = {"pwsh": PWSH, "script": os.path.join(envoi_, "readyroom_envoi.ps1"), "sortie": os.path.join(m.ctrl, "passe.txt"), "verrou": verrou_}
+m.ecrire_monde()
+os.makedirs(os.path.join(m.inst_chemin(), "Logs", "ReadyRoom"), exist_ok=True)      # le dossier des enregistrements de la configuration
+ancienne = subprocess.Popen([PWSH, "-NoProfile", "-NonInteractive", "-File", os.path.join(envoi_, "readyroom_envoi.ps1")], cwd=m.cwd, env=m.env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+canal_ouvert = attendre(lambda: srv.requetes("GET", "/api/agent/ordres"))
+m.rrlog("rr_20261126-030000_N.rrlog", age_s=20 * H)         # posé pendant le canal : seule une passe neuve peut le faire partir
+t0 = time.monotonic()
+s, _ = m.op([{"op": "passe"}])
+duree = time.monotonic() - t0
+r = s["sorties"][0]["r"] if s["ok"] else {"Ok": False, "Lignes": []}
+textes = [l.split("\t", 3)[3] for l in r["Lignes"] if l.count("\t") >= 3]
+parti = os.path.exists(os.path.join(m.inst_chemin(), "Logs", "ReadyRoom", "rr_20261126-030000_N.rrlog.envoye"))
+tenu = not verrou_libre(verrou_)            # la passe neuve est dans son canal : la réponse ne l'a pas attendu
+open(signal_, "w").close()
+attendre(lambda: verrou_libre(verrou_))
+ancienne.wait(timeout=60)
+srv.arreter()
+ok = (canal_ouvert and r["Ok"] and parti and tenu and duree < 25 and textes[:1] == ["passe : debut"] and any(t.startswith("passe : fin, envoyes 1,") for t in textes)
+      and textes[-1:] == ["canal ouvert"] and not any("(cede)" in t for t in textes) and fr_["passe_delai"] not in r["Lignes"])
+ajoute("passe : pendant le canal d'ordres (1.9.0, C3)", "vrai script d'envoi : la tâche qui tourne cède, puis la passe de l'assistant part ; le résultat dit SA passe (le .rrlog posé pendant le canal part, aucune ligne de la précédente) et répond sans attendre la fin du canal",
+       f"canal ouvert avant {canal_ouvert} ; Ok {r['Ok']} ; .rrlog parti {parti} ; canal encore ouvert à la réponse {tenu} ; {duree:.1f} s ; lignes {textes}", ok)
+
+# ---- la tâche ne finit pas : rien n'est lancé, et c'est dit
+m = Monde()
+m.tache(Etat="Running")
+m.journal(anciennes)
+m.monde["tache_occupee"] = True
+m.monde["passe_lignes"] = nouvelles
+m.ecrire_monde()
+m.maj_libre = True
+signal_p, vu, fini = os.path.join(m.paquet, "envoi", "readyroom_envoi.ceder"), [], threading.Event()
+
+
+def guette():
+    while not fini.is_set() and not vu:
+        if os.path.exists(signal_p):
+            vu.append(True)
+        time.sleep(0.1)
+
+
+guetteur = threading.Thread(target=guette)
+guetteur.start()
+t0 = time.monotonic()
+s, _ = m.op([{"op": "passe"}])
+duree = time.monotonic() - t0
+fini.set()
+guetteur.join()
+r = s["sorties"][0]["r"] if s["ok"] else {"Ok": True, "Lignes": []}
+lancements = [a for a in m.appels() if a["f"] == "Start-TacheEnvoi"]
+ok = (s["ok"] and not r["Ok"] and r["Lignes"] == [fr_["passe_occupee"]] and not lancements and duree >= 14.5 and bool(vu) and not os.path.exists(signal_p))
+ajoute("passe : la tâche ne rend pas la main (1.9.0, C3)", "15 s d'attente avec le signal posé, puis une ligne ; le signal est effacé au renoncement ; aucun lancement, aucune ligne d'une autre passe au résultat",
+       f"Ok {r['Ok']} ; lignes {r['Lignes']} ; lancements {len(lancements)} ; signal vu pendant l'attente {bool(vu)}, resté {os.path.exists(signal_p)} ; {duree:.1f} s", ok)
 
 # ================================================================== désinstaller
 m = Monde()
@@ -1084,6 +1187,71 @@ ajoute("désinstaller", "cases par défaut ; puis les quatre cochées : tâche r
        f"quatre cochées : 2e retrait de la tâche {len([a for a in m.appels() if a['f'] == 'Unregister-ScheduledTask']) == 2}, configuration retirée {not os.path.exists(cfgp)}, dossier des enregistrements après : {reste}, "
        f"scripts d'envoi intacts : {intacts}, rappel gpedit.msc : {any('gpedit.msc' in l for l in r2['Lignes'])}",
        ok1 and ok2)
+
+# ---- 1.9.0 : désinstaller pendant une passe (addendum 2)
+def desinstaller_tache(mm):
+    t0_ = time.monotonic()
+    s_, _ = mm.op([{"op": "desinstaller", "instance": "DCS.server", "tache": True, "agent": False, "config": False, "enregistrements": False}])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": False, "Lignes": [s_.get("erreur", "")]}
+    retraits_ = [a for a in mm.appels() if a["f"] == "Unregister-ScheduledTask"]
+    return r_, retraits_, time.monotonic() - t0_
+
+
+srv = FauxServeur(jeton=JETON)
+srv.demarrer()
+srv.regler_ordres(statut=204, retard=25)
+m = Monde()
+m.maj_libre = True
+m.config_paquet(adresse="http://127.0.0.1:%d%s" % (srv.port, ROUTE), etat=False)
+envoi_ = os.path.join(m.paquet, "envoi")
+module_ = os.path.join(envoi_, "readyroom_ordres.ps1")
+t_ = lire(module_).decode("ascii")
+for nom_, val_ in (("FinS", 60), ("ReseauFinS", 75)):
+    t_, n_ = re.subn(r"(?m)^\$script:Ordres" + nom_ + r" = [0-9.]+", "$script:Ordres%s = %d" % (nom_, val_), t_)
+    assert n_ == 1
+with open(module_, "wb") as f_:
+    f_.write(t_.encode("ascii"))
+verrou_, journal_ = os.path.join(envoi_, "readyroom_envoi.verrou"), os.path.join(envoi_, "readyroom_envoi.log")
+m.tache(Etat="Running")
+m.monde["passe_reelle"] = {"pwsh": PWSH, "script": os.path.join(envoi_, "readyroom_envoi.ps1"), "sortie": os.path.join(m.ctrl, "passe.txt"), "verrou": verrou_}
+m.ecrire_monde()
+os.makedirs(os.path.join(m.inst_chemin(), "Logs", "ReadyRoom"), exist_ok=True)
+ancienne = subprocess.Popen([PWSH, "-NoProfile", "-NonInteractive", "-File", os.path.join(envoi_, "readyroom_envoi.ps1")], cwd=m.cwd, env=m.env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+canal_ouvert = attendre(lambda: srv.requetes("GET", "/api/agent/ordres"))
+r, retraits, duree = desinstaller_tache(m)
+appels_av = len(srv.requetes())
+time.sleep(4.0)
+appels_ap = len(srv.requetes())
+code_anc = ancienne.wait(timeout=60)
+srv.arreter()
+libre = [a["a"].get("VerrouLibre") for a in retraits]
+ferme = lire(journal_, "r").strip().splitlines()[-1].split("\t")[-1]
+ok = (canal_ouvert and r["Ok"] and libre == [True] and appels_av == appels_ap and code_anc == 0 and ferme == "canal ferme : 1 appels, 0 ordres (cede)"
+      and fr_["desinst_passe_en_cours"] not in r["Lignes"])
+ajoute("désinstaller : pendant le canal (1.9.0)", "vrai script d'envoi : la passe cède, le verrou est libre au retrait de la tâche, plus aucun appel reçu ensuite, aucune ligne de passe en cours",
+       f"canal ouvert avant {canal_ouvert} ; Ok {r['Ok']} ; verrou libre au retrait {libre} ; appels reçus {appels_av} puis {appels_ap} ; passe finie, code {code_anc} ; « {ferme} » ; {duree:.1f} s", ok)
+
+m = Monde()
+m.maj_libre = True          # le signal reste : c'est voulu
+m.tache(Etat="Running")
+m.monde["tache_occupee"] = True
+m.ecrire_monde()
+signal_d = os.path.join(m.paquet, "envoi", "readyroom_envoi.ceder")
+r, retraits, duree = desinstaller_tache(m)
+ok = (r["Ok"] and fr_["desinst_passe_en_cours"] == "Une passe était en cours : elle finit seule, en quelques minutes." and r["Lignes"][-1] == fr_["desinst_passe_en_cours"]
+      and os.path.exists(signal_d) and len(retraits) == 1 and duree >= 14.5)
+ajoute("désinstaller : la passe ne rend pas la main (1.9.0)", "15 s d'attente, puis la tâche est retirée quand même ; le signal reste posé, une ligne le dit, Ok inchangé",
+       f"Ok {r['Ok']} ; lignes {r['Lignes']} ; signal resté {os.path.exists(signal_d)} ; retraits {len(retraits)} ; {duree:.1f} s", ok)
+
+cas = []
+for nom_c, kw in (("au repos", {}), ("absente", {"Existe": False}), ("illisible", {"Lisible": False})):
+    m = Monde()
+    m.tache(**kw)
+    r, retraits, duree = desinstaller_tache(m)
+    pose = os.path.exists(os.path.join(m.paquet, "envoi", "readyroom_envoi.ceder"))
+    cas.append((nom_c, not pose and fr_["desinst_passe_en_cours"] not in r["Lignes"] and duree < 12, f"signal {pose} ; lignes {r['Lignes']} ; {duree:.1f} s"))
+ajoute("désinstaller : aucune passe (1.9.0)", "tâche au repos, absente ou illisible : ni attente, ni signal, ni ligne",
+       " ; ".join(f"{n} : {d}" for n, _, d in cas), all(c[1] for c in cas))
 
 # ================================================================== diagnostic
 srv = serveur(jeton=JETON)
@@ -1979,7 +2147,7 @@ for lg in ("fr", "en"):
     r_, err = lire_lignes(mm, lg)
     d = cles_lignes(r_["lignes"]) if r_ else {}
     attendu = {"adresse": cfg_j["adresse"], "jeton": BUL + JETON[-4:], "dossier": cfg_j["dossier"], "saved_games": mm.sg, "purge_jours": "45", "stable_min": "10",
-               "borne_extinction_s": "60", "maj_mode": "automatique", "maj_pilotage": "true", "ordres": dfl("false"), "etat": dfl("false"), **dfl_bg(T_)}
+               "borne_extinction_s": "60", "maj_mode": "automatique", "maj_pilotage": "true", "ordres": dfl("true"), "etat": dfl("true"), "pilotage_serveur": dfl("false"), **dfl_bg(T_)}
     cas.append((f"{lg} : toutes les clés, le jeton masqué", r_ is not None and d == attendu and r_["lignes"][0] == T_["reg_fichier"].replace("{0}", cfg_p) and r_["clair"] is False, f"{d} ; première ligne {r_ and r_['lignes'][0]!r} ; {err or ''}"))
     r_, err = lire_lignes(mm, lg, clair=True)
     d = cles_lignes(r_["lignes"]) if r_ else {}
@@ -1992,7 +2160,7 @@ for lg in ("fr", "en"):
     r_, err = lire_lignes(mm, lg)
     d = cles_lignes(r_["lignes"]) if r_ else {}
     attendu = {"adresse": cfg_j["adresse"], "jeton": BUL + JETON[-4:], "dossier": cfg_j["dossier"], "saved_games": dfl(mm.sg), "purge_jours": dfl("30"), "stable_min": dfl("15"),
-               "borne_extinction_s": dfl("90"), "maj_mode": dfl("prevenir"), "maj_pilotage": dfl("false"), "ordres": dfl("false"), "etat": dfl("false"), **dfl_bg(T_)}
+               "borne_extinction_s": dfl("90"), "maj_mode": dfl("prevenir"), "maj_pilotage": dfl("false"), "ordres": dfl("true"), "etat": dfl("true"), "pilotage_serveur": dfl("false"), **dfl_bg(T_)}
     cas.append((f"{lg} : configuration de la 1.2.0 (sans maj_*, sans saved_games) : les défauts", r_ is not None and d == attendu, f"{d}"))
     # maj_mode hors forme, maj_pilotage hors forme : dit, avec le défaut qui s'applique
     mm = monde_maj(lg, maj_mode="toujours", maj_pilotage="oui")
@@ -2009,6 +2177,12 @@ for lg in ("fr", "en"):
     r_, err = lire_lignes(mm, lg)
     d = cles_lignes(r_["lignes"]) if r_ else {}
     cas.append((f"{lg} : la clé ordres hors forme", r_ is not None and d.get("ordres") == T_["reg_hors_forme"].replace("{0}", "oui").replace("{1}", "false"), f"{d.get('ordres')}"))
+    for cle_, val_, att_ in (("etat", False, "false"), ("etat", "oui", T_["reg_hors_forme"].replace("{0}", "oui").replace("{1}", "false")), ("pilotage_serveur", True, "true"),
+                             ("pilotage_serveur", "oui", T_["reg_hors_forme"].replace("{0}", "oui").replace("{1}", "false"))):
+        mm = monde_maj(lg, **{cle_: val_})
+        r_, err = lire_lignes(mm, lg)
+        d = cles_lignes(r_["lignes"]) if r_ else {}
+        cas.append((f"{lg} : la clé {cle_} = {val_!r}", r_ is not None and d.get(cle_) == att_, f"{d.get(cle_)}"))
     # les clés du calque (1.4.0) posées : leur valeur ; hors forme : dit, avec le défaut qui s'applique
     bgd, bgp = os.path.join(tempfile.gettempdir(), "bg-du-banc"), os.path.join(tempfile.gettempdir(), "psql-du-banc")
     mm = monde_maj(lg, bg_actif=True, bg_dossier=bgd, bg_coalition="red", bg_psql=bgp)
@@ -2113,112 +2287,107 @@ cas.append(("code : Update-EtatListeMaj grise la liste (Enabled), montre la ment
 ajoute("réglages visibles : la liste du mode sous pilotage (V5)", "case « Mises à jour décidées par la Ready Room » cochée : la liste est grisée (sa valeur gardée, toujours écrite telle quelle : readyroom_envoi.json ne change que la valeur de la case, à l'octet) et une mention « décidé par la Ready Room » à côté, suivie de « : <mode> » quand maj\\etat.json porte un designee_mode non vide ; décochée : la liste se réactive avec la valeur gardée et le fichier revient à l'octet ; une actualisation relit l'état ; fr et en",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], (c[2] if len(c) > 2 else '')[:300]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
-# ---- 1.7.0 (B2) : la case « Accepter les commandes de la Ready Room », décochée au départ, écrite comme maj_pilotage
-TEXTE_ORDRES = {"fr": "Accepter les commandes de la Ready Room",
-                "en": "Accept commands from the Ready Room"}
-LIGNE_ORDRES = {"fr": ("Commandes de la Ready Room : oui", "Commandes de la Ready Room : non"), "en": ("Ready Room commands: yes", "Ready Room commands: no")}
+# ---- 1.9.0 (B1, B3) : la case « Piloter le serveur depuis la Ready Room », décochée au départ, écrite comme maj_pilotage
+TEXTE_PS = {"fr": "Piloter le serveur depuis la Ready Room", "en": "Control the server from the Ready Room"}
+AIDE_PS = {"fr": "Missions : charger, pause, reprise, arr\u00eat, d\u00e9p\u00f4t. DCS : d\u00e9marrer, arr\u00eater, relancer. Ces fonctions arriveront avec les prochaines versions.",
+           "en": "Missions: load, pause, resume, stop, upload. DCS: start, stop, restart. These functions will come with the next versions."}
+LIGNE_PS = {"fr": ("Pilotage du serveur : oui", "Pilotage du serveur : non"), "en": ("Server control: yes", "Server control: no")}
 cas = []
 for lg in ("fr", "en"):
     T_ = fr_ if lg == "fr" else en_
-    # les textes
-    cas.append((f"{lg} : les textes de la case et de la ligne de résumé", T_.get("ordres_case") == TEXTE_ORDRES[lg] and T_.get("fait_ordres") == LIGNE_ORDRES[lg][0].replace(T_["oui"], "{0}") and T_["oui"] in LIGNE_ORDRES[lg][0], f"{T_.get('ordres_case')!r} ; {T_.get('fait_ordres')!r}"))
-    # sans la clé : décochée au départ, un geste sur le pilotage n'ajoute aucune clé (le fichier garde sa forme, a l'octet)
+    cas.append((f"{lg} : les textes de la case, de l'infobulle et de la ligne de résumé", T_.get("pilotage_serveur_case") == TEXTE_PS[lg] and T_.get("pilotage_serveur_aide") == AIDE_PS[lg]
+                and T_.get("fait_pilotage_serveur") == LIGNE_PS[lg][0].replace(T_["oui"], "{0}") and "ordres_case" not in T_ and "etat_case" not in T_,
+                f"{T_.get('pilotage_serveur_case')!r} ; {T_.get('pilotage_serveur_aide')!r} ; {T_.get('fait_pilotage_serveur')!r}"))
+    # sans la clé : décochée au départ, un geste sur le pilotage des mises à jour n'ajoute aucune clé (le fichier garde sa forme, à l'octet)
     mm = monde_maj(lg, maj_mode="automatique", maj_pilotage=False)
     cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
     octets0 = lire(cfg_p)
-    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "pilotage", "coche": True}]}, {"op": "ordres_lire"}])
+    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "pilotage", "coche": True}]}, {"op": "reglages_lire"}])
     o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}, {}]
     octets1 = lire(cfg_p)
-    cas.append((f"{lg} : décochée au départ (sans la clé), un autre réglage n'écrit pas la clé", s_["ok"] and o_[0]["ordres"] is False and o_[1]["ordres"] is False and b'"ordres"' not in octets1
-                and octets1 == octets0.replace(b'"maj_pilotage": false', b'"maj_pilotage": true') and s_["sorties"][1]["r"]["Ordres"] is False, f"{[x.get('ordres') for x in o_]} ; clé écrite : {b'ordres' in octets1}"))
-    # cochée : écrite true, le message de confirmation du pilotage et une ligne de résumé de plus ; relue à l'actualisation ; décochée : écrite false (la clé existe)
+    cas.append((f"{lg} : décochée au départ (sans la clé), un autre réglage n'écrit aucune des trois clés", s_["ok"] and o_[0]["pilotage_serveur"] is False and o_[1]["pilotage_serveur"] is False
+                and not any(k_ in octets1 for k_ in (b'"pilotage_serveur"', b'"ordres"', b'"etat"'))
+                and octets1 == octets0.replace(b'"maj_pilotage": false', b'"maj_pilotage": true') and s_["sorties"][1]["r"]["PilotageServeur"] is False, f"{[x.get('pilotage_serveur') for x in o_]} ; {octets1[-60:]!r}"))
+    # cochée : écrite true, le message de confirmation et une ligne de résumé ; relue ; décochée : écrite false (la clé existe)
     mm = monde_maj(lg, maj_mode="prevenir", maj_pilotage=False)
     cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
     octets0 = lire(cfg_p)
-    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "ordres", "coche": True}, {"a": "actualiser"}, {"a": "ordres", "coche": False}, {"a": "actualiser"}]}, {"op": "ordres_lire"}])
+    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "pilotage_serveur", "coche": True}, {"a": "actualiser"}, {"a": "pilotage_serveur", "coche": False}, {"a": "actualiser"}]}, {"op": "reglages_lire"}])
     o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}] * 5
     cfg_f = json.load(open(cfg_p, encoding="utf-8"))
     ok_msg = T_["maj_reglages_ok"].replace("{0}", "prevenir").replace("{1}", T_["non"]).replace("{2}", cfg_p)
-    cas.append((f"{lg} : cochée, la clé ordres est écrite (true), le message du pilotage et une ligne de plus ; décochée, false", s_["ok"] and o_[1]["ordres"] is True and ok_msg in o_[1]["resultat"] and LIGNE_ORDRES[lg][0] in o_[1]["resultat"]
-                and o_[2]["ordres"] is True and o_[3]["ordres"] is False and ok_msg in o_[3]["resultat"] and LIGNE_ORDRES[lg][1] in o_[3]["resultat"] and cfg_f.get("ordres") is False
-                and all(cfg_f.get(k) == json.loads(octets0.decode("utf-8")).get(k) for k in ("adresse", "jeton", "dossier", "maj_mode", "maj_pilotage")) and s_["sorties"][1]["r"]["Ordres"] is False,
-                f"{[(x.get('ordres'), (x.get('resultat') or '')[-60:]) for x in o_]} ; fichier {cfg_f}"))
+    cas.append((f"{lg} : cochée, la clé est écrite (true), le message du pilotage et une ligne de plus ; décochée, false", s_["ok"] and o_[1]["pilotage_serveur"] is True and ok_msg in o_[1]["resultat"] and LIGNE_PS[lg][0] in o_[1]["resultat"]
+                and o_[2]["pilotage_serveur"] is True and o_[3]["pilotage_serveur"] is False and ok_msg in o_[3]["resultat"] and LIGNE_PS[lg][1] in o_[3]["resultat"] and cfg_f.get("pilotage_serveur") is False
+                and "ordres" not in cfg_f and "etat" not in cfg_f
+                and all(cfg_f.get(k) == json.loads(octets0.decode("utf-8")).get(k) for k in ("adresse", "jeton", "dossier", "maj_mode", "maj_pilotage")) and s_["sorties"][1]["r"]["PilotageServeur"] is False,
+                f"{[(x.get('pilotage_serveur'), (x.get('resultat') or '')[-60:]) for x in o_]} ; fichier {cfg_f}"))
     # la forme du fichier : cochée, seule la clé s'ajoute ; la valeur d'une clé déjà là est remplacée sur place
     mm = monde_maj(lg, maj_mode="automatique", maj_pilotage=False)
     cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
     octets0 = lire(cfg_p)
-    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "ordres", "coche": True}]}])
+    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "pilotage_serveur", "coche": True}]}])
     octets1 = lire(cfg_p)
-    mm2 = monde_maj(lg, maj_mode="automatique", maj_pilotage=False, ordres=True)
+    mm2 = monde_maj(lg, maj_mode="automatique", maj_pilotage=False, pilotage_serveur=True)
     cfg_p2 = os.path.join(mm2.paquet, "envoi", "readyroom_envoi.json")
     octets20 = lire(cfg_p2)
-    s2, _ = mm2.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "ordres", "coche": False}]}])
+    s2, _ = mm2.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "pilotage_serveur", "coche": False}]}])
     octets21 = lire(cfg_p2)
     o2 = s2["sorties"][0]["r"]["observations"] if s2["ok"] else [{}, {}]
     cas.append((f"{lg} : à l'octet : cochée la clé s'ajoute seule, une clé déjà posée change de valeur sur place ; la case relit la clé à l'ouverture", s_["ok"] and s2["ok"]
-                and json.loads(octets1.decode("utf-8")) == {**json.loads(octets0.decode("utf-8")), "ordres": True} and o2[0]["ordres"] is True and o2[1]["ordres"] is False
-                and octets21 == octets20.replace(b'"ordres": true', b'"ordres": false') and b'"ordres": false' in octets21, f"{octets1[-60:]!r} ; {octets21[-40:]!r}"))
-    # une clé hors forme : la case est décochée (le défaut), comme l'agent la lit
-    mm = monde_maj(lg, ordres="oui")
-    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}]}, {"op": "ordres_lire"}])
+                and json.loads(octets1.decode("utf-8")) == {**json.loads(octets0.decode("utf-8")), "pilotage_serveur": True} and o2[0]["pilotage_serveur"] is True and o2[1]["pilotage_serveur"] is False
+                and octets21 == octets20.replace(b'"pilotage_serveur": true', b'"pilotage_serveur": false') and b'"pilotage_serveur": false' in octets21, f"{octets1[-60:]!r} ; {octets21[-40:]!r}"))
+    mm = monde_maj(lg, pilotage_serveur="oui")
+    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}]}, {"op": "reglages_lire"}])
     o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}]
-    cas.append((f"{lg} : une clé hors forme : la case est décochée", s_["ok"] and o_[0]["ordres"] is False and s_["sorties"][1]["r"]["Ordres"] is False, f"{o_[0].get('ordres')}"))
-    # le résumé de l'infobulle de la ligne « Envoi » : une ligne de plus, selon la case
+    cas.append((f"{lg} : une clé hors forme : la case est décochée", s_["ok"] and o_[0]["pilotage_serveur"] is False and s_["sorties"][1]["r"]["PilotageServeur"] is False, f"{o_[0].get('pilotage_serveur')}"))
     for coche in (False, True):
-        mm = monde_maj(lg, ordres=coche)
+        mm = monde_maj(lg, pilotage_serveur=coche)
         s_, _ = mm.op([{"op": "etats", "instance": "DCS.server"}])
         e_ = etat(s_, 0, "envoi") if s_["ok"] else {"FaitsFenetre": []}
-        cas.append((f"{lg} : l'infobulle « Envoi » dit « {LIGNE_ORDRES[lg][int(not coche)]} »", s_["ok"] and LIGNE_ORDRES[lg][int(not coche)] in e_["FaitsFenetre"] and LIGNE_ORDRES[lg][int(coche)] not in e_["FaitsFenetre"], f"{e_['FaitsFenetre'][-3:]}"))
-cas.append(("code : la case est décochée au départ, sous la liste et la case du pilotage, relue par Update-ReglagesMajFenetre, écrite par Save-ReglagesDepuisFenetre (-Ordres), liée à Invoke-ChangementOrdres, textes par clé",
-            all(x in src_a for x in ("$script:CaseOrdres.Checked = $false", "$script:CaseOrdres.Location = New-Object System.Drawing.Point(16, 644)", "Set-CleTexte $script:CaseOrdres 'ordres_case'", "$script:CaseOrdres.Add_CheckedChanged({ Invoke-ChangementOrdres })"))
-            and "$script:CaseOrdres.Checked = [bool]$r.Ordres" in F.get("Update-ReglagesMajFenetre", "") and "-Ordres $ord" in F.get("Save-ReglagesDepuisFenetre", "") and "Save-ReglagesDepuisFenetre" in F.get("Invoke-ChangementOrdres", "")))
-# la mise en page à la main, sans recouvrement : le texte de la case (une ligne) tient dans la largeur utile (x 16 à 784), la case est entre la liste (614 à 638) et les boutons (670), le reste est descendu de 26 px
-cas.append(("code : mise en page sans recouvrement : liste 614 à 638, case des ordres 644, boutons de la mise à jour 670, mention 678, cadre 712, boutons d'action 850, résultat 894 et 918, pied 1034, fenêtre 1086 (les 26 px de la rangée en plus)",
+        cas.append((f"{lg} : l'infobulle « Envoi » dit « {LIGNE_PS[lg][int(not coche)]} »", s_["ok"] and LIGNE_PS[lg][int(not coche)] in e_["FaitsFenetre"] and LIGNE_PS[lg][int(coche)] not in e_["FaitsFenetre"], f"{e_['FaitsFenetre'][-3:]}"))
+cas.append(("code : la case est décochée au départ, à (16, 644), relue, écrite (-PilotageServeur), liée, avec son infobulle ; textes par clé",
+            all(x in src_a for x in ("$script:CasePilotageServeur.Checked = $false", "$script:CasePilotageServeur.Location = New-Object System.Drawing.Point(16, 644)", "Set-CleTexte $script:CasePilotageServeur 'pilotage_serveur_case'", "$script:CasePilotageServeur.Add_CheckedChanged({ Invoke-ChangementPilotageServeur })"))
+            and "$script:CasePilotageServeur.Checked = [bool]$r.PilotageServeur" in F.get("Update-ReglagesMajFenetre", "") and "-PilotageServeur $pilServeur" in F.get("Save-ReglagesDepuisFenetre", "") and "Save-ReglagesDepuisFenetre" in F.get("Invoke-ChangementPilotageServeur", "")
+            and "$script:Info.SetToolTip($script:CasePilotageServeur, (T 'pilotage_serveur_aide'))" in F.get("Update-Textes", "")))
+cas.append(("code : les cases de la 1.7.0 et de la 1.8.0 et leurs gestes ont disparu", not any(x in src_a for x in ("CaseOrdres", "CaseEtat", "Invoke-ChangementOrdres", "Invoke-ChangementEtat", "ordres_case", "etat_case"))))
+cas.append(("code : mise en page sans recouvrement, la fenêtre garde sa taille : liste 614 à 638, case 644, boutons de la mise à jour 670, mention 678, cadre 712, boutons d'action 850, résultat 894 et 918, pied 1034, fenêtre 1086",
             all(x in src_a for x in ("New-Object System.Drawing.Point(190, 614)", "New-Object System.Drawing.Point(16, 644)", "New-Object System.Drawing.Point(16, 670)", "New-Etiquette '' 400 678 200 16", "New-Object System.Drawing.Point(16, 712)",
                                      "New-Object System.Drawing.Point(16, 850)", "New-Object System.Drawing.Point(16, 918)", "New-Object System.Drawing.Point(0, 1034)", "New-Object System.Drawing.Size(800, 1086)"))
-            and all(len(TEXTE_ORDRES[l_]) * 6.2 < 768 for l_ in ("fr", "en"))))
-ajoute("assistant : la case « Accepter les commandes de la Ready Room » (B2)", "une case décochée au départ, sous la liste et la case du pilotage : « Accepter les commandes de la Ready Room » (fr et en) ; elle s'écrit comme maj_pilotage (même chemin d'écriture, même message de confirmation, une ligne de résumé de plus « Commandes de la Ready Room : oui/non ») dans la clé ordres de readyroom_envoi.json ; sans la clé, un autre réglage ne l'ajoute pas ; cochée la clé s'ajoute seule, à l'octet ; l'infobulle de la ligne « Envoi » ajoute la ligne ; la mise en page est à la main, sans recouvrement, le reste descend de 26 px",
+            and "Point(408, 644)" not in src_a and all(16 + len(TEXTE_PS[l_]) * 6.2 + 20 < 784 for l_ in ("fr", "en"))))
+ajoute("assistant : la case « Piloter le serveur depuis la Ready Room » (1.9.0, B1, B3)", "une case décochée au départ, à la place des cases de la 1.7.0 et de la 1.8.0 (fr et en, avec son infobulle) ; écrite comme maj_pilotage dans la clé pilotage_serveur (à l'octet, hors forme : décochée), résumé et infobulle « Envoi » ; la fenêtre garde sa taille",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], (c[2] if len(c) > 2 else '')[:300]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
-# ---- 1.8.0 (B1, B2, B4) : la case « Transmettre l'état du serveur à la Ready Room », sur la ligne de la case des ordres, écrite comme elle
-TEXTE_ETAT = {"fr": "Transmettre l'\u00e9tat du serveur \u00e0 la Ready Room", "en": "Send the server state to the Ready Room"}
+# ---- 1.9.0 (B2) : l'assistant ne touche plus « ordres » ni « etat » : ni ajoutées, ni changées, ni retirées ; une réinstallation les garde
+LIGNE_ORDRES = {"fr": ("Commandes de la Ready Room : oui", "Commandes de la Ready Room : non"), "en": ("Ready Room commands: yes", "Ready Room commands: no")}
 LIGNE_ETAT = {"fr": ("\u00c9tat du serveur transmis : oui", "\u00c9tat du serveur transmis : non"), "en": ("Server state sent: yes", "Server state sent: no")}
 cas = []
 for lg in ("fr", "en"):
-    T_ = fr_ if lg == "fr" else en_
-    cas.append((f"{lg} : les textes", T_.get("etat_case") == TEXTE_ETAT[lg] and T_.get("fait_etat") == LIGNE_ETAT[lg][0].replace(T_["oui"], "{0}"), f"{T_.get('etat_case')!r} ; {T_.get('fait_etat')!r}"))
-    mm = monde_maj(lg, maj_mode="automatique", maj_pilotage=False)
-    cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
-    octets0 = lire(cfg_p)
-    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "pilotage", "coche": True}]}])
-    o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}, {}]
-    cas.append((f"{lg} : décochée au départ, un autre réglage n'écrit pas la clé", s_["ok"] and o_[0]["etat"] is False and b'"etat"' not in lire(cfg_p) and lire(cfg_p) == octets0.replace(b'"maj_pilotage": false', b'"maj_pilotage": true'), f"{[x.get('etat') for x in o_]}"))
-    mm = monde_maj(lg, maj_mode="automatique", maj_pilotage=False)
-    cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
-    octets0 = lire(cfg_p)
-    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "etat", "coche": True}]}, {"op": "ordres_lire"}])
-    octets1 = lire(cfg_p)
-    o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}, {}]
-    cas.append((f"{lg} : cochée, la clé etat (true) s'ajoute seule, une ligne de résumé ; la case des ordres ne bouge pas", s_["ok"] and json.loads(octets1.decode("utf-8")) == {**json.loads(octets0.decode("utf-8")), "etat": True}
-                and LIGNE_ETAT[lg][0] in o_[1]["resultat"] and o_[1]["ordres"] is False and s_["sorties"][1]["r"]["Etat"] is True, f"{octets1[-60:]!r} ; {(o_[1].get('resultat') or '')[-90:]!r}"))
-    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "etat", "coche": False}]}])
-    o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}, {}]
-    cas.append((f"{lg} : relue cochée à l'ouverture, décochée : false sur place", s_["ok"] and o_[0]["etat"] is True and o_[1]["etat"] is False and lire(cfg_p) == octets1.replace(b'"etat": true', b'"etat": false') and LIGNE_ETAT[lg][1] in o_[1]["resultat"], f"{lire(cfg_p)[-60:]!r}"))
-    mm = monde_maj(lg, etat="oui")
-    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}]}])
-    o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}]
-    cas.append((f"{lg} : hors forme : décochée", s_["ok"] and o_[0]["etat"] is False, f"{o_[0].get('etat')}"))
-    for coche in (False, True):
-        mm = monde_maj(lg, etat=coche)
-        s_, _ = mm.op([{"op": "etats", "instance": "DCS.server"}])
-        e_ = etat(s_, 0, "envoi") if s_["ok"] else {"FaitsFenetre": []}
-        cas.append((f"{lg} : l'infobulle « Envoi » dit « {LIGNE_ETAT[lg][int(not coche)]} »", s_["ok"] and LIGNE_ETAT[lg][int(not coche)] in e_["FaitsFenetre"] and LIGNE_ETAT[lg][int(coche)] not in e_["FaitsFenetre"], f"{e_['FaitsFenetre'][-3:]}"))
-    # réinstaller garde la clé
-    mm = monde_maj(lg, etat=True)
+    for nom_v, v_o, v_e in (("true et false", True, False), ("false et true", False, True), ("hors forme", "oui", 1), ("hors forme, tableau et null", [True], None)):
+        # v None : monde_maj retire la clé ; le null écrit est posé ensuite dans le fichier
+        mm = monde_maj(lg, maj_mode="automatique", maj_pilotage=False, pilotage_serveur=False)
+        cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+        c_ = json.load(open(cfg_p, encoding="utf-8"))
+        c_["ordres"], c_["etat"] = v_o, v_e
+        open(cfg_p, "w", encoding="utf-8").write(json.dumps(c_))
+        octets0 = lire(cfg_p)
+        s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "pilotage", "coche": True}, {"a": "pilotage_serveur", "coche": True}]}])
+        octets1 = lire(cfg_p)
+        att_ = octets0.replace(b'"maj_pilotage": false', b'"maj_pilotage": true').replace(b'"pilotage_serveur": false', b'"pilotage_serveur": true')
+        cas.append((f"{lg} : {nom_v} : changer d'autres cases ne touche ni ordres ni etat (à l'octet)", s_["ok"] and octets1 == att_, f"{octets1[-90:]!r}"))
+        s_, _ = mm.op([{"op": "installer", "instance": "DCS.server", "adresse": "http://127.0.0.1:9" + ROUTE, "jeton": "", "agent": False, "envoi": True}])
+        c2 = json.load(open(cfg_p, encoding="utf-8"))
+        memes = lambda a_, b_: type(a_) is type(b_) and a_ == b_
+        cas.append((f"{lg} : {nom_v} : une réinstallation garde les deux valeurs et pilotage_serveur", s_["ok"] and "ordres" in c2 and "etat" in c2 and memes(c2["ordres"], v_o) and memes(c2["etat"], v_e) and c2.get("pilotage_serveur") is True, f"{s_['ok']} ; {c2.get('ordres')!r} ; {c2.get('etat')!r} ; {c2.get('pilotage_serveur')!r}"))
+    mm = monde_maj(lg)
     cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
     s_, _ = mm.op([{"op": "installer", "instance": "DCS.server", "adresse": "http://127.0.0.1:9" + ROUTE, "jeton": "", "agent": False, "envoi": True}])
-    c_ = json.load(open(cfg_p, encoding="utf-8"))
-    cas.append((f"{lg} : une réinstallation garde la clé etat", s_["ok"] and c_.get("etat") is True, f"{s_['ok']} ; {c_}"))
+    c2 = json.load(open(cfg_p, encoding="utf-8"))
+    cas.append((f"{lg} : sans les clés, une réinstallation n'en ajoute aucune", s_["ok"] and not any(k_ in c2 for k_ in ("ordres", "etat", "pilotage_serveur")), f"{s_['ok']} ; {c2}"))
+    for nom_v, kw_, att_o, att_e in (("sans les clés", {}, 0, 0), ("false", {"ordres": False, "etat": False}, 1, 1), ("hors forme", {"ordres": "oui", "etat": "oui"}, 1, 1)):
+        mm = monde_maj(lg, **kw_)
+        s_, _ = mm.op([{"op": "etats", "instance": "DCS.server"}])
+        e_ = etat(s_, 0, "envoi") if s_["ok"] else {"FaitsFenetre": []}
+        cas.append((f"{lg} : l'infobulle « Envoi », {nom_v}", s_["ok"] and LIGNE_ORDRES[lg][att_o] in e_["FaitsFenetre"] and LIGNE_ETAT[lg][att_e] in e_["FaitsFenetre"], f"{e_['FaitsFenetre'][-3:]}"))
     # désinstaller l'agent retire le dossier etat (B4)
     mm = monde_maj(lg)
     d_etat = os.path.join(mm.inst_chemin(), "Logs", "ReadyRoom", "etat")
@@ -2240,11 +2409,7 @@ for lg in ("fr", "en"):
     r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": False, "Lignes": []}
     cas.append((f"{lg} : retrait du dossier etat en échec : même verdict, mêmes lignes, l'agent retiré (X5)", r_["Ok"] and len(r_["Lignes"]) == len(lignes_ok)
                 and os.path.exists(os.path.join(d_etat, "etat.txt")) and not os.path.exists(os.path.join(mm.inst_chemin(), "Scripts", "ReadyRoom")), f"Ok {r_['Ok']} ; {r_['Lignes']}"))
-cas.append(("code : la case est décochée au départ, à x 408 sur la ligne de la case des ordres, relue, écrite (-Etat), liée ; la fenêtre garde sa taille",
-            all(x in src_a for x in ("$script:CaseEtat.Checked = $false", "$script:CaseEtat.Location = New-Object System.Drawing.Point(408, 644)", "Set-CleTexte $script:CaseEtat 'etat_case'", "$script:CaseEtat.Add_CheckedChanged({ Invoke-ChangementEtat })", "New-Object System.Drawing.Size(800, 1086)"))
-            and "$script:CaseEtat.Checked = [bool]$r.Etat" in F.get("Update-ReglagesMajFenetre", "") and "-Etat $etat" in F.get("Save-ReglagesDepuisFenetre", "")
-            and all(16 + len(TEXTE_ORDRES[l_]) * 6.2 + 20 < 408 and 408 + len(TEXTE_ETAT[l_]) * 6.2 + 20 < 784 for l_ in ("fr", "en")), ""))
-ajoute("assistant : la case « Transmettre l'état du serveur à la Ready Room » (1.8.0)", "décochée au départ, sur la ligne de la case des ordres (x 408, y 644), fr et en ; écrite dans la clé etat comme ordres (à l'octet, hors forme : décochée, gardée à la réinstallation), résumé et infobulle ; la désinstallation de l'agent retire le dossier etat",
+ajoute("assistant : « ordres » et « etat » ne sont plus touchés (1.9.0, B2)", "l'assistant ne les ajoute, ne les change ni ne les retire : changer une autre case laisse le fichier à l'octet hors cette case, une réinstallation garde leur valeur (hors forme comprise) ; l'infobulle « Envoi » dit la valeur appliquée ; la désinstallation de l'agent retire le dossier etat",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], (c[2] if len(c) > 2 else '')[:300]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
 # ---- V6 : la version 1.3.1, la tâche et le chargeur inchangés
@@ -2816,7 +2981,7 @@ src_n = tout["noyau.ps1"]
 cas.append(("code : le cadre est sous la rangée de la mise à jour ; case décochée, aucun choix de coalition, Parcourir par FolderBrowserDialog, bouton Essayer la lecture", all(x in src_a for x in (
     "$script:CaseBg.Checked = $false", "$script:RadioBgBleue.Checked = $false", "$script:RadioBgRouge.Checked = $false", "FolderBrowserDialog", "New-BoutonSimple $script:CadreBg", "'bg_essayer'", "'bg_parcourir'",
     "Set-CleTexte $script:CaseBg 'bg_case'", "Set-CleTexte $script:RadioBgBleue 'bg_bleue'", "Set-CleTexte $script:RadioBgRouge 'bg_rouge'", "$script:CadreBg.Location = New-Object System.Drawing.Point(16, 712)")), ""))
-cas.append(("code : les boutons d'action, le résultat et le pied descendent d'un bloc de 140 px, sans que rien d'autre ne bouge ni ne rétrécisse (rangée de la mise à jour 614 à 676 : la liste à 614, la case des ordres à 644 (1.7.0), les boutons 670 ; cadre 712, boutons 850, résultat 894 et 918 de 104 de haut, pied 1034)",
+cas.append(("code : les boutons d'action, le résultat et le pied descendent d'un bloc de 140 px, sans que rien d'autre ne bouge ni ne rétrécisse (rangée de la mise à jour 614 à 676 : la liste à 614, la case du pilotage du serveur à 644 (1.9.0), les boutons 670 ; cadre 712, boutons 850, résultat 894 et 918 de 104 de haut, pied 1034)",
             all(x in src_a for x in ("New-Object System.Drawing.Point(16, 850)", "New-Etiquette '' 16 894 400 22", "New-Object System.Drawing.Point(16, 918)", "New-Object System.Drawing.Size(768, 104)", "New-Object System.Drawing.Point(0, 1034)",
                                      "New-Object System.Drawing.Point(190, 614)", "New-Object System.Drawing.Point(16, 670)", "New-Etiquette '' 400 678 200 16", "New-Object System.Drawing.Size(768, 306)", "New-Object System.Drawing.Point(16, 160)")), ""))
 cas.append(("code : la fenêtre ne dépasse pas l'écran (elle défile, AutoScroll) : Get-TailleClient", "AutoScroll = $true" in src_a and "Get-TailleClient -Contenu (1034 + $pied)" in src_a and "WorkingArea" in F.get("Get-TailleClient", ""), ""))

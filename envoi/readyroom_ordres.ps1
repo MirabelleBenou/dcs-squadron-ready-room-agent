@@ -1,10 +1,10 @@
 <#
-readyroom_ordres.ps1 -- v1.8.0 -- 23 decembre 2026
+readyroom_ordres.ps1 -- v1.9.0 -- 23 decembre 2026
 Le canal d'ordres : la Ready Room peut demander a l'agent d'envoyer les enregistrements, de consulter la mise a jour, de donner sa version.
-Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, quand la case "Accepter les commandes de
-la Ready Room" est cochee (cle "ordres" de readyroom_envoi.json, eteinte par defaut), apres la passe, le calque et la mise a jour, sous le verrou
-du passage. Ce fichier ne s'execute pas seul.
-Depuis la 1.8.0, readyroom_etat.ps1 le charge aussi (case "etat" cochee) pour n'avoir qu'un seul code reseau : charger n'ouvre aucun canal.
+Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, sauf si la cle "ordres" de
+readyroom_envoi.json le coupe (absente = true depuis la 1.9.0), apres la passe, le calque et la mise a jour, sous le verrou du passage.
+Ce fichier ne s'execute pas seul.
+Depuis la 1.8.0, readyroom_etat.ps1 le charge aussi (cle "etat") pour n'avoir qu'un seul code reseau : charger n'ouvre aucun canal.
 
 Ce qu'il fait : tant que le passage a moins de 265 s, un GET d'attente longue sur l'adresse de la configuration dont le dernier segment rrlog
 devient ordres (?attente=25 ; 35 s de delai au plus, ramene au temps restant jusqu'a 285 s) ; chaque ordre recu (10 executes au plus par reponse, 30 par
@@ -16,7 +16,11 @@ du dixieme, deja traite, canal ferme) recoit un POST "refuse" :
   agent-version  rien d'autre que rendre la version et l'etat de la mise a jour connu ;
   autre type     refuse.
 Le canal se ferme a 270 s du depart du passage (aucun appel du GET ne commence apres 265 s ; rien de reseau apres 290 s), ou quand la Ready Room dit non (404, 401, 403), ou
-des qu'une mise a jour vient d'etre installee. Une panne ici est une ligne au journal et rien d'autre : le code de sortie du passage, les marqueurs
+des qu'une mise a jour vient d'etre installee.
+Depuis la 1.9.0, le canal cede la main : quand le fichier de signal $script:OrdresSignal existe (pose par une passe qui attend le verrou), l'attente
+d'un GET et le repli, faits par tranches d'une seconde, s'arretent, et le canal se ferme (" cede "), jamais au milieu d'un ordre : apres lui.
+Le GET annonce aussi la case " Piloter le serveur " (en-tete X-RR-Agent-Pilotage-Serveur), qui ne declenche rien dans cette version.
+Une panne ici est une ligne au journal et rien d'autre : le code de sortie du passage, les marqueurs
 des .rrlog et l'etat de la mise a jour restent ceux qu'ils sont sans ce module. Il n'ecrit rien sur le disque : ni fichier, ni marqueur.
 Ni le jeton ni un chemin ne sont jamais au journal ni dans un detail.
 
@@ -40,15 +44,17 @@ $script:OrdresParPassage = 30             # les ordres executes au plus par pass
 $script:OrdresAttenteS = 25               # l'attente que la Ready Room tient (?attente=)
 $script:OrdresDelaiGetS = 35              # le delai d'un GET, corps compris
 $script:OrdresDelaiPostS = 15             # le delai d'un POST
+$script:OrdresDelaiCedeS = 3              # le delai d'un POST "refuse" quand le signal de cession est la
 $script:OrdresRepliS = 20                 # le repli : au plus un GET par 20 s quand il n'y a rien, apres une panne
 $script:OrdresRapideS = 5                 # un 204 venu en moins de 5 s : la Ready Room ne tient pas l'attente
 $script:OrdresMax = 10                    # les ordres executes par reponse
 $script:OrdresReponseMax = 65536          # 64 Kio : le corps lu d'une reponse
 $script:OrdresDetailMax = 200             # un detail : 200 caracteres au plus
-$script:OrdresVersionRepli = 'RRA-V1.8.0' # la version rendue quand maj.json ne se lit pas
+$script:OrdresVersionRepli = 'RRA-V1.9.0' # la version rendue quand maj.json ne se lit pas
 $script:OrdresTypes = 'rrlog,agent-maj,agent-version'
 $script:OrdresEtats = @('a-jour', 'disponible', 'installee', 'manuelle', 'echec')
 $script:OrdresJournal = $null
+$script:OrdresSignal = $null              # le chemin du signal de cession, pose par le script d'envoi ($null : le canal ne cede a personne)
 $script:OrdresAvantGet = $null             # pose par le script d'envoi quand l'etat du serveur est transmis : avant chaque GET, rend les en-tetes a ajouter (ou $null)
 $script:OrdresAppels = 0
 $script:OrdresTraites = 0
@@ -58,6 +64,11 @@ $script:OrdresUtf8 = New-Object System.Text.UTF8Encoding($false)
 function Write-OrdresLog {
     param([string]$Texte)
     if ($null -ne $script:OrdresJournal) { & $script:OrdresJournal $Texte }
+}
+
+function Test-OrdresCeder {
+    # une autre passe demande la main (version 1.9.0) : le fichier de signal est la ; il n'est que lu ici
+    return (($null -ne $script:OrdresSignal) -and [System.IO.File]::Exists($script:OrdresSignal))
 }
 
 # ------------------------------------------------------------------ les adresses, la version, l'etat
@@ -209,6 +220,9 @@ function Invoke-OrdresRequete {
             $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Mode', [string]$Cfg.MajMode)
             $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Pilotage', $pil)
             $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Ordres', $script:OrdresTypes)
+            $pilServeur = '0'
+            if ($Cfg.PilotageServeur) { $pilServeur = '1' }
+            $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Pilotage-Serveur', $pilServeur)
         }
         else {
             $contenu = [System.Net.Http.ByteArrayContent]::new([byte[]]($script:OrdresUtf8.GetBytes($Json)))
@@ -218,7 +232,20 @@ function Invoke-OrdresRequete {
         if ($null -ne $Entetes) { foreach ($k in $Entetes.Keys) { $null = $req.Headers.TryAddWithoutValidation([string]$k, [string]$Entetes[$k]) } }
         $req.Headers.ExpectContinue = $false
         $tache = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead)
-        if (-not $tache.Wait([int](($DelaiS * 1000) + 1000))) { $res.Erreur = 'delai'; return $res }
+        if ($Methode -eq 'GET') {
+            # l'attente d'un GET se fait par tranches d'une seconde (version 1.9.0) : au signal de cession, le GET est abandonne
+            $limiteMs = [long](($DelaiS * 1000) + 1000)
+            while (-not $tache.Wait([int][Math]::Max(1, [Math]::Min(1000, $limiteMs - $chrono.ElapsedMilliseconds)))) {
+                if (Test-OrdresCeder) {
+                    $client.CancelPendingRequests()
+                    try { $null = $tache.Wait(500) } catch { }          # l'exception de la tache annulee est lue ici
+                    $res.Erreur = 'cede'
+                    return $res
+                }
+                if ($chrono.ElapsedMilliseconds -ge $limiteMs) { $res.Erreur = 'delai'; return $res }
+            }
+        }
+        elseif (-not $tache.Wait([int](($DelaiS * 1000) + 1000))) { $res.Erreur = 'delai'; return $res }
         $rep = $tache.Result
         $res.Code = [int]$rep.StatusCode
         if ((($Methode -eq 'GET') -or $LireCorps) -and ($res.Code -eq 200)) { $res.Octets = (Read-OrdresCorps -Rep $rep -Chrono $chrono -DelaiS $DelaiS) }
@@ -342,18 +369,24 @@ function Invoke-OrdreUn {
 }
 
 function Send-OrdresResultat {
-    param($Cfg, [string]$Base, [string]$Id, [string]$Version, $Resultat)
-    # le POST du resultat d'un ordre : 200, 201 et 404 sont la suite ; autre chose : une ligne, jamais de nouvel essai
+    param($Cfg, [string]$Base, [string]$Id, [string]$Version, $Resultat, [double]$DelaiMaxS = 0)
+    # le POST du resultat d'un ordre : 200, 201 et 404 sont la suite ; autre chose : une ligne, jamais de nouvel essai. $DelaiMaxS (> 0) raccourcit le delai.
+    # Rend faux quand le POST est parti et n'a eu aucune reponse.
     $delai = [Math]::Min([double]$script:OrdresDelaiPostS, $script:OrdresPostFinS - $script:Debut.Elapsed.TotalSeconds)
+    if ($DelaiMaxS -gt 0) { $delai = [Math]::Min($delai, $DelaiMaxS) }
     if ($delai -lt $script:OrdresPostMinS) {
         Write-OrdresLog ('resultat de ' + $Id + ' : pas envoye, trop tard dans ce passage')
-        return
+        return $true
     }
     $json = '{"statut":"' + $Resultat.Statut + '","detail":"' + (ConvertTo-OrdresJsonTexte -Texte $Resultat.Detail) + '","version":"' + (ConvertTo-OrdresJsonTexte -Texte $Version) + '"}'
     $r = Invoke-OrdresRequete -Methode 'POST' -Adresse ($Base + '/' + $Id) -Cfg $Cfg -Version $Version -Json $json -DelaiS $delai
-    if (($r.Code -eq 200) -or ($r.Code -eq 201) -or ($r.Code -eq 404)) { return }
-    if ($r.Code -eq 0) { Write-OrdresLog ('resultat de ' + $Id + ' : aucune reponse (' + $r.Erreur + '), pas de nouvel essai') }
-    else { Write-OrdresLog ('resultat de ' + $Id + ' : reponse ' + $r.Code + ', pas de nouvel essai') }
+    if (($r.Code -eq 200) -or ($r.Code -eq 201) -or ($r.Code -eq 404)) { return $true }
+    if ($r.Code -eq 0) {
+        Write-OrdresLog ('resultat de ' + $Id + ' : aucune reponse (' + $r.Erreur + '), pas de nouvel essai')
+        return $false
+    }
+    Write-OrdresLog ('resultat de ' + $Id + ' : reponse ' + $r.Code + ', pas de nouvel essai')
+    return $true
 }
 
 function Invoke-OrdresListe {
@@ -377,6 +410,8 @@ function Invoke-OrdresListe {
         }
         $el = Get-OrdresElement -X $x
         if ($el.Id.Length -eq 0) { Write-OrdresLog 'ordre ignore : identifiant hors forme'; continue }
+        # le signal de cession ferme le canal entre deux ordres, jamais pendant un ordre
+        if (($res.Ferme.Length -eq 0) -and (Test-OrdresCeder)) { $res.Ferme = 'cede' }
         $ecarte = ''
         if ($script:OrdresIds.ContainsKey($el.Id)) { $ecarte = 'deja traite' }
         elseif ($vus -gt $script:OrdresMax) { $ecarte = 'au-dela de dix ordres' }
@@ -391,7 +426,15 @@ function Invoke-OrdresListe {
         if ($ecarte.Length -gt 0) {
             Write-OrdresLog ('ordre ' + $el.Id + ' ' + (ConvertTo-OrdresMot -Valeur $el.Type) + ' : refuse (' + $ecarte + ')')
             $r = [pscustomobject]@{ Statut = 'refuse'; Detail = $ecarte; Installee = $false }
-            Send-OrdresResultat -Cfg $Cfg -Base $Base -Id $el.Id -Version (Get-OrdresVersion -Paquet $Paquet) -Resultat $r
+            # le signal de cession est la (un autre passage attend le verrou), quelle que soit la raison de la fermeture : chaque refus a un delai court, et le
+            # premier sans reponse arrete les suivants
+            $delaiMax = 0
+            if (Test-OrdresCeder) { $delaiMax = $script:OrdresDelaiCedeS }
+            $repondu = Send-OrdresResultat -Cfg $Cfg -Base $Base -Id $el.Id -Version (Get-OrdresVersion -Paquet $Paquet) -Resultat $r -DelaiMaxS $delaiMax
+            if ((-not $repondu) -and ($delaiMax -gt 0)) {
+                Write-OrdresLog 'cede : pas de reponse, les refus suivants ne sont pas envoyes'
+                break
+            }
             continue
         }
         $script:OrdresIds[$el.Id] = $true
@@ -399,7 +442,7 @@ function Invoke-OrdresListe {
         $res.Traites++
         $script:OrdresTraites++
         Write-OrdresLog ('ordre ' + $el.Id + ' ' + (ConvertTo-OrdresMot -Valeur $el.Type) + ' : ' + $r.Statut)
-        Send-OrdresResultat -Cfg $Cfg -Base $Base -Id $el.Id -Version (Get-OrdresVersion -Paquet $Paquet) -Resultat $r
+        $null = Send-OrdresResultat -Cfg $Cfg -Base $Base -Id $el.Id -Version (Get-OrdresVersion -Paquet $Paquet) -Resultat $r
         if ($r.Installee -and ($res.Ferme.Length -eq 0)) { $res.Ferme = 'mise a jour installee' }
     }
     return $res
@@ -408,11 +451,14 @@ function Invoke-OrdresListe {
 function Wait-OrdresRepli {
     param([double]$Depart)
     # attend que 20 s se soient ecoulees depuis le debut de l'appel ($Depart, en s depuis le depart du passage) ; faux (sans attendre) si le prochain appel
-    # ne pourrait plus commencer (plus de 285 s - 20 s = 265 s) : le canal se ferme
+    # ne pourrait plus commencer (plus de 285 s - 20 s = 265 s) : le canal se ferme. L'attente se fait par tranches d'une seconde : au signal de cession, elle s'arrete.
     $cible = $Depart + $script:OrdresRepliS
     if ($cible -gt ($script:OrdresReseauFinS - $script:OrdresGetMinS)) { return $false }
-    $reste = $cible - $script:Debut.Elapsed.TotalSeconds
-    if ($reste -gt 0) { [System.Threading.Thread]::Sleep([int][Math]::Ceiling($reste * 1000)) }
+    while (-not (Test-OrdresCeder)) {
+        $reste = $cible - $script:Debut.Elapsed.TotalSeconds
+        if ($reste -le 0) { break }
+        [System.Threading.Thread]::Sleep([int][Math]::Ceiling([Math]::Min(1.0, $reste) * 1000))
+    }
     return $true
 }
 
@@ -437,12 +483,14 @@ function Invoke-Ordres {
         $version = Get-OrdresVersion -Paquet $Paquet
         $adresseGet = $base + '?attente=' + $script:OrdresAttenteS
         while ($raison.Length -eq 0) {
+            if (Test-OrdresCeder) { $raison = 'cede'; break }
             $entetes = $null
             if ($null -ne $script:OrdresAvantGet) { $entetes = & $script:OrdresAvantGet }          # l'etat du serveur, avant le GET : t0 se lit apres lui
             $t0 = $script:Debut.Elapsed.TotalSeconds
             $delaiGet = [Math]::Min([double]$script:OrdresDelaiGetS, $script:OrdresReseauFinS - $t0)
             if ($delaiGet -lt $script:OrdresGetMinS) { $raison = 'duree'; break }
             $r = Invoke-OrdresRequete -Methode 'GET' -Adresse $adresseGet -Cfg $Cfg -Version $version -Json '' -DelaiS $delaiGet -Entetes $entetes
+            if ($r.Erreur -ceq 'cede') { $raison = 'cede'; break }
             $duree = $script:Debut.Elapsed.TotalSeconds - $t0
             $code = $r.Code
             $repli = $false         # attendre que 20 s se soient ecoulees depuis le debut de l'appel, puis rappeler

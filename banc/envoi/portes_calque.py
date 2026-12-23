@@ -191,7 +191,7 @@ class Monde:
             ecrire(os.path.join(self.bg, "config.json"), json.dumps(config_bg, ensure_ascii=False).encode("utf-8") if not isinstance(config_bg, bytes) else config_bg)
         self.config_json = os.path.join(self.script_dir, "readyroom_envoi.json")
         c = {"adresse": srv.adresse, "jeton": JETON, "dossier": self.rr, "bg_actif": actif, "bg_dossier": self.bg, "bg_coalition": coalition,
-             "bg_psql": self.faux_psql if psql == "faux" or psql == "reel" else psql}
+             "bg_psql": self.faux_psql if psql == "faux" or psql == "reel" else psql, "ordres": False, "etat": False}      # depuis la 1.9.0, absentes = true
         c.update(cfg or {})
         c = {k: v for k, v in c.items() if v is not None}
         with open(self.config_json, "w", encoding="utf-8") as f:

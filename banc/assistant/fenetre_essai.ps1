@@ -42,7 +42,7 @@ function Get-TacheEnvoi { param([string]$Nom) $script:NbTache++; return (& $scri
 function Get-ConfigurationEnvoi { param([string]$Chemin) $script:NbValidation++; return (& $script:OrigValidation -Chemin $Chemin) }
 
 $script:NomsFonctionsFenetre = @('T', 'Update-AideJeton', 'Update-BoutonOeil', 'Set-EtatJetonAffiche', 'Set-JetonAffiche', 'Switch-JetonAffiche', 'Update-ReglagesLus', 'Update-ReglagesMajFenetre',
-    'Update-EtatListeMaj', 'Invoke-ChangementPilotage', 'Invoke-ChangementOrdres', 'Invoke-ChangementEtat', 'Save-ReglagesDepuisFenetre', 'Set-LangueFenetre', 'Show-Lignes',
+    'Update-EtatListeMaj', 'Invoke-ChangementPilotage', 'Invoke-ChangementPilotageServeur', 'Save-ReglagesDepuisFenetre', 'Set-LangueFenetre', 'Show-Lignes',
     'Update-EtatCadreBg', 'Update-VerifDossierBg', 'Update-ReglagesBgFenetre', 'Get-CoalitionBgChoisie', 'Save-ReglagesBgDepuisFenetre', 'Invoke-ChangementBg', 'Invoke-ChoixDossierBg',
     'Invoke-EssaiBgDepuisFenetre')
 
@@ -63,8 +63,7 @@ function Initialize-FenetreFactice {
     $script:BtnOeil = New-Faux @{ Text = '' }
     $script:ListeMaj = New-Faux @{ Items = (New-Object System.Collections.ArrayList); SelectedIndex = 0; Enabled = $true }
     $script:CaseMajPilotage = New-Faux @{ Checked = $false }
-    $script:CaseOrdres = New-Faux @{ Checked = $false }
-    $script:CaseEtat = New-Faux @{ Checked = $false }
+    $script:CasePilotageServeur = New-Faux @{ Checked = $false }
     $script:MentionPilotage = New-Faux @{ Text = ''; Visible = $false }
     # le cadre « Dessins de Battleground » (1.4.0) : les controles factices que les vraies fonctions de la fenetre lisent et posent
     $script:EnBgReglages = $false
@@ -119,8 +118,7 @@ function Get-ObservationFenetre {
         bg_essayer_actif = [bool]$script:BtnBgEssayer.Enabled
         bg_verif = [string]$script:LigneBgVerif.Text
         pilotage = [bool]$script:CaseMajPilotage.Checked
-        ordres = [bool]$script:CaseOrdres.Checked
-        etat = [bool]$script:CaseEtat.Checked
+        pilotage_serveur = [bool]$script:CasePilotageServeur.Checked
         mention = [string]$script:MentionPilotage.Text
         mention_visible = [bool]$script:MentionPilotage.Visible
         resultat = (Hide-JetonSortie ([string]$script:Resultat.Text) $Jeton)
@@ -147,8 +145,7 @@ function Invoke-EtapeFenetre {
         'langue' { Set-LangueFenetre ([string]$Etape.langue) }
         'saisir' { $script:ChampJeton.Text = [string]$Etape.texte }
         'pilotage' { $script:CaseMajPilotage.Checked = [bool]$Etape.coche; Invoke-ChangementPilotage }
-        'ordres' { $script:CaseOrdres.Checked = [bool]$Etape.coche; Invoke-ChangementOrdres }
-        'etat' { $script:CaseEtat.Checked = [bool]$Etape.coche; Invoke-ChangementEtat }
+        'pilotage_serveur' { $script:CasePilotageServeur.Checked = [bool]$Etape.coche; Invoke-ChangementPilotageServeur }
         'liste' { $script:ListeMaj.SelectedIndex = [int]$Etape.index }      # un choix de la liste (le clic rend Save-ReglagesDepuisFenetre)
         'bg_case' { $script:CaseBg.Checked = [bool]$Etape.coche; Invoke-ChangementBg }
         'bg_coalition' {

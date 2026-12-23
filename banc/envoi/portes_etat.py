@@ -115,7 +115,9 @@ class Monde:
         premiere = os.path.join(self.saved, sorted(instances, key=str.lower)[0], "Logs", "ReadyRoom")
         os.makedirs(premiere, exist_ok=True)
         self.rr = premiere
-        c = {"adresse": srv.adresse, "jeton": JETON, "dossier": premiere, "saved_games": self.saved, "ordres": ordres}
+        c = {"adresse": srv.adresse, "jeton": JETON, "dossier": premiere, "saved_games": self.saved}
+        if ordres is not None:               # None : clé absente (depuis la 1.9.0, c'est true)
+            c["ordres"] = ordres
         if etat is not None:
             c["etat"] = etat
         c.update(cfg or {})
@@ -291,8 +293,8 @@ for nom_s, chemin_s in (("envoi", SCRIPT), ("installateur", os.path.join(ENVOI, 
     pwsh(["-File", os.path.join(ici, "essai_config.ps1"), chemin_s, os.path.join(td, "liste.json"), sp])
     res = json.load(open(sp, encoding="utf-8-sig")) if os.path.exists(sp) else []
     verdicts[nom_s] = [x.get("etat") if x.get("ok") else "refusee" for x in res]
-ajoute("etat : la clé « etat » (B1)", "dans les trois Get-ConfigurationEnvoi : vrai pour true ; absente ou hors forme : faux, sans refuser la configuration",
-       verdicts, all(v == [True] + [False] * 7 for v in verdicts.values()))
+ajoute("etat : la clé « etat » (B1)", "dans les trois Get-ConfigurationEnvoi : vrai pour true ou absente (1.9.0) ; faux pour false et hors forme, sans refuser la configuration",
+       verdicts, all(v == [True] + [False] * 6 + [True] for v in verdicts.values()))
 
 # ================================================================== le passage : six instances
 SIX = {
@@ -499,7 +501,7 @@ s.arreter()
 REF = [("-", "passe : debut"), ("-", "passe : fin, envoyes 0, sans joueur 0, refuses 0, echecs 0, en cours 0")]
 UNE = {"DCS.a": dict(etat=ligne_etat(), verrou="tenu", serveur_nom="Serveur d'été")}
 cas = []
-for nom_c, v, mod in (("absente", None, None), ("false", False, None), ("texte", "oui", None), ("false, module absent", False, False), ("false, module cassé", False, b"}}}\n")):
+for nom_c, v, mod in (("nombre", 1, None), ("false", False, None), ("texte", "oui", None), ("false, module absent", False, False), ("false, module cassé", False, b"}}}\n")):
     s = serveur()
     m = Monde(s, {"DCS.a": dict(verrou="tenu")}, etat=v, module=mod)
     m.lancer()
@@ -507,14 +509,25 @@ for nom_c, v, mod in (("absente", None, None), ("false", False, None), ("texte",
     ok = m.rc == 0 and m.lignes() == REF and appels == [] and not os.path.exists(m.chemin("DCS.a", "Logs", "ReadyRoom", "etat"))
     cas.append((nom_c, ok, f"rc {m.rc} ; {m.lignes()} ; {appels}"))
     s.arreter()
-ajoute("etat : case décochée = la 1.7.1 (A1)", "clé absente, false ou hors forme, module présent, absent ou cassé : ni appel, ni ligne, ni dossier, code 0",
+ajoute("etat : clé coupée = la 1.7.1 (A1)", "clé false ou hors forme, module présent, absent ou cassé : ni appel, ni ligne, ni dossier, code 0",
        [c for c in cas if not c[1]] or f"{len(cas)} cas conformes", all(c[1] for c in cas))
+
+# une configuration d'avant la 1.7.0 (ni « ordres » ni « etat ») : le canal s'ouvre et l'état part
+s = serveur()
+s.regler_ordres(statut=204, retard=0.3)
+m = Monde(s, UNE, etat=None, ordres=None, **CANAL)
+m.lancer()
+brut = json.loads(lire(m.config_path, "r"))
+ok = (m.rc == 0 and "etat" not in brut and "ordres" not in brut and len(posts(s)) == 1 and len(gets(s)) >= 2 and None not in entetes_etat(s)
+      and os.path.isdir(m.chemin("DCS.a", "Logs", "ReadyRoom", "etat")) and m.lignes("ordres")[0] == "canal ouvert" and m.lignes("etat")[0].startswith("etat envoye : 1 instances"))
+ajoute("etat : sans clé « etat » ni « ordres » (1.9.0, A1)", "configuration de la 1.6.0 : l'état part, le dossier etat est créé, le canal s'ouvre, chaque GET porte X-RR-Agent-Etat", f"rc {m.rc} ; {len(posts(s))} POST ; {len(gets(s))} GET ; {m.lignes('etat')[:1]} ; {m.lignes('ordres')[:1]}", ok)
+s.arreter()
 
 s = serveur()
 s.regler_ordres(statut=204, retard=0.3)
 m = Monde(s, etat=False, ordres=True, **CANAL)
 m.lancer()
-ajoute("etat : case décochée avec le canal (A1)", "aucun POST d'état, aucun en-tête d'état sur les GET", f"{len(posts(s))} POST ; {set(entetes_etat(s))}", not posts(s) and set(entetes_etat(s)) == {None})
+ajoute("etat : clé false avec le canal (A1)", "aucun POST d'état, aucun en-tête d'état sur les GET", f"{len(posts(s))} POST ; {set(entetes_etat(s))}", not posts(s) and set(entetes_etat(s)) == {None})
 s.arreter()
 
 s = serveur()
@@ -525,14 +538,14 @@ ecrire(m.chemin("DCS.b", "Logs", "ReadyRoom", "etat", "autre"), b"x")
 m.lancer()
 ok = (not os.path.exists(m.chemin("DCS.a", "Logs", "ReadyRoom", "etat")) and not os.path.exists(m.etat_txt("DCS.b")) and os.path.exists(m.chemin("DCS.b", "Logs", "ReadyRoom", "etat", "autre"))
       and m.lignes() == REF)
-ajoute("etat : case décochée, le dossier retiré (B4)", "etat.txt supprimé, puis le dossier s'il est vide (sinon il reste) ; aucune ligne", f"{m.lignes()} ; {os.path.exists(m.chemin('DCS.a', 'Logs', 'ReadyRoom', 'etat'))}", ok)
+ajoute("etat : clé false, le dossier retiré (B4)", "etat.txt supprimé, puis le dossier s'il est vide (sinon il reste) ; aucune ligne", f"{m.lignes()} ; {os.path.exists(m.chemin('DCS.a', 'Logs', 'ReadyRoom', 'etat'))}", ok)
 s.arreter()
 
 s = serveur()
 m = Monde(s, {"DCS.a": dict(etat=ligne_etat(), verrou="tenu")})
 m.lancer("extinction")
 ok = m.rc == 0 and not posts(s) and not m.lignes("etat")
-ajoute("etat : l'extinction", "case cochée, mode extinction : aucun POST, aucune ligne", f"{len(posts(s))} POST ; {m.lignes('etat')}", ok)
+ajoute("etat : l'extinction", "clé true, mode extinction : aucun POST, aucune ligne", f"{len(posts(s))} POST ; {m.lignes('etat')}", ok)
 s.arreter()
 
 # ---- les liens

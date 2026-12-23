@@ -1,5 +1,5 @@
 <#
-readyroom_envoi.ps1 -- v1.8.0 -- 23 decembre 2026
+readyroom_envoi.ps1 -- v1.9.0 -- 23 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :
@@ -9,7 +9,7 @@ Ce que fait ce script, et rien d'autre :
   - poste chaque fichier fini (derniere ligne F, ou plus ecrit depuis stable_min minutes et que personne ne l'ecrit), compresse (gzip), en HTTPS, a l'adresse de la configuration, avec le jeton du serveur ;
   - pose, a cote de chaque .rrlog traite, un petit marqueur (.envoye, .sansjoueur ou .refuse) ;
   - supprime, apres "purge_jours" jours, les .rrlog dont le marqueur est vieux, et ces marqueurs.
-Il n'ecrit ailleurs que son journal et son verrou (a cote de lui). Aucun autre appel reseau, aucun code telecharge.
+Il n'ecrit ailleurs que son journal, son verrou et, depuis la 1.9.0, le signal de cession (a cote de lui). Aucun autre appel reseau, aucun code telecharge.
 Version 1.3.0 : a la fin d'une passe (au plus une fois par heure, et apres toute passe qui a poste un .rrlog), il demande a la Ready Room
 quelle version de l'agent est designee ; il ne telecharge et n'installe qu'une release officielle (adresse construite par le code, SHA-256
 donne par la Ready Room), selon les reglages locaux maj_mode et maj_pilotage : tout cela est dans readyroom_maj.ps1 (voir la notice).
@@ -18,12 +18,15 @@ Version 1.4.0 : si le calque Battleground est active (bg_actif, eteint par defau
 il lit les dessins de DCS Battleground dans la base de DCSServerBot (psql, en lecture seule), les convertit et les envoie a la Ready Room, a
 l'adresse de la configuration dont le dernier segment rrlog devient battleground : tout cela est dans readyroom_calque.ps1. Il n'ecrit alors aussi que
 calque\etat.json (a cote de lui). Une panne du calque est une ligne au journal et rien d'autre.
-Version 1.7.0 : si la case " Accepter les commandes de la Ready Room " est cochee (cle ordres, eteinte par defaut), apres la mise a jour (mode periodique seulement),
+Version 1.7.0 : sauf si la cle ordres le coupe (absente = true depuis la 1.9.0), apres la mise a jour (mode periodique seulement),
 il attend les ordres de la Ready Room (envoyer les enregistrements, consulter la mise a jour, donner la version) jusqu'a 4 min 30 s apres son depart,
 puis s'arrete : tout cela est dans readyroom_ordres.ps1. Il n'ecrit alors rien de plus. Une panne du canal est une ligne au journal et rien d'autre.
-Version 1.8.0 : si la case " Transmettre l'etat du serveur a la Ready Room " est cochee (cle etat, eteinte par defaut), au depart du passage periodique il dit a la Ready Room, pour chaque instance DCS
+Version 1.8.0 : sauf si la cle etat le coupe (absente = true depuis la 1.9.0), au depart du passage periodique il dit a la Ready Room, pour chaque instance DCS
 ou l'agent est installe, si une mission tourne (puis a chaque changement pendant le canal) : tout cela est dans readyroom_etat.ps1. Il cree alors <instance>\Logs\ReadyRoom\etat (l'interrupteur du hook),
-et le retire quand la case est decochee. Une panne de l'etat est une ligne au journal et rien d'autre.
+et le retire quand la cle etat est coupee. Une panne de l'etat est une ligne au journal et rien d'autre.
+Version 1.9.0 : la case " Piloter le serveur depuis la Ready Room " (cle pilotage_serveur, eteinte par defaut) est annoncee a la Ready Room et ne declenche rien.
+Le canal cede la main : une passe d'extinction qui trouve le verrou tenu pose readyroom_envoi.ceder et le reprend (15 s au plus) ; le canal qui voit ce signal
+se ferme. Le signal est efface par qui obtient le verrou.
 
 Usage : powershell.exe -NoProfile -ExecutionPolicy Bypass -File readyroom_envoi.ps1 [-Config <chemin>] [-Mode periodique|extinction]
 Codes de sortie : 0 passe faite (meme si des envois ont echoue, ou si une autre passe tient le verrou) ; 2 configuration refusee ;
@@ -66,6 +69,9 @@ if ([string]::IsNullOrEmpty($Config)) { $Config = Join-Path $script:DossierScrip
 $script:Journal = Join-Path $script:DossierScript 'readyroom_envoi.log'
 $script:TailleJournalMax = 1048576      # 1 Mo (1 048 576 octets) : au-dela, le journal devient readyroom_envoi.log.1
 $script:Utf8 = New-Object System.Text.UTF8Encoding($false)
+$script:Signal = Join-Path $script:DossierScript 'readyroom_envoi.ceder'   # le signal de cession (version 1.9.0) : pose par qui attend le verrou, lu par le canal d'ordres
+$script:SignalSuivi = $true             # faux si un signal oublie n'a pas pu etre efface : ce passage ne le suit pas
+$script:CessionS = 15                   # l'attente du verrou a l'extinction, au plus
 
 if ($PSVersionTable.PSVersion.Major -le 5) {
     # Windows PowerShell 5.1 : TLS 1.2 force (le defaut de .NET Framework est plus ancien)
@@ -149,14 +155,18 @@ function Get-ConfigurationEnvoi {
     $majPilotage = $false
     $p = $c.PSObject.Properties['maj_pilotage']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $majPilotage = [bool]$p.Value }
-    # ordres (facultatif, version 1.7.0) : la case "Accepter les commandes de la Ready Room" ; une valeur hors forme vaut le defaut (le canal d'ordres reste ferme)
-    $ordres = $false
+    # ordres et etat (facultatifs, versions 1.7.0 et 1.8.0) : le canal d'ordres et l'etat du serveur, permis de base depuis la 1.9.0 (cle absente = true) ;
+    # une cle presente est respectee ; une valeur hors forme vaut false : quelqu'un a voulu ecrire un reglage, on ne devine pas
+    $ordres = $true
     $p = $c.PSObject.Properties['ordres']
-    if (($null -ne $p) -and ($p.Value -is [bool])) { $ordres = [bool]$p.Value }
-    # etat (facultatif, version 1.8.0) : la case "Transmettre l'etat du serveur a la Ready Room" ; une valeur hors forme vaut le defaut (rien n'est transmis)
-    $etat = $false
+    if ($null -ne $p) { $ordres = ($p.Value -is [bool]) -and [bool]$p.Value }
+    $etat = $true
     $p = $c.PSObject.Properties['etat']
-    if (($null -ne $p) -and ($p.Value -is [bool])) { $etat = [bool]$p.Value }
+    if ($null -ne $p) { $etat = ($p.Value -is [bool]) -and [bool]$p.Value }
+    # pilotage_serveur (facultatif, version 1.9.0) : la case "Piloter le serveur depuis la Ready Room" ; absente ou hors forme vaut false
+    $pilotageServeur = $false
+    $p = $c.PSObject.Properties['pilotage_serveur']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $pilotageServeur = [bool]$p.Value }
     # bg_actif, bg_dossier, bg_coalition et bg_psql (facultatifs, version 1.4.0) : le calque Battleground, eteint par defaut ; une valeur hors forme vaut le defaut
     # (calque eteint, rien ne part) : le calque ne refuse jamais la configuration. bg_dossier et bg_psql : des chemins absolus.
     $bgActif = $false
@@ -191,6 +201,7 @@ function Get-ConfigurationEnvoi {
         MajPilotage = $majPilotage
         Ordres      = $ordres
         Etat        = $etat
+        PilotageServeur = $pilotageServeur
         BgActif     = $bgActif
         BgDossier   = $bgDossier
         BgCoalition = $bgCoalition
@@ -340,6 +351,40 @@ function Test-ViolationPartage {
 }
 
 # ------------------------------------------------------------------ petits outils
+function Open-Verrou {
+    return (New-Object System.IO.FileStream((Join-Path $script:DossierScript 'readyroom_envoi.verrou'), [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None))
+}
+
+function Set-Signal {
+    # la passe qui tient le verrou attend peut-etre dans le canal : ce fichier le lui demande
+    try { if (-not [System.IO.File]::Exists($script:Signal)) { [System.IO.File]::WriteAllText($script:Signal, '') } }
+    catch { }
+}
+
+function Clear-Signal {
+    # la main est obtenue : le signal (le sien, ou un signal oublie) n'a plus d'objet. S'il ne s'efface pas, une ligne et ce passage ne le suit pas.
+    try { [System.IO.File]::Delete($script:Signal) }
+    catch {
+        $script:SignalSuivi = $false
+        Write-Journal '-' ('signal de cession non efface : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name)
+    }
+}
+
+function Request-Verrou {
+    param($Cfg)
+    # le verrou, ou $null s'il reste tenu. A l'extinction (version 1.9.0), la passe qui le tient attend peut-etre dans le canal : signal de cession, puis un
+    # nouvel essai toutes les 500 ms, 15 s au plus et jamais au-dela de borne_extinction_s. Le signal est repose a chaque essai : un passage periodique qui
+    # vient de prendre le verrou l'efface. Une autre erreur que le partage remonte a l'appelant.
+    $fin = [Math]::Min($script:Debut.Elapsed.TotalSeconds + $script:CessionS, [double]$Cfg.BorneS)
+    while ($true) {
+        try { return (Open-Verrou) }
+        catch { if (-not (Test-ViolationPartage -Ex $_.Exception)) { throw } }
+        if (($script:Mode -ne 'extinction') -or ($script:Debut.Elapsed.TotalSeconds -ge $fin)) { return $null }
+        Set-Signal
+        [System.Threading.Thread]::Sleep(500)
+    }
+}
+
 function ConvertTo-NomEncode {
     param([string]$Nom)
     # encodage en pourcent de l'UTF-8 : tout octet hors A-Z a-z 0-9 - _ . ~ est encode
@@ -670,7 +715,7 @@ function Get-VersionManifeste {
 
 function Remove-EtatDossiers {
     param($Cfg)
-    # la case de l'etat est decochee : le dossier etat de chaque instance est retire s'il existe ; sinon rien, pas une ligne
+    # la cle etat est coupee : le dossier etat de chaque instance est retire s'il existe ; sinon rien, pas une ligne
     if (-not $script:MajDispo) { return }
     try {
         foreach ($i in @(Get-InstancesAvecAgent -Racine (Get-RacineSavedGames -Cfg $Cfg) -DossierEnregistrements $Cfg.Dossier)) {
@@ -684,7 +729,7 @@ function Remove-EtatDossiers {
 function Invoke-EtapeOrdres {
     param($Cfg)
     # le canal d'ordres, apres la mise a jour : jamais une erreur ici ne change le code de sortie, les marqueurs ni la mise a jour.
-    # Case decochee (le defaut) ou mode extinction : rien, pas une ligne au journal, et le module n'est meme pas ouvert.
+    # Cle ordres coupee ("ordres": false ou hors forme) ou mode extinction : rien, pas une ligne au journal, et le module n'est meme pas ouvert.
     try {
         if ((-not $Cfg.Ordres) -or ($script:Mode -ne 'periodique')) { return }
         # une mise a jour installee dans ce passage : le canal ne s'ouvre pas (le module du disque serait neuf, le script d'envoi en memoire l'ancien)
@@ -692,11 +737,12 @@ function Invoke-EtapeOrdres {
             Write-Journal 'ordres' 'canal non ouvert : mise a jour installee dans ce passage'
             return
         }
-        # le canal (version 1.7.0) : son code est a cote, dans readyroom_ordres.ps1 ; il ne se charge qu'ici (mode periodique, case cochee) : decochee, ou a l'extinction,
+        # le canal (version 1.7.0) : son code est a cote, dans readyroom_ordres.ps1 ; il ne se charge qu'ici (mode periodique, cle ordres non coupee) : coupee, ou a l'extinction,
         # le script fait exactement ce qu'il faisait avant ; s'il ne se charge pas, le passage finit sans lui
         try {
             . (Join-Path $script:DossierScript 'readyroom_ordres.ps1')
             $script:OrdresJournal = { param($t) Write-Journal 'ordres' $t }
+            if ($script:SignalSuivi) { $script:OrdresSignal = $script:Signal }
             $script:OrdresDispo = $true
         }
         catch { $script:OrdresErreurChargement = (Get-ErreurInterne -Ex $_.Exception).GetType().Name }
@@ -720,18 +766,15 @@ function Invoke-Envoi {
     }
     $script:Jeton = $cfg.Jeton
     $verrou = $null
-    try {
-        $verrou = New-Object System.IO.FileStream((Join-Path $script:DossierScript 'readyroom_envoi.verrou'), [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-    }
+    try { $verrou = Request-Verrou -Cfg $cfg }
     catch {
-        if (Test-ViolationPartage -Ex $_.Exception) {
-            Write-Journal '-' 'une autre passe est en cours : rien a faire'
-            $script:CodeSortie = 0
-        }
-        else {
-            [Console]::Error.WriteLine('readyroom_envoi : le verrou est impossible (' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ') : rien n est envoye')
-            $script:CodeSortie = 1
-        }
+        [Console]::Error.WriteLine('readyroom_envoi : le verrou est impossible (' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ') : rien n est envoye')
+        $script:CodeSortie = 1
+        return
+    }
+    if ($null -eq $verrou) {
+        Write-Journal '-' 'une autre passe est en cours : rien a faire'
+        $script:CodeSortie = 0
         return
     }
     try {
@@ -739,11 +782,12 @@ function Invoke-Envoi {
             $script:CodeSortie = 1
             return
         }
+        Clear-Signal
         if ($cfg.Ordres -and ($script:Mode -eq 'periodique')) { $script:VersionDebutPasse = Get-VersionManifeste }
         if ($script:Mode -eq 'periodique') {
             if ($cfg.Etat) {
                 # l'etat du serveur (version 1.8.0) : son code est a cote, dans readyroom_etat.ps1 (qui charge le module du canal pour la requete) ; il ne se charge
-                # qu'ici (mode periodique, case cochee) et part avant la passe ; s'il ne se charge pas, le passage continue sans lui
+                # qu'ici (mode periodique, cle etat non coupee) et part avant la passe ; s'il ne se charge pas, le passage continue sans lui
                 try {
                     . (Join-Path $script:DossierScript 'readyroom_etat.ps1')
                     $script:EtatJournal = { param($t) Write-Journal 'etat' $t }

@@ -1,8 +1,8 @@
 <#
-readyroom_etat.ps1 -- v1.8.0 -- 23 decembre 2026
+readyroom_etat.ps1 -- v1.9.0 -- 23 decembre 2026
 L'etat du serveur : pour chaque instance DCS ou l'agent est installe, dire a la Ready Room si une mission tourne, est en pause, si DCS est arrete ou si on ne sait pas.
-Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, quand la case "Transmettre l'etat du serveur a la
-Ready Room" est cochee (cle "etat" de readyroom_envoi.json, eteinte par defaut). Ce fichier ne s'execute pas seul.
+Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, sauf si la cle "etat" de readyroom_envoi.json
+le coupe (absente = true depuis la 1.9.0). Ce fichier ne s'execute pas seul.
 
 Ce qu'il fait :
   - au depart du passage, avant l'envoi des .rrlog : il cree <instance>\Logs\ReadyRoom\etat (l'interrupteur du hook, jamais a travers un lien ou une jonction),

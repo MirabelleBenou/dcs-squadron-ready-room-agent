@@ -47,6 +47,7 @@ class FauxServeur:
         self.etats = []          # les reponses du POST /api/agent/etat, dans l'ordre ; vide : 200 {"id": "etat-<n>"} (version 1.8.0)
         self.etats_defaut = {}
         self.nb_etats = 0
+        self.nb_resultats = 0   # les POST de resultat d'un ordre recus
         self.depot = {}          # chemin -> reglages d'une reponse du depot de releases (voir servir)
         self.recus = []          # un dict par requete recue, dans l'ordre d'arrivee
         self.vus = set()         # sha256 deja recus (201 la premiere fois, 200 ensuite)
@@ -90,7 +91,7 @@ class FauxServeur:
         self.ordres["defaut"] = dict(kw) if kw else {"statut": 204}
 
     def regler_ordres_post(self, **kw):
-        """statut (200 par defaut), retard (s), coupe : la reponse du POST /api/agent/ordres/<id>."""
+        """statut (200 par defaut), retard (s), coupe : la reponse du POST /api/agent/ordres/<id> ; apres : ce reglage ne vaut qu'apres les N premiers."""
         self.ordres_post.update(kw)
 
     def poser_etats(self, *reponses):
@@ -335,7 +336,13 @@ class FauxServeur:
                     pass
 
             def _resultat_ordre(self, rec, corps):
+                # « apres » : les N premiers resultats recus sont repondus normalement, le reglage ne vaut que pour les suivants
+                with srv.verrou:
+                    srv.nb_resultats += 1
+                    n = srv.nb_resultats
                 r = srv.ordres_post
+                if n <= r.get("apres", 0):
+                    r = {"statut": 200, "retard": 0.0, "coupe": False}
                 if r["retard"]:
                     time.sleep(r["retard"])
                 if r["coupe"]:

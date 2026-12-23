@@ -160,7 +160,8 @@ class Monde:
         return d
 
     def ecrire_config(self, **kw):
-        c = {"adresse": self.srv.racine + ROUTE, "jeton": JETON, "dossier": os.path.join(self.inst("DCS.a"), "Logs", "ReadyRoom"), "saved_games": self.saved}
+        # depuis la 1.9.0 une clé « ordres » ou « etat » absente vaut true : ce banc les écrit à false (surcharge par kw)
+        c = {"adresse": self.srv.racine + ROUTE, "jeton": JETON, "dossier": os.path.join(self.inst("DCS.a"), "Logs", "ReadyRoom"), "saved_games": self.saved, "ordres": False, "etat": False}
         c.update(kw)
         c = {k: v for k, v in c.items() if v is not None}
         with open(self.config_path, "w", encoding="utf-8") as f:

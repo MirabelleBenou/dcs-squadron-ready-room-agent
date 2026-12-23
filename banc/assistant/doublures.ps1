@@ -69,15 +69,43 @@ function Get-TacheEnvoi {
     return $o
 }
 
-function Start-TacheEnvoiEtAttendre {
-    param([string]$Nom, [int]$DelaiS)
-    # la doublure de la tache : elle ajoute les lignes du scenario au journal de l'envoi, comme le ferait une vraie passe
+function Test-BancMonde {
+    param($M, [string]$Cle)
+    return ($null -ne $M.PSObject.Properties[$Cle])
+}
+
+function Start-TacheEnvoi {
+    param([string]$Nom)
+    # la doublure du lancement : elle ajoute les lignes du scenario au journal de l'envoi, comme le ferait une vraie passe ; « passe_reelle » : elle lance
+    # le vrai script d'envoi du paquet (et, comme le planificateur, ignore le lancement si la tache tourne deja)
     $m = Get-BancMonde
-    Add-BancAppel 'Start-TacheEnvoiEtAttendre' @{ Nom = $Nom; DelaiS = $DelaiS }
+    Add-BancAppel 'Start-TacheEnvoi' @{ Nom = $Nom }
+    if (Test-BancMonde $m 'passe_reelle') {
+        if ((Get-EtatPlanificateur -Nom $Nom) -eq 'Running') { return }
+        $i = New-Object System.Diagnostics.ProcessStartInfo
+        $i.FileName = '/bin/sh'
+        $i.Arguments = '-c "exec \"' + [string]$m.passe_reelle.pwsh + '\" -NoProfile -NonInteractive -File \"' + [string]$m.passe_reelle.script + '\" > \"' + [string]$m.passe_reelle.sortie + '\" 2>&1"'
+        $i.UseShellExecute = $false
+        $script:BancPasse = [System.Diagnostics.Process]::Start($i)
+        return
+    }
     $texte = ''
     foreach ($l in @($m.passe_lignes)) { $texte += [string]$l + "`n" }
     if ($texte.Length -gt 0) { [System.IO.File]::AppendAllText([string]$m.journal_passe, $texte, (New-Object System.Text.UTF8Encoding($false))) }
-    return $true
+}
+
+function Get-EtatPlanificateur {
+    param([string]$Nom)
+    # « tache_occupee » : la tache ne finit jamais ; « passe_reelle » : elle tourne tant qu'un passage tient le verrou ; sinon elle est deja revenue
+    $m = Get-BancMonde
+    if (Test-BancMonde $m 'tache_occupee') { return 'Running' }
+    if (Test-BancMonde $m 'passe_reelle') {
+        $v = Get-Variable -Name 'BancPasse' -Scope Script -ErrorAction SilentlyContinue
+        if (($null -ne $v) -and (-not $v.Value.HasExited)) { return 'Running' }
+        try { (New-Object System.IO.FileStream([string]$m.passe_reelle.verrou, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)).Dispose() }
+        catch { return 'Running' }
+    }
+    return 'Ready'
 }
 
 function Get-HeurePoseFichier {
@@ -99,6 +127,7 @@ function Get-InfosMachine {
 
 function Wait-Court {
     param([int]$Ms)
+    if (Test-BancMonde (Get-BancMonde) 'passe_reelle') { [System.Threading.Thread]::Sleep($Ms) }
 }
 
 function Get-ReleaseDotNet {
