@@ -1,9 +1,10 @@
 <#
-readyroom_ordres.ps1 -- v1.7.1 -- 19 decembre 2026
+readyroom_ordres.ps1 -- v1.8.0 -- 23 decembre 2026
 Le canal d'ordres : la Ready Room peut demander a l'agent d'envoyer les enregistrements, de consulter la mise a jour, de donner sa version.
 Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, quand la case "Accepter les commandes de
 la Ready Room" est cochee (cle "ordres" de readyroom_envoi.json, eteinte par defaut), apres la passe, le calque et la mise a jour, sous le verrou
 du passage. Ce fichier ne s'execute pas seul.
+Depuis la 1.8.0, readyroom_etat.ps1 le charge aussi (case "etat" cochee) pour n'avoir qu'un seul code reseau : charger n'ouvre aucun canal.
 
 Ce qu'il fait : tant que le passage a moins de 265 s, un GET d'attente longue sur l'adresse de la configuration dont le dernier segment rrlog
 devient ordres (?attente=25 ; 35 s de delai au plus, ramene au temps restant jusqu'a 285 s) ; chaque ordre recu (10 executes au plus par reponse, 30 par
@@ -44,10 +45,11 @@ $script:OrdresRapideS = 5                 # un 204 venu en moins de 5 s : la Rea
 $script:OrdresMax = 10                    # les ordres executes par reponse
 $script:OrdresReponseMax = 65536          # 64 Kio : le corps lu d'une reponse
 $script:OrdresDetailMax = 200             # un detail : 200 caracteres au plus
-$script:OrdresVersionRepli = 'RRA-V1.7.1' # la version rendue quand maj.json ne se lit pas
+$script:OrdresVersionRepli = 'RRA-V1.8.0' # la version rendue quand maj.json ne se lit pas
 $script:OrdresTypes = 'rrlog,agent-maj,agent-version'
 $script:OrdresEtats = @('a-jour', 'disponible', 'installee', 'manuelle', 'echec')
 $script:OrdresJournal = $null
+$script:OrdresAvantGet = $null             # pose par le script d'envoi quand l'etat du serveur est transmis : avant chaque GET, rend les en-tetes a ajouter (ou $null)
 $script:OrdresAppels = 0
 $script:OrdresTraites = 0
 $script:OrdresIds = @{}                   # les identifiants executes dans ce passage
@@ -70,7 +72,7 @@ function Get-OrdresAdresse {
 
 function Get-OrdresVersion {
     param([string]$Paquet)
-    # " RRA-V1.7.1 " : la version de maj.json du paquet (la meme que celle de la mise a jour), a defaut celle de ce module
+    # " RRA-V1.8.0 " : la version de maj.json du paquet (la meme que celle de la mise a jour), a defaut celle de ce module
     try {
         $f = [System.IO.Path]::Combine($Paquet, 'maj.json')
         if ([System.IO.File]::Exists($f)) {
@@ -181,9 +183,10 @@ function Read-OrdresCorps {
 }
 
 function Invoke-OrdresRequete {
-    param([string]$Methode, [string]$Adresse, $Cfg, [string]$Version, [string]$Json, [double]$DelaiS)
-    # le seul appel reseau du module (GET : l'attente des ordres ; POST : le resultat d'un ordre), pas de redirection suivie, pas d'Expect: 100-continue,
-    # un delai reel de $DelaiS secondes (en-tetes et corps) ; rend { Code (0 si aucune reponse) ; Octets (le corps d'un 200 du GET, ou $null) ; Erreur (le type de l'erreur) }
+    param([string]$Methode, [string]$Adresse, $Cfg, [string]$Version, [string]$Json, [double]$DelaiS, [switch]$LireCorps, $Entetes = $null)
+    # le seul appel reseau du module (GET : l'attente des ordres ; POST : le resultat d'un ordre, ou l'etat du serveur), pas de redirection suivie, pas d'Expect: 100-continue,
+    # un delai reel de $DelaiS secondes (en-tetes et corps) ; rend { Code (0 si aucune reponse) ; Octets (le corps d'un 200 du GET, ou d'un 200 de POST si $LireCorps, ou $null) ; Erreur (le type de l'erreur) }
+    # $Entetes : des en-tetes de plus (table nom -> valeur), ou $null
     $res = [pscustomobject]@{ Code = 0; Octets = $null; Erreur = '' }
     $client = $null
     $req = $null
@@ -212,12 +215,13 @@ function Invoke-OrdresRequete {
             $contenu.Headers.ContentType = New-Object System.Net.Http.Headers.MediaTypeHeaderValue('application/json')
             $req.Content = $contenu
         }
+        if ($null -ne $Entetes) { foreach ($k in $Entetes.Keys) { $null = $req.Headers.TryAddWithoutValidation([string]$k, [string]$Entetes[$k]) } }
         $req.Headers.ExpectContinue = $false
         $tache = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead)
         if (-not $tache.Wait([int](($DelaiS * 1000) + 1000))) { $res.Erreur = 'delai'; return $res }
         $rep = $tache.Result
         $res.Code = [int]$rep.StatusCode
-        if (($Methode -eq 'GET') -and ($res.Code -eq 200)) { $res.Octets = (Read-OrdresCorps -Rep $rep -Chrono $chrono -DelaiS $DelaiS) }
+        if ((($Methode -eq 'GET') -or $LireCorps) -and ($res.Code -eq 200)) { $res.Octets = (Read-OrdresCorps -Rep $rep -Chrono $chrono -DelaiS $DelaiS) }
         return $res
     }
     catch {
@@ -433,10 +437,12 @@ function Invoke-Ordres {
         $version = Get-OrdresVersion -Paquet $Paquet
         $adresseGet = $base + '?attente=' + $script:OrdresAttenteS
         while ($raison.Length -eq 0) {
+            $entetes = $null
+            if ($null -ne $script:OrdresAvantGet) { $entetes = & $script:OrdresAvantGet }          # l'etat du serveur, avant le GET : t0 se lit apres lui
             $t0 = $script:Debut.Elapsed.TotalSeconds
             $delaiGet = [Math]::Min([double]$script:OrdresDelaiGetS, $script:OrdresReseauFinS - $t0)
             if ($delaiGet -lt $script:OrdresGetMinS) { $raison = 'duree'; break }
-            $r = Invoke-OrdresRequete -Methode 'GET' -Adresse $adresseGet -Cfg $Cfg -Version $version -Json '' -DelaiS $delaiGet
+            $r = Invoke-OrdresRequete -Methode 'GET' -Adresse $adresseGet -Cfg $Cfg -Version $version -Json '' -DelaiS $delaiGet -Entetes $entetes
             $duree = $script:Debut.Elapsed.TotalSeconds - $t0
             $code = $r.Code
             $repli = $false         # attendre que 20 s se soient ecoulees depuis le debut de l'appel, puis rappeler

@@ -12,6 +12,16 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 
 The components of the package carry the version of the release: the agent core `readyroom_agent_noyau.lua` (written in the first line of every recording), the upload script, its update module and its installer in `envoi\`, and the assistant (shown in its diagnostic). `maj.json`, at the root of the package, states the version, the revision of the scheduled task (1) and the revision of the loader (1); a test checks that it matches the code before any release. In `RRA-V1.3.0` all of them are at 1.3.0; the loader `readyroom_agent.lua`, which almost never changes, keeps its own number (loader 1). The `.rrlog` format has its own number, currently 6 (`FORMAT_RRLOG_v6.md`), which is the second field of the first line of every recording.
 
+## RRA-V1.8.0 — 2026-12-23
+
+**The server's state in the Ready Room**: a new box in the assistant, off by default, "Send the server state to the Ready Room". Ticked, the agent sends, for each DCS instance it is installed in: running, paused, no mission, DCS stopped or unknown; since when; the mission's name; the number of players. Never a player's name, an address, a password or a path.
+
+**When**: once per 5-minute pass, and at each change while the Ready Room's commands are being waited for.
+
+**In DCS**: the hook still has no network access; it writes one small local file, only when the box is ticked. After the update, an instance reads "unknown" until its next mission.
+
+**Unchanged**: loader rev 1, task rev 1, `.rrlog` format v6. Unticked, the agent does exactly what 1.7.1 did.
+
 ## RRA-V1.7.1 — 2026-12-19
 
 **Two boxes of the assistant renamed**: "Accept commands from the Ready Room" (the summary says "Ready Room commands") and "Updates decided by the Ready Room". Same settings, same behaviour.

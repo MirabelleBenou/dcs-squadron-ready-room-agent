@@ -11,21 +11,42 @@ on:
 permissions:
   contents: read
 
+# One run per ref; a newer push on a lot branch cancels the stale run.
+# main and release/** always run to the end.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/lot/') }}
+
 jobs:
-  bancs:
+  bench:
+    name: bench (${{ matrix.bench }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        bench: [agent, envoi, maj, calque, ordres, etat, assistant]
+    env:
+      PWSH: pwsh
     steps:
       - uses: actions/checkout@v4
 
+      # Lua 5.1: only the agent bench runs the Lua agent.
       - name: Install Lua 5.1
+        if: matrix.bench == 'agent'
         run: |
           sudo apt-get update
           sudo apt-get install -y lua5.1
 
-      - name: Install the Upload bench dependencies (mgrs reference library, PostgreSQL binaries)
+      # mgrs reference library: the benches that import the Battleground fixtures.
+      - name: Install mgrs
+        if: matrix.bench == 'calque' || matrix.bench == 'assistant'
+        run: python3 -m pip install mgrs
+
+      # PostgreSQL binaries: only the calque bench starts a database.
+      - name: Install PostgreSQL binaries
+        if: matrix.bench == 'calque'
         run: |
-          python3 -m pip install mgrs
           if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
             sudo apt-get install -y postgresql
           fi
@@ -34,20 +55,38 @@ jobs:
       - name: Versions
         run: |
           python3 --version
-          lua5.1 -v
+          if [ "${{ matrix.bench }}" = agent ]; then lua5.1 -v; fi
           pwsh --version
 
       - name: Agent bench
+        if: matrix.bench == 'agent'
         run: bash banc/lancer_banc.sh
 
-      - name: Upload bench (upload script, then its agent update)
-        run: bash banc/envoi/lancer_banc_envoi.sh
-
-      - name: Assistant bench
-        run: bash banc/assistant/lancer_banc_assistant.sh
-
       - name: Tools tests (branch cleanup)
+        if: matrix.bench == 'agent'
         run: python3 -B -m unittest discover -s outils/tests -v
 
       - name: Tools tests (release, and maj.json against the code)
+        if: matrix.bench == 'agent'
         run: python3 -B -m unittest discover -s tools/tests -v
+
+      - name: Upload bench (${{ matrix.bench }})
+        if: matrix.bench == 'envoi' || matrix.bench == 'maj' || matrix.bench == 'calque' || matrix.bench == 'ordres' || matrix.bench == 'etat'
+        run: python3 -B banc/envoi/portes_${{ matrix.bench }}.py
+
+      - name: Assistant bench
+        if: matrix.bench == 'assistant'
+        run: bash banc/assistant/lancer_banc_assistant.sh
+
+  # One status to read: red if any bench failed or was cancelled.
+  tests:
+    name: Tests
+    needs: bench
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All benches passed
+        run: |
+          echo "bench result: ${{ needs.bench.result }}"
+          [ "${{ needs.bench.result }}" = success ]

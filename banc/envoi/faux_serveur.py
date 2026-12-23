@@ -19,6 +19,8 @@ Version 1.7.0 : il tient aussi le canal d'ordres (GET /api/agent/ordres?attente=
 les reponses que la porte a posees (poser_ordres : une liste d'ordres, un corps brut, un statut, une attente avant de repondre, un corps lent, une redirection,
 une connexion coupee, une taille annoncee), puis la reponse par defaut (regler_ordres : 204 tout de suite) ; le POST garde le corps JSON recu (resultats) et rend
 le statut regle (regler_ordres_post). Chaque requete est datee (rec["t"], l'horloge monotone du banc) : de quoi mesurer l'ecart entre deux appels.
+Version 1.8.0 : il tient aussi la route de l'etat du serveur (POST /api/agent/etat, meme jeton) : rend, dans l'ordre, les reponses posees (poser_etats :
+statut, corps brut, retard, connexion coupee), puis 200 {"id": "etat-<n>"} ; il garde le corps JSON recu et l'id rendu.
 Il garde ce qu'il recoit (en-tetes, corps decompresse) pour les portes. Reglable : statut force (500...), connexion
 coupee, reponse retardee de n s, taille maximale ; et il peut s'arreter (ne plus ecouter) puis repartir sur le meme port.
 """
@@ -42,6 +44,9 @@ class FauxServeur:
         self.images = {"statuts": [], "statut": None, "coupe": False, "retard": 0.0, "max_octets": None}    # la route des images (version 1.5.0)
         self.ordres = {"file": [], "defaut": {"statut": 204}}       # le canal d'ordres (version 1.7.0) : les reponses du GET, dans l'ordre, puis la reponse par defaut
         self.ordres_post = {"statut": 200, "retard": 0.0, "coupe": False}      # la reponse du POST d'un resultat
+        self.etats = []          # les reponses du POST /api/agent/etat, dans l'ordre ; vide : 200 {"id": "etat-<n>"} (version 1.8.0)
+        self.etats_defaut = {}
+        self.nb_etats = 0
         self.depot = {}          # chemin -> reglages d'une reponse du depot de releases (voir servir)
         self.recus = []          # un dict par requete recue, dans l'ordre d'arrivee
         self.vus = set()         # sha256 deja recus (201 la premiere fois, 200 ensuite)
@@ -87,6 +92,15 @@ class FauxServeur:
     def regler_ordres_post(self, **kw):
         """statut (200 par defaut), retard (s), coupe : la reponse du POST /api/agent/ordres/<id>."""
         self.ordres_post.update(kw)
+
+    def poser_etats(self, *reponses):
+        """Les reponses suivantes du POST /api/agent/etat : un dict {statut, brut: bytes, retard, coupe}."""
+        with self.verrou:
+            self.etats.extend(reponses)
+
+    def regler_etats(self, **kw):
+        """La reponse par defaut (file vide) : les memes cles que poser_etats ; sans reglage : 200 et un id neuf."""
+        self.etats_defaut = dict(kw)
 
     def resultats(self):
         """[(id, corps JSON decode)] des POST de resultats recus, dans l'ordre."""
@@ -171,6 +185,8 @@ class FauxServeur:
                     return self._image(rec, corps)
                 if self.path.startswith("/api/agent/ordres/"):
                     return self._resultat_ordre(rec, corps)
+                if self.path == "/api/agent/etat":
+                    return self._etat(rec, corps)
                 if self.path != "/api/agent/rrlog":          # une autre route que celle du contrat : 404 (sonde de l'assistant, version 0.2.1)
                     rec["code"] = self._repondre(404)
                     return
@@ -334,6 +350,32 @@ class FauxServeur:
                     rec["code"] = self._repondre(422)
                     return
                 rec["code"] = self._repondre(r["statut"])
+
+            def _etat(self, rec, corps):
+                with srv.verrou:
+                    rep = srv.etats.pop(0) if srv.etats else dict(srv.etats_defaut)
+                    srv.nb_etats += 1
+                    n = srv.nb_etats
+                try:
+                    rec["json"] = json.loads(corps.decode("utf-8"))
+                except ValueError:
+                    rec["json"] = None
+                if rep.get("retard"):
+                    time.sleep(rep["retard"])
+                if rep.get("coupe"):
+                    return self._couper(rec)
+                if self.headers.get("Authorization", "") != "Bearer " + srv.jeton:
+                    rec["code"] = self._repondre(401)
+                    return
+                statut = rep.get("statut", 200)
+                corps_rep = rep.get("brut")
+                if corps_rep is None and statut == 200:
+                    rec["id"] = "etat-%d" % n
+                    corps_rep = json.dumps({"id": rec["id"]}).encode("utf-8")
+                try:
+                    rec["code"] = self._repondre(statut, corps=corps_rep)
+                except OSError:
+                    rec["code"] = "perdu"
 
             def _ordres(self, rec):
                 with srv.verrou:

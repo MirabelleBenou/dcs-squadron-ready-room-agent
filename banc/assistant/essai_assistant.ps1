@@ -37,14 +37,15 @@ try {
             'etats' { $r = @(Get-Etats -Ctx $ctx -Instance $inst) }
             'adresse' { $r = ConvertTo-AdresseRoute -Ctx $ctx -Saisie ([string](Get-Opt $op 'saisie' '')) }
             'installer' { $r = Convert-Resultat (Invoke-Installation -Ctx $ctx -Instance $inst -Adresse ([string](Get-Opt $op 'adresse' '')) -Jeton ([string](Get-Opt $op 'jeton' '')) -AvecAgent ([bool](Get-Opt $op 'agent' $true)) -AvecEnvoi ([bool](Get-Opt $op 'envoi' $true)) -ToutesInstances ([bool](Get-Opt $op 'toutes' $false))) }
-            'desinstaller' { $r = Convert-Resultat (Invoke-Desinstallation -Ctx $ctx -Instance $inst -Tache ([bool](Get-Opt $op 'tache' $true)) -Agent ([bool](Get-Opt $op 'agent' $true)) -Config ([bool](Get-Opt $op 'config' $false)) -Enregistrements ([bool](Get-Opt $op 'enregistrements' $false))) }
+            'desinstaller' { if (Get-Opt $op 'etat_tenu' $false) { function Remove-EtatDossier { param($Instance) throw (New-Object System.IO.IOException('tenu')) } }
+                $r = Convert-Resultat (Invoke-Desinstallation -Ctx $ctx -Instance $inst -Tache ([bool](Get-Opt $op 'tache' $true)) -Agent ([bool](Get-Opt $op 'agent' $true)) -Config ([bool](Get-Opt $op 'config' $false)) -Enregistrements ([bool](Get-Opt $op 'enregistrements' $false))) }
             'passe' { $r = Convert-Resultat (Invoke-PasseEnvoi -Ctx $ctx) }
             'tester' { $r = Convert-Resultat (Invoke-TestLiaison -Ctx $ctx) }
             'sonde' { $r = Invoke-Sonde -Ctx $ctx -Adresse ([string]$op.adresse) -Jeton ([string]$op.jeton) }
             'diagnostic' { $t = Get-Diagnostic -Ctx $ctx -Instance $inst; $r = @{ texte = $t; fichier = (Save-Diagnostic -Ctx $ctx -Texte $t) } }
             'maj_etat' { $r = Get-EtatMaj -Ctx $ctx }
             'maj_reglages_lire' { $x = Get-ReglagesMaj -Ctx $ctx; $r = @{ Mode = $x.Mode; Pilotage = $x.Pilotage } }
-            'ordres_lire' { $x = Get-ReglagesMaj -Ctx $ctx; $r = @{ Ordres = $x.Ordres; Mode = $x.Mode; Pilotage = $x.Pilotage } }
+            'ordres_lire' { $x = Get-ReglagesMaj -Ctx $ctx; $r = @{ Ordres = $x.Ordres; Etat = $x.Etat; Mode = $x.Mode; Pilotage = $x.Pilotage } }
             'maj_reglages_ecrire' {
                 if ($null -ne $op.PSObject.Properties['ordres']) { $r = Convert-Resultat (Save-ReglagesMaj -Ctx $ctx -Mode ([string]$op.mode) -Pilotage ([bool]$op.pilotage) -Ordres ([bool]$op.ordres)) }
                 else { $r = Convert-Resultat (Save-ReglagesMaj -Ctx $ctx -Mode ([string]$op.mode) -Pilotage ([bool]$op.pilotage)) }

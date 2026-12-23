@@ -281,7 +281,7 @@ function M.new_mission(o)
     duration = o.duration or 3600, opts = o,
     bridge_fail_from = o.bridge_fail_from, stall = o.stall, pont = o.pont or "decale",
     -- compteurs du banc
-    last_read_t = 0, last_handler_t = 0, last_bridge_ok_t = 0, life0_nil_sol = 0, desc_life_sol = 0, getheight_calls = 0,
+    last_read_t = 0, last_handler_t = 0, last_bridge_ok_t = 0, pauses_lues = 0, listes_lues = 0, life0_nil_sol = 0, desc_life_sol = 0, getheight_calls = 0,
     parties_reel = {}, releve_calls = 0, releve_max_lines = 0, releve_full = 0, bridge_calls = 0,
   }, Sim)
   sim.ME, sim.MS = new_mission_env(sim)
@@ -304,6 +304,11 @@ HE.DCS = {
   getRealTime = function() return cur.real end,            -- temps reel = temps de mission, sauf pendant une pause (o.pause = { de, a } en temps reel)
   getModelTime = function() return cur.now end,
   getMissionName = function() return cur.mission_name end,
+  getPause = function()
+    cur.pauses_lues = cur.pauses_lues + 1
+    if cur.opts.pause_erreur and cur.real >= cur.opts.pause_erreur then error("getPause en panne (doublure)") end
+    return cur.en_pause == true
+  end,
   setUserCallbacks = function(cb) M.cb = cb end,
 }
 HE.net = {
@@ -333,11 +338,36 @@ HE.net = {
     return r, true
   end,
   get_player_info = function(id) return cur.players[id] end,
+  get_player_list = function()
+    cur.listes_lues = cur.listes_lues + 1
+    if cur.opts.liste_erreur then error("get_player_list en panne (doublure)") end
+    local ids = {}
+    for id in pairs(cur.players) do ids[#ids + 1] = id end
+    table.sort(ids)
+    return ids
+  end,
 }
 HE.lfs = {
   writedir = function() return M.outdir .. "/" end,
   mkdir = function(p) os.execute("mkdir -p '" .. p .. "'") return true end,
+  -- v1.8.0 : le mode seul ("directory", "file" ou nil), sans lancer de processus (lire un dossier rend EISDIR, 21)
+  attributes = function(p)
+    local f = io.open(p, "rb")
+    if not f then return nil end
+    local _, _, code = f:read(1)
+    f:close()
+    if code == 21 then return "directory" end
+    return "file"
+  end,
 }
+-- v1.8.0 : le temps reel de chaque ouverture reussie de etat.txt en ecriture (0 au chargement)
+M.etat_ecritures = {}
+HE.io = setmetatable({ open = function(p, mode)
+  local f, e = io.open(p, mode)
+  if f and mode == "wb" and p:find("etat.txt", 1, true) then M.etat_ecritures[#M.etat_ecritures + 1] = string.format("%g", cur and cur.real or 0) end
+  return f, e
+end }, { __index = io })
+
 HE.log = {
   INFO = "INFO", WARNING = "WARNING", ERROR = "ERROR",
   write = function(name, level, msg)
@@ -431,6 +461,7 @@ function M.run_mission(sim)
   for frame = 1, nframes do
     sim.real = frame / 10
     local en_pause = pause and sim.real > pause[1] and sim.real <= pause[2]
+    sim.en_pause = en_pause == true
     if not en_pause then
       mframes = mframes + 1
       sim.now = mframes / 10

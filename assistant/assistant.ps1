@@ -285,6 +285,7 @@ function Update-ReglagesMajFenetre {
         if ($r.Mode -eq 'automatique') { $script:ListeMaj.SelectedIndex = 1 } else { $script:ListeMaj.SelectedIndex = 0 }
         $script:CaseMajPilotage.Checked = [bool]$r.Pilotage
         $script:CaseOrdres.Checked = [bool]$r.Ordres
+        $script:CaseEtat.Checked = [bool]$r.Etat
     }
     finally { $script:EnMajReglages = $false }
     Update-EtatListeMaj
@@ -309,6 +310,11 @@ function Invoke-ChangementOrdres {
     Save-ReglagesDepuisFenetre
 }
 
+function Invoke-ChangementEtat {
+    # la case « Transmettre l'état du serveur à la Ready Room » vient de changer : le choix est écrit (comme celui des ordres)
+    Save-ReglagesDepuisFenetre
+}
+
 function Update-EtatListeMaj {
     # case « Mises à jour décidées par la Ready Room » cochee : la liste est grisee (desactivee ; sa valeur est gardee, Save-ReglagesDepuisFenetre l'ecrit telle quelle)
     # et une mention dit qui decide (et le mode designe, si maj\etat.json en porte un) ; decochee : la liste se reactive avec la valeur gardee
@@ -324,8 +330,9 @@ function Save-ReglagesDepuisFenetre {
     if ($script:ListeMaj.SelectedIndex -eq 1) { $mode = 'automatique' }
     $pil = [bool]$script:CaseMajPilotage.Checked
     $ord = [bool]$script:CaseOrdres.Checked
+    $etat = [bool]$script:CaseEtat.Checked
     Invoke-Geste {
-        $r = Save-ReglagesMaj -Ctx $script:Ctx -Mode $mode -Pilotage $pil -Ordres $ord
+        $r = Save-ReglagesMaj -Ctx $script:Ctx -Mode $mode -Pilotage $pil -Ordres $ord -Etat $etat
         [void](Update-Fenetre)
         Show-Lignes $r.Lignes
     }
@@ -1160,13 +1167,19 @@ function Show-Fenetre {
     $script:CaseMajPilotage.Location = New-Object System.Drawing.Point(376, 616)
     $script:Form.Controls.Add($script:CaseMajPilotage)
     Set-CleTexte $script:CaseMajPilotage 'maj_case_pilotage'
-    # la case « Accepter les commandes de la Ready Room » (version 1.7.0) : sous la liste et la case du pilotage, sur une ligne a elle (le texte est long) ; la rangee des boutons de la mise a jour et tout ce qui est dessous sont descendus de 26 px
+    # la case « Accepter les commandes de la Ready Room » (version 1.7.0) : sous la liste et la case du pilotage, sur une ligne qu'elle partage avec la case de l'etat du serveur (1.8.0, a x 408) ; la rangee des boutons de la mise a jour et tout ce qui est dessous sont descendus de 26 px
     $script:CaseOrdres = New-Object System.Windows.Forms.CheckBox
     $script:CaseOrdres.Checked = $false
     $script:CaseOrdres.AutoSize = $true
     $script:CaseOrdres.Location = New-Object System.Drawing.Point(16, 644)
     $script:Form.Controls.Add($script:CaseOrdres)
     Set-CleTexte $script:CaseOrdres 'ordres_case'
+    $script:CaseEtat = New-Object System.Windows.Forms.CheckBox
+    $script:CaseEtat.Checked = $false
+    $script:CaseEtat.AutoSize = $true
+    $script:CaseEtat.Location = New-Object System.Drawing.Point(408, 644)
+    $script:Form.Controls.Add($script:CaseEtat)
+    Set-CleTexte $script:CaseEtat 'etat_case'
     $script:BtnMettreAJour = New-BoutonMaj 'mettre_a_jour'
     $script:BtnRetour = New-BoutonMaj 'revenir'
     $script:BtnReglages = New-BoutonMaj 'reglages_en_place'
@@ -1356,6 +1369,7 @@ function Show-Fenetre {
     $script:ListeMaj.Add_SelectedIndexChanged({ Save-ReglagesDepuisFenetre })
     $script:CaseMajPilotage.Add_CheckedChanged({ Invoke-ChangementPilotage })
     $script:CaseOrdres.Add_CheckedChanged({ Invoke-ChangementOrdres })
+    $script:CaseEtat.Add_CheckedChanged({ Invoke-ChangementEtat })
     $script:CaseBg.Add_CheckedChanged({ Invoke-ChangementBg })
     $script:RadioBgBleue.Add_CheckedChanged({ param($s, $e) if ($s.Checked) { Save-ReglagesBgDepuisFenetre } })
     $script:RadioBgRouge.Add_CheckedChanged({ param($s, $e) if ($s.Checked) { Save-ReglagesBgDepuisFenetre } })

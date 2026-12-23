@@ -172,13 +172,43 @@ elseif profil == "chargeur_rappel" then        -- addendum 2 : un rappel du noya
   }, "\n")
   avant_chargeur = function() sim.ecrire_noyau(stub) end
   mission({ name = "Test Mission 1", duration = 60 })
+elseif profil:sub(1, 4) == "etat" then       -- v1.8.0 : l'etat du serveur (le dossier etat est l'interrupteur) ; serveur, un joueur de 20 a 100 s reels, pause de 120 a 150 s
+  local o = { name = "C:\\Missions/sous\\" .. string.rep("\195\169", 120), duration = 200, vide = true, pause = { 120, 150 }, etat_trace = true }
+  if profil ~= "etat_sans_dossier" and profil ~= "etat_sans_dossier_err" and profil ~= "etat_tard" then
+    avant_chargeur = function() os.execute("mkdir -p '" .. outdir .. "/Logs/ReadyRoom/etat'") end
+  end
+  if profil == "etat_eteint" then cfg.MODE = "eteint"
+  elseif profil == "etat_invalide" then cfg.GARDE_AIR_S = 0
+  elseif profil == "etat_sommeil" then o.bridge_fail_from = 5
+  elseif profil == "etat_pause_err" then o.pause_erreur = 30
+  elseif profil == "etat_liste_err" then o.liste_erreur = true
+  elseif profil == "etat_sans_dossier_err" then o.pause_erreur, o.liste_erreur = 0, true
+  elseif profil == "etat_debut_err" then o.pause_erreur = 0
+  end
+  mission(o)
+  if profil == "etat_pause_err" or profil == "etat_debut_err" then
+    mission({ name = "Suite", duration = 40, etat_trace = true, vide = true })
+  end
 else
   error("profil inconnu : " .. tostring(profil))
 end
 
 sim.load_agent(agent, outdir, cfg, nil, avant_chargeur)
 
+-- v1.8.0 : ce que dit etat.txt, releve a des instants choisis
+local function tracer(quand)
+  local f = io.open(outdir .. "/Logs/ReadyRoom/etat/etat.txt", "rb")
+  local t = f and f:read("*a") or ""
+  if f then f:close() end
+  local g = assert(io.open(outdir .. "/etat_trace.txt", "ab"))
+  g:write(quand, "|", (t:gsub("\n", "\\n")), "\n")
+  g:close()
+end
+local etat_profil = profil:sub(1, 4) == "etat"
+if etat_profil then tracer("charge") end
+
 local res = {}
+local etat_pauses, etat_listes = 0, 0
 for i, o in ipairs(missions) do
   if o.avant then o.avant(i) end
   local s = sim.new_mission(o)
@@ -192,7 +222,17 @@ for i, o in ipairs(missions) do
     end,
   }, { __index = sim.cb })
   scenario(s, cbw, o)
+  if o.etat_trace then
+    for _, t in ipairs({ 1.5, 10.5, 19.5, 21.5, 35.5, 49.5, 52.5, 60.5, 101.5, 119.5, 121.5, 149.5, 151.5, 199.5 }) do
+      s:at_real(t, function() tracer(i .. ":" .. string.format("%g", t)) end)
+    end
+    if profil == "etat_tard" then
+      s:at_real(50.5, function() os.execute("mkdir -p '" .. outdir .. "/Logs/ReadyRoom/etat'") end)
+    end
+  end
   sim.run_mission(s)
+  etat_pauses, etat_listes = etat_pauses + s.pauses_lues, etat_listes + s.listes_lues
+  if etat_profil then tracer(i .. ":fin") end
   local function r(k, v) res[#res + 1] = string.format("m%d.%s=%s", i, k, tostring(v)) end
   r("max_tick_reads", s.max_tick_reads)
   r("max_event_reads", s.max_event_reads)
@@ -214,6 +254,8 @@ for i, o in ipairs(missions) do
   r("globals", string.format("RRAGENT=%d,RRAGENT_CFG=%d,RR=%d,RR_CFG=%d",
     s.ME.RRAGENT and 1 or 0, s.ME.RRAGENT_CFG and 1 or 0, s.ME.RR and 1 or 0, s.ME.RR_CFG and 1 or 0))
 end
+res[#res + 1] = "etat_ecritures=" .. table.concat(sim.etat_ecritures, ",")
+res[#res + 1] = "etat_lectures=" .. etat_pauses .. "," .. etat_listes
 res[#res + 1] = "profil=" .. profil
 res[#res + 1] = "tampon_max=" .. tostring(cfg.TAMPON_MAX or 50000)
 local f = assert(io.open(outdir .. "/banc_resultats.txt", "wb"))

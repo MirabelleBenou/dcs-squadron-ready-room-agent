@@ -1599,7 +1599,7 @@ ajoute("crédit", "la ligne d'attribution de la LICENSE (avec l'adresse du dép�
        credit_textes and credit_fenetre and credit_diag)
 
 # ================================================================== intouchables
-INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/readyroom_maj.ps1", "envoi/readyroom_calque.ps1", "envoi/readyroom_ordres.ps1", "maj.json", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
+INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/readyroom_maj.ps1", "envoi/readyroom_calque.ps1", "envoi/readyroom_ordres.ps1", "envoi/readyroom_etat.ps1", "maj.json", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
 sha_base = json.load(open(os.path.join(ici, "sha256_base.json"), encoding="utf-8")) if os.path.exists(os.path.join(ici, "sha256_base.json")) else {}
 src = sorted(f for f in os.listdir(os.path.join(RACINE, "banc", "src")))
 ecarts_i = []
@@ -1979,7 +1979,7 @@ for lg in ("fr", "en"):
     r_, err = lire_lignes(mm, lg)
     d = cles_lignes(r_["lignes"]) if r_ else {}
     attendu = {"adresse": cfg_j["adresse"], "jeton": BUL + JETON[-4:], "dossier": cfg_j["dossier"], "saved_games": mm.sg, "purge_jours": "45", "stable_min": "10",
-               "borne_extinction_s": "60", "maj_mode": "automatique", "maj_pilotage": "true", "ordres": dfl("false"), **dfl_bg(T_)}
+               "borne_extinction_s": "60", "maj_mode": "automatique", "maj_pilotage": "true", "ordres": dfl("false"), "etat": dfl("false"), **dfl_bg(T_)}
     cas.append((f"{lg} : toutes les clés, le jeton masqué", r_ is not None and d == attendu and r_["lignes"][0] == T_["reg_fichier"].replace("{0}", cfg_p) and r_["clair"] is False, f"{d} ; première ligne {r_ and r_['lignes'][0]!r} ; {err or ''}"))
     r_, err = lire_lignes(mm, lg, clair=True)
     d = cles_lignes(r_["lignes"]) if r_ else {}
@@ -1992,7 +1992,7 @@ for lg in ("fr", "en"):
     r_, err = lire_lignes(mm, lg)
     d = cles_lignes(r_["lignes"]) if r_ else {}
     attendu = {"adresse": cfg_j["adresse"], "jeton": BUL + JETON[-4:], "dossier": cfg_j["dossier"], "saved_games": dfl(mm.sg), "purge_jours": dfl("30"), "stable_min": dfl("15"),
-               "borne_extinction_s": dfl("90"), "maj_mode": dfl("prevenir"), "maj_pilotage": dfl("false"), "ordres": dfl("false"), **dfl_bg(T_)}
+               "borne_extinction_s": dfl("90"), "maj_mode": dfl("prevenir"), "maj_pilotage": dfl("false"), "ordres": dfl("false"), "etat": dfl("false"), **dfl_bg(T_)}
     cas.append((f"{lg} : configuration de la 1.2.0 (sans maj_*, sans saved_games) : les défauts", r_ is not None and d == attendu, f"{d}"))
     # maj_mode hors forme, maj_pilotage hors forme : dit, avec le défaut qui s'applique
     mm = monde_maj(lg, maj_mode="toujours", maj_pilotage="oui")
@@ -2180,6 +2180,73 @@ cas.append(("code : mise en page sans recouvrement : liste 614 à 638, case des 
 ajoute("assistant : la case « Accepter les commandes de la Ready Room » (B2)", "une case décochée au départ, sous la liste et la case du pilotage : « Accepter les commandes de la Ready Room » (fr et en) ; elle s'écrit comme maj_pilotage (même chemin d'écriture, même message de confirmation, une ligne de résumé de plus « Commandes de la Ready Room : oui/non ») dans la clé ordres de readyroom_envoi.json ; sans la clé, un autre réglage ne l'ajoute pas ; cochée la clé s'ajoute seule, à l'octet ; l'infobulle de la ligne « Envoi » ajoute la ligne ; la mise en page est à la main, sans recouvrement, le reste descend de 26 px",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], (c[2] if len(c) > 2 else '')[:300]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
+# ---- 1.8.0 (B1, B2, B4) : la case « Transmettre l'état du serveur à la Ready Room », sur la ligne de la case des ordres, écrite comme elle
+TEXTE_ETAT = {"fr": "Transmettre l'\u00e9tat du serveur \u00e0 la Ready Room", "en": "Send the server state to the Ready Room"}
+LIGNE_ETAT = {"fr": ("\u00c9tat du serveur transmis : oui", "\u00c9tat du serveur transmis : non"), "en": ("Server state sent: yes", "Server state sent: no")}
+cas = []
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    cas.append((f"{lg} : les textes", T_.get("etat_case") == TEXTE_ETAT[lg] and T_.get("fait_etat") == LIGNE_ETAT[lg][0].replace(T_["oui"], "{0}"), f"{T_.get('etat_case')!r} ; {T_.get('fait_etat')!r}"))
+    mm = monde_maj(lg, maj_mode="automatique", maj_pilotage=False)
+    cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+    octets0 = lire(cfg_p)
+    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "pilotage", "coche": True}]}])
+    o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}, {}]
+    cas.append((f"{lg} : décochée au départ, un autre réglage n'écrit pas la clé", s_["ok"] and o_[0]["etat"] is False and b'"etat"' not in lire(cfg_p) and lire(cfg_p) == octets0.replace(b'"maj_pilotage": false', b'"maj_pilotage": true'), f"{[x.get('etat') for x in o_]}"))
+    mm = monde_maj(lg, maj_mode="automatique", maj_pilotage=False)
+    cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+    octets0 = lire(cfg_p)
+    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "etat", "coche": True}]}, {"op": "ordres_lire"}])
+    octets1 = lire(cfg_p)
+    o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}, {}]
+    cas.append((f"{lg} : cochée, la clé etat (true) s'ajoute seule, une ligne de résumé ; la case des ordres ne bouge pas", s_["ok"] and json.loads(octets1.decode("utf-8")) == {**json.loads(octets0.decode("utf-8")), "etat": True}
+                and LIGNE_ETAT[lg][0] in o_[1]["resultat"] and o_[1]["ordres"] is False and s_["sorties"][1]["r"]["Etat"] is True, f"{octets1[-60:]!r} ; {(o_[1].get('resultat') or '')[-90:]!r}"))
+    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "etat", "coche": False}]}])
+    o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}, {}]
+    cas.append((f"{lg} : relue cochée à l'ouverture, décochée : false sur place", s_["ok"] and o_[0]["etat"] is True and o_[1]["etat"] is False and lire(cfg_p) == octets1.replace(b'"etat": true', b'"etat": false') and LIGNE_ETAT[lg][1] in o_[1]["resultat"], f"{lire(cfg_p)[-60:]!r}"))
+    mm = monde_maj(lg, etat="oui")
+    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}]}])
+    o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}]
+    cas.append((f"{lg} : hors forme : décochée", s_["ok"] and o_[0]["etat"] is False, f"{o_[0].get('etat')}"))
+    for coche in (False, True):
+        mm = monde_maj(lg, etat=coche)
+        s_, _ = mm.op([{"op": "etats", "instance": "DCS.server"}])
+        e_ = etat(s_, 0, "envoi") if s_["ok"] else {"FaitsFenetre": []}
+        cas.append((f"{lg} : l'infobulle « Envoi » dit « {LIGNE_ETAT[lg][int(not coche)]} »", s_["ok"] and LIGNE_ETAT[lg][int(not coche)] in e_["FaitsFenetre"] and LIGNE_ETAT[lg][int(coche)] not in e_["FaitsFenetre"], f"{e_['FaitsFenetre'][-3:]}"))
+    # réinstaller garde la clé
+    mm = monde_maj(lg, etat=True)
+    cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+    s_, _ = mm.op([{"op": "installer", "instance": "DCS.server", "adresse": "http://127.0.0.1:9" + ROUTE, "jeton": "", "agent": False, "envoi": True}])
+    c_ = json.load(open(cfg_p, encoding="utf-8"))
+    cas.append((f"{lg} : une réinstallation garde la clé etat", s_["ok"] and c_.get("etat") is True, f"{s_['ok']} ; {c_}"))
+    # désinstaller l'agent retire le dossier etat (B4)
+    mm = monde_maj(lg)
+    d_etat = os.path.join(mm.inst_chemin(), "Logs", "ReadyRoom", "etat")
+    os.makedirs(d_etat, exist_ok=True)
+    open(os.path.join(d_etat, "etat.txt"), "w").write("x")
+    i_ = re.escape(rel(mm.sg, mm.racine)) + r"/DCS\.server/"      # suppressions permises ici : le hook, les fichiers de l'agent, et (B4) le dossier etat avec etat.txt
+    s_, _ = mm.op([{"op": "desinstaller", "instance": "DCS.server", "tache": False, "agent": True, "config": False, "enregistrements": False}],
+                  supprimables=[i_ + r"Scripts/Hooks/readyroom_agent\.lua", i_ + r"Scripts/ReadyRoom(/readyroom_agent_(noyau|reglages)\.lua)?", i_ + r"Logs/ReadyRoom/etat(/etat\.txt)?"])
+    cas.append((f"{lg} : la désinstallation de l'agent retire etat.txt et le dossier etat", s_["ok"] and s_["sorties"][0]["r"]["Ok"] and not os.path.exists(d_etat) and os.path.isdir(os.path.dirname(d_etat)), f"{os.path.exists(d_etat)}"))
+    lignes_ok = s_["sorties"][0]["r"]["Lignes"]
+    # X5 : le retrait du dossier etat en echec (etat.txt tenu) ne change ni la suite ni le verdict
+    mm = monde_maj(lg)
+    d_etat = os.path.join(mm.inst_chemin(), "Logs", "ReadyRoom", "etat")
+    os.makedirs(d_etat, exist_ok=True)
+    open(os.path.join(d_etat, "etat.txt"), "w").write("x")
+    i_ = re.escape(rel(mm.sg, mm.racine)) + r"/DCS\.server/"
+    s_, _ = mm.op([{"op": "desinstaller", "instance": "DCS.server", "tache": False, "agent": True, "config": False, "enregistrements": False, "etat_tenu": True}],
+                  supprimables=[i_ + r"Scripts/Hooks/readyroom_agent\.lua", i_ + r"Scripts/ReadyRoom(/readyroom_agent_(noyau|reglages)\.lua)?"])
+    r_ = s_["sorties"][0]["r"] if s_["ok"] else {"Ok": False, "Lignes": []}
+    cas.append((f"{lg} : retrait du dossier etat en échec : même verdict, mêmes lignes, l'agent retiré (X5)", r_["Ok"] and len(r_["Lignes"]) == len(lignes_ok)
+                and os.path.exists(os.path.join(d_etat, "etat.txt")) and not os.path.exists(os.path.join(mm.inst_chemin(), "Scripts", "ReadyRoom")), f"Ok {r_['Ok']} ; {r_['Lignes']}"))
+cas.append(("code : la case est décochée au départ, à x 408 sur la ligne de la case des ordres, relue, écrite (-Etat), liée ; la fenêtre garde sa taille",
+            all(x in src_a for x in ("$script:CaseEtat.Checked = $false", "$script:CaseEtat.Location = New-Object System.Drawing.Point(408, 644)", "Set-CleTexte $script:CaseEtat 'etat_case'", "$script:CaseEtat.Add_CheckedChanged({ Invoke-ChangementEtat })", "New-Object System.Drawing.Size(800, 1086)"))
+            and "$script:CaseEtat.Checked = [bool]$r.Etat" in F.get("Update-ReglagesMajFenetre", "") and "-Etat $etat" in F.get("Save-ReglagesDepuisFenetre", "")
+            and all(16 + len(TEXTE_ORDRES[l_]) * 6.2 + 20 < 408 and 408 + len(TEXTE_ETAT[l_]) * 6.2 + 20 < 784 for l_ in ("fr", "en")), ""))
+ajoute("assistant : la case « Transmettre l'état du serveur à la Ready Room » (1.8.0)", "décochée au départ, sur la ligne de la case des ordres (x 408, y 644), fr et en ; écrite dans la clé etat comme ordres (à l'octet, hors forme : décochée, gardée à la réinstallation), résumé et infobulle ; la désinstallation de l'agent retire le dossier etat",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], (c[2] if len(c) > 2 else '')[:300]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
 # ---- V6 : la version 1.3.1, la tâche et le chargeur inchangés
 mj = json.load(open(os.path.join(RACINE, "maj.json"), encoding="utf-8"))
 lua_noyau = lire(os.path.join(RACINE, "readyroom_agent_noyau.lua"), "r")
@@ -2245,6 +2312,10 @@ def diag_jumeau(src):
         f.write(b"\xff\xfe" + ("[Shutdown]\r\n0CmdLine=" + os.path.join(mm.paquet, "envoi", "readyroom_envoi.ps1") + "\r\n").encode("utf-16-le"))
     mm.ecrire_monde()
     res = {}
+    # redaté juste avant la comparaison : le masque n'admet que 3 h 00 à 3 h 05, et MAINTENANT date du début du banc (runner lent)
+    p_rr = os.path.join(mm.inst_chemin("DCS.server"), "Logs", "ReadyRoom", "rr_a.rrlog")
+    for f_ in (p_rr, p_rr + ".envoye"):
+        os.utime(f_, (int(time.time()) - 3 * H,) * 2)
     for lg in ("fr", "en"):
         p = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", os.path.join(mm.paquet, "assistant", "assistant.ps1"), "-Diagnostic", "-Compte", COMPTE, "-Langue", lg],
                            cwd=mm.cwd, env=mm.env(), capture_output=True, timeout=300)

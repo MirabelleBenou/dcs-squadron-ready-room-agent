@@ -605,6 +605,33 @@ ajoute("ordres : agent-maj sans le module de la mise à jour", "le module de la 
 s.arreter()
 
 
+# ================================================================== l'etat du serveur (1.8.0) ne change rien aux ordres (A3, E2)
+def monde_etat(etat_v, reponse_etat=None):
+    s_ = serveur()
+    s_.poser_ordres({"retard": 0.5, "ordres": [ordre(1, "agent-version"), ordre(2, "rrlog")]}, {"statut": 404})
+    if reponse_etat:
+        s_.regler_etats(**reponse_etat)
+    m_ = Monde(s_, cfg={"etat": etat_v})
+    m_.appel_recent()
+    r_ = m_.lancer()
+    return s_, m_, r_
+
+
+s0, m0, r0 = monde_etat(None)
+cas = []
+for nom_c, rep_e, entete in (("état accepté", None, "etat-1"), ("route absente (404)", {"statut": 404}, None), ("état refusé (500)", {"statut": 500}, None)):
+    s, m, r = monde_etat(True, rep_e)
+    ferme = [l for l in m.lignes_ordres() if l.startswith("canal ferme")]
+    ferme0 = [l for l in m0.lignes_ordres() if l.startswith("canal ferme")]
+    ent = [g["entetes"].get("X-RR-Agent-Etat") for g in gets(s)]
+    ok = (r.rc == 0 == r0.rc and s.resultats() == s0.resultats() and m.lignes_ordres() == m0.lignes_ordres() and ferme == ferme0 and ent and set(ent) == {entete}
+          and all(g["entetes"].get("X-RR-Agent-Ordres") == "rrlog,agent-maj,agent-version" for g in gets(s)) and not [p_ for p_ in posts_ordres(s) if "X-RR-Agent-Etat" in p_["entetes"]])
+    cas.append((nom_c, ok, f"résultats égaux {s.resultats() == s0.resultats()} ; lignes {m.lignes_ordres()} ; en-têtes {ent}"))
+    s.arreter()
+ajoute("ordres : la case de l'état ne change rien au canal (1.8.0, A3)", "case de l'état cochée (accepté, 404, 500), mêmes résultats et mêmes lignes « ordres » (le compte d'appels ne porte pas les POST d'état) que case décochée ; seul le GET gagne X-RR-Agent-Etat quand l'état est retenu ; les POST de résultats ne changent pas",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas) and not [g for g in gets(s0) if "X-RR-Agent-Etat" in g["entetes"]])
+s0.arreter()
+
 # ================================================================== les limites d'une reponse (C3)
 # ---- dix ordres dans une reponse, puis un onzieme ignore
 s = serveur()

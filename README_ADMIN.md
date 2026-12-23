@@ -1,4 +1,4 @@
-# Ready Room server agent — v1.7.1 — administrator's guide
+# Ready Room server agent — v1.8.0 — administrator's guide
 
 *[Version française](README_ADMIN.fr.md)*
 
@@ -202,6 +202,20 @@ Any other request is answered "refused" ("unknown request of this version"). A r
 **The log.** One line per event, in the `ordres` file column: "channel opened", each request (identifier, type, status), each refusal or outage (the code, or "no answer" and the type of the error), and "channel closed: n calls, m requests (reason)". Never the token, never a path.
 
 **What does not change.** The scheduled task and the loader are the same as in 1.6.0 (revision 1 and `"1"`): the new file `envoi\readyroom_ordres.ps1` is placed by the update like the others. If it is missing or broken, the log says so in one line and the pass ends as in 1.6.0. The recordings format (v6) does not change.
+
+## 11. The server's state (optional, off by default)
+
+From version 1.8.0 the upload script can tell your Ready Room, for each DCS instance the agent is installed in, whether a mission is running. Nothing is sent until you tick the box.
+
+**The box.** In the assistant, on the line of the commands box: "Send the server state to the Ready Room" (unticked). It is the key `etat` of `readyroom_envoi.json` (`false` by default, `true`; a missing or malformed value is `false`).
+
+**What leaves the server.** For each instance: the name of its folder, the server's name (from `Config\serverSettings.lua`), the state (running, paused, no mission, DCS stopped or unknown), since when, the mission's name, the **number** of players, with the version of the agent and the time of the reading. **Never sent:** players' names, UCIDs, addresses, passwords, paths.
+
+**When.** At the start of each 5-minute pass, before the recordings. If the box of §10 is ticked too, the state is read again while the script waits for requests, and sent only when it has changed (otherwise the waiting call just says it is the same, in the header `X-RR-Agent-Etat`). It goes by `POST` to the address of your configuration, its last segment `rrlog` replaced by `etat`, 64 KiB at most.
+
+**The `etat` folder.** When the box is ticked, the script creates `<instance>\Logs\ReadyRoom\etat\` (never through a link or a junction); the hook, which has no network access, writes one small file there, `etat.txt`, only if the folder exists. Unticking the box removes the file and the folder at the next pass, and so does uninstalling the agent. The script tells a stopped DCS from a running one by whether `Logs\dcs.log` is held.
+
+**After an update**, an instance reads "unknown" until its next mission.
 
 Do not hesitate to tell the project what bothers you, through one of these three channels (the same links are at the foot of the assistant's window):
 

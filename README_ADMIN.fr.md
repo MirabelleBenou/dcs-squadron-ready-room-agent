@@ -1,4 +1,4 @@
-# Agent serveur Ready Room — v1.7.1 — notice pour l'administrateur
+# Agent serveur Ready Room — v1.8.0 — notice pour l'administrateur
 
 *[English version](README_ADMIN.md)*
 
@@ -202,6 +202,20 @@ Toute autre demande reçoit la réponse « refusé » (« ordre inconnu de cette
 **Le journal.** Une ligne par événement, dans la colonne fichier `ordres` : « canal ouvert », chaque demande (identifiant, type, statut), chaque refus ou panne (le code, ou « aucune réponse » et le type de l'erreur), et « canal fermé : n appels, m ordres (raison) ». Jamais le jeton, jamais un chemin.
 
 **Ce qui ne change pas.** La tâche planifiée et le chargeur sont ceux de la 1.6.0 (révision 1 et `"1"`) : le nouveau fichier `envoi\readyroom_ordres.ps1` est posé par la mise à jour comme les autres. S'il manque ou s'il est cassé, le journal le dit en une ligne et la passe finit comme en 1.6.0. Le format des enregistrements (v6) ne change pas.
+
+## 11. L'état du serveur (facultatif, éteint par défaut)
+
+À partir de la version 1.8.0, le script d'envoi peut dire à votre Ready Room, pour chaque instance DCS où l'agent est installé, si une mission tourne. Rien ne part tant que vous ne cochez pas la case.
+
+**La case.** Dans l'assistant, sur la ligne de la case des commandes : « Transmettre l'état du serveur à la Ready Room » (décochée). C'est la clé `etat` de `readyroom_envoi.json` (`false` par défaut, `true` ; une valeur absente ou hors forme vaut `false`).
+
+**Ce qui part.** Pour chaque instance : le nom de son dossier, le nom du serveur (lu dans `Config\serverSettings.lua`), l'état (en cours, en pause, sans mission, DCS arrêté ou inconnu), depuis quand, le nom de la mission, le **nombre** de joueurs, avec la version de l'agent et l'heure du relevé. **Ne part jamais :** les noms des joueurs, les UCID, les adresses, les mots de passe, les chemins.
+
+**Quand.** Au départ de chaque passe de 5 minutes, avant les enregistrements. Si la case du §10 est cochée aussi, l'état est relu pendant que le script attend les demandes, et envoyé seulement s'il a changé (sinon l'appel d'attente dit juste qu'il est le même, par l'en-tête `X-RR-Agent-Etat`). Il part par `POST` à l'adresse de votre configuration, son dernier segment `rrlog` remplacé par `etat`, 64 Kio au plus.
+
+**Le dossier `etat`.** Case cochée, le script crée `<instance>\Logs\ReadyRoom\etat\` (jamais à travers un lien ou une jonction) ; le hook, qui n'a aucun accès au réseau, y écrit un petit fichier, `etat.txt`, seulement si le dossier existe. Décocher la case retire le fichier et le dossier à la passe suivante, la désinstallation de l'agent aussi. Le script distingue un DCS arrêté d'un DCS en marche à ce que `Logs\dcs.log` est tenu ou non.
+
+**Après une mise à jour**, une instance dit « inconnu » jusqu'à sa mission suivante.
 
 N'hésitez pas à signaler au projet ce qui vous gêne, par l'un de ces trois canaux (les mêmes liens figurent au pied de la fenêtre de l'assistant) :
 

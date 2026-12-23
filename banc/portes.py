@@ -24,7 +24,7 @@ PROFILS = ["ref", "pont_direct", "pont_muet", "evenements", "eteint", "panne_uni
            "deux_missions", "tampon", "paquets", "cfg_air_m", "cfg_air_cap", "cfg_garde",
            "decoupe_ref", "decoupe", "decoupe_zero", "decoupe_evenements_ref", "decoupe_evenements", "vide", "vide_retour", "sans_joueur",
            "cfg_decoupe", "cfg_vide", "decor", "decor_evenements", "decor_max", "decor_sans_object", "decor_parties", "decor_parties_max", "cfg_decor",
-           "land_ref", "sans_land", "land_erreur", "armes_agl", "armes_agl_erreur", "renait", "renait_parties", "chargeur_noyaux", "chargeur_casse", "chargeur_absent", "chargeur_remplace", "chargeur_reglages", "chargeur_rappel"]
+           "land_ref", "sans_land", "land_erreur", "armes_agl", "armes_agl_erreur", "renait", "renait_parties", "chargeur_noyaux", "chargeur_casse", "chargeur_absent", "chargeur_remplace", "chargeur_reglages", "chargeur_rappel", "etat", "etat_sans_dossier", "etat_eteint", "etat_invalide", "etat_sommeil", "etat_tard", "etat_pause_err", "etat_liste_err", "etat_sans_dossier_err", "etat_debut_err"]
 lignes = []  # (porte, attendu, mesure, verdict)
 # addendum 1 (A5) : la version du noyau est lue dans le noyau teste (jamais ecrite en dur) ; VER_SUIV est celle que le banc pose pour simuler un noyau remplace
 _m_ver = re.search(r'(?m)^local RR_VERSION = "(\d+)\.(\d+)\.(\d+)"', open(os.path.join(os.path.dirname(os.path.abspath(agent)), "readyroom_agent_noyau.lua"), encoding="latin-1").read())
@@ -1299,6 +1299,112 @@ with tempfile.TemporaryDirectory() as td_:
     ok = all(a == b for a, b, _ in msgs.values())
 ajoute("validateur : id_ qui renait", "une O du meme id_ apres sa D est acceptee et ouvre une vie neuve (P, A debut, A fin, D de nouveau permis) ; une O en double sans D entre les deux, un P ou une seconde D sans O neuve, deux A debut dans une vie sont refuses",
        " ; ".join(f"{k} : {'acceptee' if a else 'refusee'}" for k, (a, _, _) in msgs.items()), ok)
+
+# ================================================================== v1.8.0 : l'etat du serveur (etat.txt, interrupteur = le dossier etat)
+def trace(profil):
+    r = {}
+    f = os.path.join(racine, profil, "etat_trace.txt")
+    for l in open(f, encoding="utf-8").read().splitlines():
+        q, c = l.split("|", 1)
+        r[q] = c[:-2].split("\t") if c.endswith("\\n") else None
+    return r
+
+
+def champs(c):
+    """(etat, joueurs, mission) d'une ligne relevee ; None si la ligne est absente ou hors forme."""
+    if not c or len(c) != 8 or c[0] != "RRETAT" or c[1] != "1" or c[7] != "fin":
+        return None
+    if not all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", c[i]) for i in (2, 4)):
+        return None
+    return (c[3], c[5], c[6])
+
+
+def ecritures(profil):
+    for l in open(os.path.join(racine, profil, "banc_resultats.txt"), encoding="utf-8").read().splitlines():
+        if l.startswith("etat_ecritures="):
+            return [float(x) for x in l[len("etat_ecritures="):].split(",") if x]
+    return []
+
+
+def lignes_etat_log(profil):
+    f = os.path.join(racine, profil, "dcs.log")
+    return [l for l in open(f, encoding="utf-8", errors="replace").read().splitlines() if "etat du serveur" in l]
+
+
+def types_rrlog(profil):
+    d = os.path.join(racine, profil, "Logs", "ReadyRoom")
+    res = []
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if n.endswith(".rrlog"):
+            res.append([l.split("\t")[0] for l in open(os.path.join(d, n), encoding="utf-8", errors="replace").read().splitlines()])
+    return res
+
+
+MISSION = "\u00e9" * 100
+ARRET = ("mission-arretee", "", "")
+T = trace("etat")
+ATT = {"charge": ARRET, "1:1.5": ("en-cours", "0", MISSION), "1:10.5": ("en-cours", "0", MISSION), "1:19.5": ("en-cours", "0", MISSION), "1:21.5": ("en-cours", "1", MISSION),
+       "1:60.5": ("en-cours", "1", MISSION), "1:101.5": ("en-cours", "0", MISSION), "1:119.5": ("en-cours", "0", MISSION), "1:121.5": ("en-pause", "0", MISSION),
+       "1:149.5": ("en-pause", "0", MISSION), "1:151.5": ("en-cours", "0", MISSION), "1:199.5": ("en-cours", "0", MISSION), "1:fin": ARRET}
+mauvais = {k: champs(T.get(k)) for k, v in ATT.items() if champs(T.get(k)) != v}
+depuis = {T[k][4] for k in ATT if k.startswith("1:") and k != "1:fin" and champs(T.get(k))}
+ajoute("etat : la ligne, pause, reprise, joueurs, arret (C1, C4, C5)", "au chargement mission-arretee ; en cours des le depart avec 0 joueur (le serveur ne compte pas), 1 quand il arrive, 0 quand il part, en pause puis en cours ; mission sans dossier, 100 caracteres ; depuis fixe pendant la mission ; a la fin mission-arretee sans joueurs ni mission",
+       f"ecarts {mauvais or 'aucun'} ; depuis distincts pendant la mission : {len(depuis)}", not mauvais and len(depuis) == 1)
+E = ecritures("etat")
+ec = [round(b - a, 2) for a, b in zip(E, E[1:])]
+marche = [x for x in E if 1 <= x <= 200]
+trous = [round(b - a, 2) for a, b in zip(marche, marche[1:])]
+ajoute("etat : au plus une lecture par seconde reelle, sinon toutes les 10 s (C3)", "pendant la mission (pause comprise), deux ecritures sont espacees de 1 a 10 s (a l'image pres) ; un changement s'ecrit dans la seconde ; sans changement, toutes les 10 s",
+       f"{len(E)} ecritures ; espacements de {min(trous)} a {max(trous)} s", min(trous) >= 0.9 and max(trous) <= 10.2 and sum(1 for x in trous if x >= 9.8) >= 10)
+d = os.path.join(racine, "etat_sans_dossier", "Logs", "ReadyRoom")
+T0 = trace("etat_sans_dossier")
+ok = not os.path.exists(os.path.join(d, "etat")) and not ecritures("etat_sans_dossier") and not lignes_etat_log("etat_sans_dossier") and types_rrlog("etat_sans_dossier") == types_rrlog("etat")
+ajoute("etat : dossier absent, rien (A1, B3)", "ni dossier, ni fichier, ni ligne a dcs.log ; les .rrlog ont les memes lignes qu'avec le dossier",
+       f"ecritures {len(ecritures('etat_sans_dossier'))} ; dcs.log {lignes_etat_log('etat_sans_dossier')} ; memes lignes {types_rrlog('etat_sans_dossier') == types_rrlog('etat')}", ok)
+res_ = {p: (champs(trace(p).get("1:21.5")), champs(trace(p).get("1:121.5")), champs(trace(p).get("1:fin")), champs(trace(p).get("charge"))) for p in ("etat_eteint", "etat_invalide", "etat_sommeil")}
+att_ = (("en-cours", "1", MISSION), ("en-pause", "0", MISSION), ARRET, ARRET)
+dort = [l for l in open(os.path.join(racine, "etat_sommeil", "dcs.log"), encoding="utf-8", errors="replace").read().splitlines() if "sommeil pour le reste" in l]
+ajoute("etat : independant de l'enregistreur (C2)", "MODE = eteint, configuration invalide, agent en sommeil : l'etat s'ecrit comme en enregistrant", f"{res_} ; sommeil {len(dort)}",
+       all(v == att_ for v in res_.values()) and len(dort) == 1 and not types_rrlog("etat_eteint"))
+T1 = trace("etat_tard")
+E1 = ecritures("etat_tard")
+ajoute("etat : le dossier cree en cours de mission (B3)", "rien avant ; des la seconde suivante apres la creation (a 50,5 s), sans attendre une mission", f"premiere ecriture a {E1[:1]} s ; 49,5 s : {T1.get('1:49.5')} ; 52,5 s : {champs(T1.get('1:52.5'))}",
+       T1.get("1:49.5") is None and E1 and 50.5 <= E1[0] <= 51.7 and champs(T1.get("1:52.5")) == ("en-cours", "1", MISSION))
+def lectures(profil):
+    for l in open(os.path.join(racine, profil, "banc_resultats.txt"), encoding="utf-8").read().splitlines():
+        if l.startswith("etat_lectures="):
+            return tuple(int(x) for x in l[len("etat_lectures="):].split(","))
+    return None
+
+
+def dcs_sans_heure(profil):
+    t = open(os.path.join(racine, profil, "dcs.log"), encoding="utf-8", errors="replace").read()
+    return re.sub(r"\d{4}-?\d\d-?\d\d[ T_-]?\d\d:?\d\d:?\d\dZ?", "", t.replace(os.path.join(racine, profil), ""))
+
+
+L0 = {p: lectures(p) for p in ("etat_sans_dossier", "etat_sans_dossier_err", "etat")}
+meme = dcs_sans_heure("etat_sans_dossier_err") == dcs_sans_heure("etat_sans_dossier")
+ok = L0["etat_sans_dossier"] == (0, 0) and L0["etat_sans_dossier_err"] == (0, 0) and min(L0["etat"]) > 100 and meme and not lignes_etat_log("etat_sans_dossier_err")
+ajoute("etat : dossier absent, DCS n'est pas interroge (X1)", "sans le dossier etat, getPause et get_player_list jamais appeles, meme s'ils levent une erreur : dcs.log identique (heures otees), aucune ligne d'etat",
+       f"lectures (pause, liste) {L0} ; dcs.log identique {meme}", ok)
+T4 = trace("etat_debut_err")
+L4 = lignes_etat_log("etat_debut_err")
+m1 = {k: v for k, v in T4.items() if k.startswith("1:")}
+ajoute("etat : erreur des le debut de mission, aucun etat faux (X2)", "getPause en erreur des onSimulationStart : etat.txt disparait (pas de « mission-arretee » qui reste), une ligne a dcs.log, le .rrlog continue, la mission suivante ecrit de nouveau",
+       f"charge {champs(T4.get('charge'))} ; mission 1 {set(map(str, m1.values()))} ; mission 2 {champs(T4.get('2:10.5'))} ; lignes {len(L4)} ; rrlog {len(types_rrlog('etat_debut_err'))}",
+       champs(T4.get("charge")) == ARRET and len(m1) > 5 and all(v is None for v in m1.values()) and len(L4) == 1 and champs(T4.get("2:10.5")) == ("en-cours", "0", "Suite")
+       and len(types_rrlog("etat_debut_err")) == 2 and types_rrlog("etat_debut_err")[0] == types_rrlog("etat")[0])
+T2 = trace("etat_pause_err")
+E2 = ecritures("etat_pause_err")
+L2 = lignes_etat_log("etat_pause_err")
+ref = types_rrlog("etat")
+r2 = types_rrlog("etat_pause_err")
+ajoute("etat : getPause en erreur (C6)", "une ligne a dcs.log, l'etat se tait jusqu'a la mission suivante, l'enregistrement continue (memes lignes) ; la mission suivante reprend",
+       f"lignes {len(L2)} ; ecritures entre 31 et 199 s de la mission 1 : {len([x for x in E2 if 41 < x < 199])} ; mission 2 : {champs(T2.get('2:10.5'))} ; rrlog {len(r2)}",
+       len(L2) == 1 and champs(T2.get("1:21.5")) == ("en-cours", "1", MISSION) and T2.get("1:35.5") is None and T2.get("1:60.5") is None and champs(T2.get("2:10.5")) == ("en-cours", "0", "Suite") and len(r2) == 2 and r2[0] == ref[0])
+T3 = trace("etat_liste_err")
+ajoute("etat : get_player_list en erreur (C4)", "joueurs vide, l'etat continue, aucune ligne a dcs.log", f"{champs(T3.get('1:21.5'))} ; {lignes_etat_log('etat_liste_err')}",
+       champs(T3.get("1:21.5")) == ("en-cours", "", MISSION) and not lignes_etat_log("etat_liste_err"))
 
 # ------------------------------------------------------------ sortie
 sortie = ["| porte | attendu | mesure | verdict |", "|---|---|---|---|"]

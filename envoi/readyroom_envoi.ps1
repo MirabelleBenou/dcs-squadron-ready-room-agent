@@ -1,5 +1,5 @@
 <#
-readyroom_envoi.ps1 -- v1.7.1 -- 19 decembre 2026
+readyroom_envoi.ps1 -- v1.8.0 -- 23 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :
@@ -21,6 +21,9 @@ calque\etat.json (a cote de lui). Une panne du calque est une ligne au journal e
 Version 1.7.0 : si la case " Accepter les commandes de la Ready Room " est cochee (cle ordres, eteinte par defaut), apres la mise a jour (mode periodique seulement),
 il attend les ordres de la Ready Room (envoyer les enregistrements, consulter la mise a jour, donner la version) jusqu'a 4 min 30 s apres son depart,
 puis s'arrete : tout cela est dans readyroom_ordres.ps1. Il n'ecrit alors rien de plus. Une panne du canal est une ligne au journal et rien d'autre.
+Version 1.8.0 : si la case " Transmettre l'etat du serveur a la Ready Room " est cochee (cle etat, eteinte par defaut), au depart du passage periodique il dit a la Ready Room, pour chaque instance DCS
+ou l'agent est installe, si une mission tourne (puis a chaque changement pendant le canal) : tout cela est dans readyroom_etat.ps1. Il cree alors <instance>\Logs\ReadyRoom\etat (l'interrupteur du hook),
+et le retire quand la case est decochee. Une panne de l'etat est une ligne au journal et rien d'autre.
 
 Usage : powershell.exe -NoProfile -ExecutionPolicy Bypass -File readyroom_envoi.ps1 [-Config <chemin>] [-Mode periodique|extinction]
 Codes de sortie : 0 passe faite (meme si des envois ont echoue, ou si une autre passe tient le verrou) ; 2 configuration refusee ;
@@ -51,6 +54,7 @@ $script:CalqueDispo = $false
 $script:CalqueErreurChargement = ''
 $script:OrdresDispo = $false
 $script:OrdresErreurChargement = ''
+$script:EtatDispo = $false
 $script:DernierePasse = $null           # les compteurs de la derniere passe (Invoke-Passe) : le detail de l'ordre rrlog
 $script:BorneCanalS = $null             # posee par l'ordre rrlog du canal (et seulement par lui) : aucun envoi de .rrlog ne commence au-dela, en s depuis $script:Debut
 $script:BorneCanalReseauS = $null       # idem : le delai d'un envoi est ramene au temps restant jusqu'a cet instant (au plus 60 s)
@@ -149,6 +153,10 @@ function Get-ConfigurationEnvoi {
     $ordres = $false
     $p = $c.PSObject.Properties['ordres']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $ordres = [bool]$p.Value }
+    # etat (facultatif, version 1.8.0) : la case "Transmettre l'etat du serveur a la Ready Room" ; une valeur hors forme vaut le defaut (rien n'est transmis)
+    $etat = $false
+    $p = $c.PSObject.Properties['etat']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $etat = [bool]$p.Value }
     # bg_actif, bg_dossier, bg_coalition et bg_psql (facultatifs, version 1.4.0) : le calque Battleground, eteint par defaut ; une valeur hors forme vaut le defaut
     # (calque eteint, rien ne part) : le calque ne refuse jamais la configuration. bg_dossier et bg_psql : des chemins absolus.
     $bgActif = $false
@@ -182,6 +190,7 @@ function Get-ConfigurationEnvoi {
         MajMode     = $majMode
         MajPilotage = $majPilotage
         Ordres      = $ordres
+        Etat        = $etat
         BgActif     = $bgActif
         BgDossier   = $bgDossier
         BgCoalition = $bgCoalition
@@ -659,6 +668,19 @@ function Get-VersionManifeste {
     return ''
 }
 
+function Remove-EtatDossiers {
+    param($Cfg)
+    # la case de l'etat est decochee : le dossier etat de chaque instance est retire s'il existe ; sinon rien, pas une ligne
+    if (-not $script:MajDispo) { return }
+    try {
+        foreach ($i in @(Get-InstancesAvecAgent -Racine (Get-RacineSavedGames -Cfg $Cfg) -DossierEnregistrements $Cfg.Dossier)) {
+            try { Remove-EtatDossier -Instance $i.Chemin }
+            catch { Write-Journal 'etat' ('dossier etat non retire : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name) }
+        }
+    }
+    catch { Write-Journal 'etat' ('erreur : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name) }
+}
+
 function Invoke-EtapeOrdres {
     param($Cfg)
     # le canal d'ordres, apres la mise a jour : jamais une erreur ici ne change le code de sortie, les marqueurs ni la mise a jour.
@@ -682,7 +704,9 @@ function Invoke-EtapeOrdres {
             Write-Journal 'ordres' ('canal indisponible : readyroom_ordres.ps1 ne se charge pas (' + $script:OrdresErreurChargement + ')')
             return
         }
+        if ($script:EtatDispo) { $script:OrdresAvantGet = { Invoke-EtatCanal } }
         Invoke-Ordres -Cfg $Cfg -Paquet (Split-Path -Parent $script:DossierScript)
+        if ($script:EtatDispo) { Write-EtatBilan }
     }
     catch { Write-Journal 'ordres' ('erreur : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ', le canal se ferme') }
 }
@@ -716,6 +740,20 @@ function Invoke-Envoi {
             return
         }
         if ($cfg.Ordres -and ($script:Mode -eq 'periodique')) { $script:VersionDebutPasse = Get-VersionManifeste }
+        if ($script:Mode -eq 'periodique') {
+            if ($cfg.Etat) {
+                # l'etat du serveur (version 1.8.0) : son code est a cote, dans readyroom_etat.ps1 (qui charge le module du canal pour la requete) ; il ne se charge
+                # qu'ici (mode periodique, case cochee) et part avant la passe ; s'il ne se charge pas, le passage continue sans lui
+                try {
+                    . (Join-Path $script:DossierScript 'readyroom_etat.ps1')
+                    $script:EtatJournal = { param($t) Write-Journal 'etat' $t }
+                    $script:EtatDispo = $true
+                }
+                catch { Write-Journal 'etat' ('etat indisponible : readyroom_etat.ps1 ne se charge pas (' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ')') }
+                if ($script:EtatDispo) { Invoke-EtatDepart -Cfg $cfg -Paquet (Split-Path -Parent $script:DossierScript) }
+            }
+            else { Remove-EtatDossiers -Cfg $cfg }
+        }
         Invoke-Passe -Cfg $cfg
         if ($script:Mode -eq 'periodique') {
             Invoke-EtapeCalque -Cfg $cfg

@@ -15,4 +15,6 @@ echo
 python3 -B "$ICI/portes_calque.py" || rc=1
 echo
 python3 -B "$ICI/portes_ordres.py" || rc=1
+echo
+python3 -B "$ICI/portes_etat.py" || rc=1
 exit $rc

@@ -674,6 +674,33 @@ function Get-InstancesAvecAgent {
     return @($res)
 }
 
+# ------------------------------------------------------------------ le dossier de l'etat du serveur (1.8.0) : retrait (envoi case decochee, desinstallation)
+function Test-EtatLien {
+    param([string]$Chemin)
+    # vrai pour un lien ou une jonction, meme sans cible ; faux si rien n'est la ; vrai si on ne sait pas
+    try { return (([System.IO.File]::GetAttributes($Chemin) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) }
+    catch {
+        $e = $_.Exception
+        while ($null -ne $e.InnerException) { $e = $e.InnerException }
+        return (($e -isnot [System.IO.FileNotFoundException]) -and ($e -isnot [System.IO.DirectoryNotFoundException]))
+    }
+}
+
+function Remove-EtatDossier {
+    param([string]$Instance)
+    # <instance>\Logs\ReadyRoom\etat : etat.txt, puis le dossier s'il est vide ; rien s'ils n'existent pas, rien a travers un lien ou une jonction
+    $p = $Instance
+    if (Test-EtatLien -Chemin $p) { return }
+    foreach ($s in 'Logs', 'ReadyRoom', 'etat') {
+        $p = [System.IO.Path]::Combine($p, $s)
+        if (Test-EtatLien -Chemin $p) { return }
+    }
+    if (-not [System.IO.Directory]::Exists($p)) { return }
+    $f = [System.IO.Path]::Combine($p, 'etat.txt')
+    if ([System.IO.File]::Exists($f)) { [System.IO.File]::Delete($f) }
+    if (@([System.IO.Directory]::GetFileSystemEntries($p)).Count -eq 0) { [System.IO.Directory]::Delete($p) }
+}
+
 # ------------------------------------------------------------------ la pose : le plan, la sauvegarde, l'application, le retour arriere
 function New-MajOperation {
     param([string]$Zone, [string]$Role, [string]$Cible, [string]$Rel, $Octets, [bool]$Ecrit)

@@ -132,6 +132,7 @@ class Monde:
         fichiers["envoi/readyroom_maj.ps1"] = module_banc(srv.port, schema, hotes, delai_appel, delai_tel, extra_module)
         fichiers["envoi/readyroom_envoi.ps1"] = lire(os.path.join(RACINE, "envoi", "readyroom_envoi.ps1"))
         fichiers.pop("envoi/readyroom_ordres.ps1", None)       # idem pour le module du canal des demandes (1.7.0) : un paquet d'avant lui, le module arrive en place
+        fichiers.pop("envoi/readyroom_etat.ps1", None)         # idem pour le module de l'etat du serveur (1.8.0)
         fichiers.pop("envoi/readyroom_calque.ps1", None)       # le monde installe n'a pas ce fichier : un paquet d'avant le calque (le module arrive en place) ; les portes qui veulent un ancien module l'ecrivent
         for rel, o in fichiers.items():
             ecrire(os.path.join(self.paquet, rel), o)
@@ -1321,6 +1322,14 @@ ok = (mj_depot["version"] == NOUVELLE and set(mj_depot) == {"version", "tache", 
       and os.path.exists(os.path.join(m.paquet, "envoi", "readyroom_ordres.ps1")) and lire(os.path.join(m.paquet, "envoi", "readyroom_ordres.ps1")) == ORDRES_REEL)
 ajoute("maj : le module du canal des demandes arrive en place (A2, 1.7.0)", "un paquet installé sans readyroom_ordres.ps1 (celui d'avant le canal), la Ready Room désigne la version du dépôt en automatique : l'état est « installee » (jamais « manuelle » : la tâche reste à la révision 1, le chargeur à \"1\"), maj.json du dépôt = {version, tache 1, chargeur \"1\", noyau}, envoi\\readyroom_ordres.ps1 est en place, identique à celui du dépôt, sans toucher à la tâche ni au chargeur",
        f"installée avant {INSTALLEE}, maintenant {m.installee()} ; maj.json du dépôt {mj_depot} ; état {e and e['etat']}/{e and e['code']} ; module du canal en place : {os.path.exists(os.path.join(m.paquet, 'envoi', 'readyroom_ordres.ps1'))}", ok)
+
+# ---- 1.8.0 : la meme passe, pour le module de l'etat du serveur : un paquet installe sans readyroom_etat.ps1 le recoit par la mise a jour, tache et chargeur intacts
+ETAT_REEL = lire(os.path.join(RACINE, "envoi", "readyroom_etat.ps1"))
+ok = (mj_depot["tache"] == 1 and mj_depot["chargeur"] == "1" and e and e["etat"] == "installee" and e["code"] == "" and e["chargeur_en_attente"] is False and m.installee() == NOUVELLE
+      and "envoi/readyroom_etat.ps1" in rel.fichiers and rel.fichiers["envoi/readyroom_etat.ps1"] == ETAT_REEL
+      and os.path.exists(os.path.join(m.paquet, "envoi", "readyroom_etat.ps1")) and lire(os.path.join(m.paquet, "envoi", "readyroom_etat.ps1")) == ETAT_REEL)
+ajoute("maj : le module de l'état du serveur arrive en place (1.8.0)", "un paquet installé sans readyroom_etat.ps1 : la mise à jour automatique arrive à « installee » (jamais « manuelle » : tâche 1, chargeur \"1\"), envoi\\readyroom_etat.ps1 est en place, identique à celui du dépôt",
+       f"état {e and e['etat']}/{e and e['code']} ; module en place : {os.path.exists(os.path.join(m.paquet, 'envoi', 'readyroom_etat.ps1'))}", ok)
 
 # ---- A2 : la version precedente installee (avec un module du calque), la Ready Room designe celle du depot : « installee », jamais « manuelle » (tache et chargeur de maj.json du depot) ;
 # l'ancien module du calque est remplace. Les versions se lisent (installee du banc -> maj.json du depot), jamais ecrites en dur.
