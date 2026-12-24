@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -272,6 +273,7 @@ for nom_c, attendu_c in (("table", "D3, chaque ligne et ses bornes d'âge (30 s,
                          ("relecture", "D2 : ligne tronquée puis complète : relue 100 ms plus tard (ici 3 s), rendue ; tronquée aux deux lectures : absente ; fichier absent : absente sans attente ; au-delà de 4 Kio : absente"),
                          ("bornes", "E6 : POST ramené à ce qui laisse 20 s au GET (265 s), aucun POST de moins de 3 s ni après 265 s ; en-tête seul si rien n'a changé ; 10 s au plus"),
                          ("json", "le JSON des instances : accents tels quels, guillemets et barres échappés, null"),
+                         ("cause", "1.10.0 : chaque cause d'un état inconnu, la priorité entre deux, les âges de erreur.txt (180 s, 181 s, futur de 60 et 61 s), lignes hors forme, noyau comparé en version, dernier .rrlog par date d'écriture, lu une fois par passage ; la clé « cause » seulement pour inconnu"),
                          ("noms", "D4 : nom lu par la fonction du calque dans une portée à part : aucune variable ni fonction du calque ne reste")):
     d = (U or {}).get(nom_c)
     ajoute("etat : " + nom_c, attendu_c, "essai en échec" if d is None else (f"{d['total']} cas ; écarts : {d['ecarts'] or 'aucun'}"), d is not None and d["total"] > 0 and not d["ecarts"])
@@ -533,12 +535,14 @@ s.arreter()
 s = serveur()
 m = Monde(s, UNE, etat=False)
 ecrire(m.chemin("DCS.a", "Logs", "ReadyRoom", "etat", "etat.txt"), b"x")
+ecrire(m.chemin("DCS.a", "Logs", "ReadyRoom", "etat", "erreur.txt"), b"x")
+ecrire(m.chemin("DCS.a", "Logs", "ReadyRoom", "etat", "api.txt"), b"x")
 m.instance("DCS.b", etat="x")
 ecrire(m.chemin("DCS.b", "Logs", "ReadyRoom", "etat", "autre"), b"x")
 m.lancer()
 ok = (not os.path.exists(m.chemin("DCS.a", "Logs", "ReadyRoom", "etat")) and not os.path.exists(m.etat_txt("DCS.b")) and os.path.exists(m.chemin("DCS.b", "Logs", "ReadyRoom", "etat", "autre"))
       and m.lignes() == REF)
-ajoute("etat : clé false, le dossier retiré (B4)", "etat.txt supprimé, puis le dossier s'il est vide (sinon il reste) ; aucune ligne", f"{m.lignes()} ; {os.path.exists(m.chemin('DCS.a', 'Logs', 'ReadyRoom', 'etat'))}", ok)
+ajoute("etat : clé false, le dossier retiré (B4)", "etat.txt, erreur.txt et api.txt (1.10.0) supprimés, puis le dossier s'il est vide (sinon il reste) ; aucune ligne", f"{m.lignes()} ; {os.path.exists(m.chemin('DCS.a', 'Logs', 'ReadyRoom', 'etat'))}", ok)
 s.arreter()
 
 s = serveur()
@@ -573,6 +577,43 @@ m.lancer()
 ajoute("etat : rien n'est retiré à travers un lien (B4)", "etat est un lien : son etat.txt reste", os.listdir(os.path.join(dehors, "vide")), os.path.exists(os.path.join(dehors, "vide", "etat.txt")))
 s.arreter()
 
+# ================================================================== la cause d'un état inconnu (1.10.0)
+
+
+def erreur_hook(age=0, etape="ouverture", message="un message"):
+    return "\t".join(["RRERREUR", "1", iso(-age), NOUVELLE[len("RRA-V"):], etape, message, "fin"]) + "\n"
+
+
+def rrlog_noyau(m, inst, noyau):
+    ecrire(m.chemin(inst, "Logs", "ReadyRoom", "rr_20261223-100000_A.rrlog"), ("H\trrlog\t6\t%s\tM\tC\t1\t0\tx\tr\t1\nF\tx\t1\tfin\t\t\n" % noyau).encode())
+
+
+CAUSES = {"DCS.attend": "attend-mission", "DCS.dossier": "dossier", "DCS.erreur": "erreur-hook", "DCS.fige": "fige", "DCS.illisible": "illisible", "DCS.sans": "sans-fichier"}
+s = serveur()
+m = Monde(s, {"DCS.attend": dict(verrou="tenu"), "DCS.dossier": dict(verrou="tenu"), "DCS.erreur": dict(verrou="tenu"), "DCS.fige": dict(etat=ligne_etat(age=300), verrou="tenu"),
+              "DCS.illisible": dict(verrou="absent"), "DCS.sans": dict(verrou="tenu"), "DCS.cours": dict(etat=ligne_etat(), verrou="tenu"), "DCS.arret": dict(verrou="libre")})
+rrlog_noyau(m, "DCS.attend", "1.7.1")
+os.makedirs(m.chemin("DCS.dossier", "Logs", "ReadyRoom"), exist_ok=True)
+os.symlink(os.path.join(m.racine, "nulle-part"), m.chemin("DCS.dossier", "Logs", "ReadyRoom", "etat"))
+ecrire(m.chemin("DCS.erreur", "Logs", "ReadyRoom", "etat", "erreur.txt"), erreur_hook().encode())
+os.makedirs(m.chemin("DCS.illisible", "Logs", "dcs.log"))
+for k in ("DCS.cours", "DCS.arret"):
+    ecrire(m.chemin(k, "Logs", "ReadyRoom", "etat", "erreur.txt"), erreur_hook().encode())
+    rrlog_noyau(m, k, "1.7.1")
+m.lancer()
+I = instances_de(posts(s)[0]["json"]) if posts(s) else {}
+ok = (m.rc == 0 and len(I) == 8 and all(I[k]["etat"] == "inconnu" and I[k].get("cause") == v for k, v in CAUSES.items())
+      and all("cause" not in I[k] and I[k]["etat"] != "inconnu" for k in ("DCS.cours", "DCS.arret")))
+ajoute("etat : la cause d'un état inconnu part avec l'état (1.10.0)", "six instances inconnues, une par cause ; en cours et arrêtée : pas de clé « cause », même avec un erreur.txt frais et un ancien enregistrement",
+       {k: (v["etat"], v.get("cause")) for k, v in I.items()}, ok)
+s.arreter()
+
+s, m = canal(instances={"DCS.a": dict(etat=None, verrou="tenu")}, pendant=lambda m: ecrire(m.chemin("DCS.a", "Logs", "ReadyRoom", "etat", "erreur.txt"), erreur_hook().encode()))
+causes = [p_["json"]["instances"][0].get("cause") for p_ in posts(s)]
+ajoute("etat : la cause entre dans la signature (1.10.0)", "seule la cause change (sans-fichier puis erreur-hook) : un POST de plus pendant le canal, puis son id dans l'en-tête",
+       f"{causes} ; {entetes_etat(s)}", causes == ["sans-fichier", "erreur-hook"] and entetes_etat(s)[-1] == "etat-2")
+s.arreter()
+
 # ================================================================== A3 : module absent, cassé, calque absent
 for nom_c, mod in (("absent", False), ("cassé à l'analyse", b"}}}\n"), ("en erreur à l'appel", lire(MODULE).replace(b"    $res = New-Object System.Collections.ArrayList\n    foreach ($i in", b"    throw 'x'\n    $res = New-Object System.Collections.ArrayList\n    foreach ($i in"))):
     s = serveur()
@@ -605,6 +646,287 @@ for s in SERVEURS:
             mauvais_envoi += [x for x in [JETON, MDP] + CHEMINS if x in t_]
 ajoute("etat : rien de secret (F, contrat)", "le journal et la sortie ne portent ni jeton, ni chemin, ni nom de serveur ou de mission, ni mot de passe ; ni corps ni en-tête (hors Authorization) ne portent jeton, mot de passe ou chemin",
        f"journal : {sorted(set(fuites)) or 'aucune fuite'} ; envois : {sorted(set(mauvais_envoi)) or 'aucune fuite'}", not fuites and not mauvais_envoi)
+
+# ================================================================== le rapport de diagnostic (1.10.0) : readyroom_diagnostic.ps1 joue seul (essai_diag.ps1)
+DIAG_HOTE = "rr.bench.example"
+DIAG_UCID = "0123456789abcdef0123456789abcdef"
+DIAG_TETE = "2026-12-24 10:00:00.000 INFO    READYROOM (Main): "          # le debut d'une ligne de dcs.log ecrite par l'agent
+
+
+class Rapport:
+    """Un paquet, une racine Saved Games et un profil ; lancer() joue essai_diag.ps1 avec un environnement qui nomme le compte et la machine."""
+
+    def __init__(self):
+        self.racine = tempfile.mkdtemp(prefix="rrdiag_")
+        TMPS.append(self.racine)
+        self.paquet = os.path.join(self.racine, "paquet diag")
+        self.saved = os.path.join(self.racine, "saved")
+        self.profil = os.path.join(self.racine, "profil", "Jean Dupont")
+        os.makedirs(self.profil)
+        os.makedirs(self.saved)
+        for rel, o in fichiers_release(NOUVELLE, 1).items():
+            ecrire(os.path.join(self.paquet, rel), o)
+        self.config = os.path.join(self.paquet, "envoi", "readyroom_envoi.json")
+        self.journal = os.path.join(self.paquet, "envoi", "readyroom_envoi.log")
+        ecrire(self.config, json.dumps({"adresse": "https://%s:8443/api/agent/rrlog" % DIAG_HOTE, "jeton": JETON, "dossier": self.chemin("DCS.a", "Logs", "ReadyRoom"), "saved_games": self.saved}).encode())
+
+    def chemin(self, inst, *p):
+        return os.path.join(self.saved, inst, *p)
+
+    def instance(self, nom):
+        ecrire(self.chemin(nom, "Scripts", "Hooks", "readyroom_agent.lua"), lire(os.path.join(RACINE, "readyroom_agent.lua")))
+        ecrire(self.chemin(nom, "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua"), lire(os.path.join(RACINE, "readyroom_agent_noyau.lua")))
+        os.makedirs(self.chemin(nom, "Logs", "ReadyRoom", "etat"), exist_ok=True)
+
+    def log(self, nom, lignes_):
+        ecrire(self.chemin(nom, "Logs", "dcs.log"), ("\n".join(lignes_) + "\n").encode("utf-8"))
+
+    def lancer(self, mode="rapport", module=None, **kw):
+        if module is not None:
+            ecrire(os.path.join(self.paquet, "envoi", "readyroom_diagnostic.ps1"), module)
+        sc = {"mode": mode, "paquet": self.paquet, "racine": RACINE, "config": self.config, "journal": self.journal, "comptes": [], "profils": []}
+        sc.update(kw)
+        ecrire(os.path.join(self.racine, "scenario.json"), json.dumps(sc).encode())
+        sortie_ = os.path.join(self.racine, "sortie.json")
+        if os.path.exists(sortie_):
+            os.remove(sortie_)
+        p_ = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", os.path.join(ici, "essai_diag.ps1"), os.path.join(self.racine, "scenario.json"), sortie_], capture_output=True, timeout=200,
+                            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.profil, "USERNAME": "compteenv", "COMPUTERNAME": "MACHINE-ENV", "USERDOMAIN": "DOMAINEENV",
+                                 "TMPDIR": tempfile.gettempdir(), "DOTNET_NOLOGO": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1", "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "LANG": "C.UTF-8"})
+        if not os.path.exists(sortie_):
+            return {"erreur": (p_.stdout + p_.stderr).decode("utf-8", "replace")[-1500:], "texte": ""}
+        r_ = json.loads(lire(sortie_, "r").lstrip("\ufeff"))
+        r_.setdefault("texte", "")
+        return r_
+
+
+def sections(texte):
+    """{titre : [lignes]} du rapport."""
+    res, titre = {}, ""
+    for l in texte.split("\r\n"):
+        if l.startswith("## ") or l.startswith("### "):
+            titre = l
+            res[titre] = []
+        elif titre and l:
+            res[titre].append(l)
+    return res
+
+
+# ---- le contenu (contrat §1), les secrets (D2), une piece tenue ou absente (D4)
+R = Rapport()
+for n_ in ("DCS.a", "DCS.b", "DCS.c"):
+    R.instance(n_)
+hote_machine = socket.gethostname()
+SECRETS = {
+    "jeton": JETON, "jeton en minuscules": JETON.lower(), "mot de passe =": "Secr3tA", "json": "Secr3tB", "serverSettings": "Secr3tC", "--password": "Secr3tD", "pwd:": "Secr3tE",
+    "mot de passe :": "Secr3tF", "PGPASSWORD": "Secr3tG", "adresse avec identifiants": "Secr3tH", "Bearer": "Secr3tI",
+    "IPv4": "203.0.113.45", "IPv4 à zéros": "010.001.002.003", "IPv6": "2001:db8:85a3::8a2e:370:7334", "IPv6 locale": "fe80::1ff:fe23:4567:890a", "IPv6 mixte": "192.0.2.1",
+    "UCID": DIAG_UCID, "empreinte": "ab" * 32, "profil": R.profil, "profil Windows": "Prenom Nom", "profil Windows /": "autrecompte",
+    "compte (environnement)": "compteenv", "compte (tâche)": "comptetache", "compte donné": "comptedonne", "machine (environnement)": "MACHINE-ENV", "domaine": "DOMAINEENV",
+    "joueur d'un .rrlog": "PILOTENOM", "ligne sans la balise": "HORSBALISE",
+}
+if len(hote_machine) >= 5:
+    SECRETS["machine (système)"] = hote_machine
+charge = ["jeton %s et %s" % (JETON, JETON.lower()), "password=Secr3tA", '{"password": "Secr3tB"}', '["password"] = "Secr3tC",', "outil --password Secr3tD fin", "pwd: Secr3tE", "mot de passe : Secr3tF",
+          "PGPASSWORD=Secr3tG", "https://user:Secr3tH@autre.example/x", "Authorization: Bearer Secr3tI", "de 203.0.113.45:10308 et 010.001.002.003",
+          "de [2001:db8:85a3::8a2e:370:7334]:80, fe80::1ff:fe23:4567:890a%12 et ::ffff:192.0.2.1.", "ucid " + DIAG_UCID + " sha " + "ab" * 32,
+          "fichier " + R.profil + "/Saved Games/x", r"fichier C:\Users\Prenom Nom\Saved Games\x", "fichier C:/Users/autrecompte/x",
+          "compte compteenv, COMPTETACHE, comptedonne sur MACHINE-ENV du domaine DOMAINEENV", "machine " + hote_machine]
+TEMOINS = ["à 10:11:12, DCS 2.9.12.5736, Windows 10.0.17763, passe : debut, compass. Foo::bar", "core 1.10.0 https://%s:8443/api/agent/rrlog" % DIAG_HOTE]
+R.log("DCS.a", ["2026-12-24 10:00:00.000 INFO    READYROOM (Main): [READYROOM] " + c_ for c_ in charge + TEMOINS] + ["HORSBALISE autre ligne de DCS 10.9.8.7"])
+R.log("DCS.b", [DIAG_TETE + "[READYROOM] tenu"])
+os.remove(R.journal) if os.path.exists(R.journal) else None
+ecrire(R.journal, ("\n".join("2026-12-24T10:00:00Z\tperiodique\t-\t" + c_ for c_ in charge) + "\n").encode("utf-8"))
+ecrire(R.chemin("DCS.a", "Logs", "ReadyRoom", "etat", "etat.txt"), ligne_etat("en-pause", mission="Mission du banc").encode())
+ecrire(R.chemin("DCS.a", "Logs", "ReadyRoom", "etat", "api.txt"), b"RRAPI\t1\t2026-12-24T10:00:00Z\t1.10.0\tSim=1\tDCS=1\tfin\n")
+ecrire(R.chemin("DCS.b", "Logs", "ReadyRoom", "etat", "erreur.txt"), erreur_hook(etape="ouverture", message=R.profil + "/x refuse de 203.0.113.45").encode())
+ecrire(R.chemin("DCS.a", "Logs", "ReadyRoom", "rr_20261224-090000_M.rrlog"), b"H\trrlog\t6\t1.9.0\tM\nJ\t1\tx\tconnexion\t2\tPILOTENOM\t" + DIAG_UCID.encode() + b"\t2\t\n")
+verrou_b = open(R.chemin("DCS.b", "Logs", "dcs.log"), "ab")
+fcntl.flock(verrou_b, fcntl.LOCK_EX)
+u = R.lancer(comptes=["DOM\\comptedonne"], tache={"compte": "DOMAINEENV\\comptetache", "arguments": '-NoProfile -File "' + R.profil + '/envoi/readyroom_envoi.ps1"'})
+fcntl.flock(verrou_b, fcntl.LOCK_UN)
+verrou_b.close()
+t_ = u["texte"]
+S = sections(t_)
+fuites = sorted(k for k, v in SECRETS.items() if v.lower() in t_.lower())
+ajoute("diagnostic : aucun secret (D2, contrat)", "%d secrets semés dans dcs.log, readyroom_envoi.log, erreur.txt, la tâche, la configuration et un .rrlog : aucun dans le rapport ; « [masque] » à leur place" % len(SECRETS),
+       f"erreur {u['erreur'] or 'aucune'} ; fuites {fuites or 'aucune'} ; {t_.count('[masque]')} masques", not u["erreur"] and not fuites and t_.count("[masque]") > 30)
+temoins = [x for x in ("à 10:11:12, DCS 2.9.12.5736, Windows 10.0.17763, passe : debut, compass. Foo::bar", "core 1.10.0 https://%s:8443/api/agent/rrlog" % DIAG_HOTE,
+                       "adresse: https://%s:8443/api/agent/rrlog" % DIAG_HOTE, "token set: yes", "Mission du banc") if x not in t_]
+ajoute("diagnostic : le filtre ne masque pas le reste (D2)", "heures, versions, « passe : debut » et la mission restent ; l'adresse https de la Ready Room garde son hôte", f"manquent {temoins or 'aucun'}", not temoins)
+a_, b_, c_ = [S.get("## Instance DCS." + x, []) for x in "abc"]
+journal_a = S.get("### [READYROOM] lines of dcs.log of DCS.a", [])
+fichiers_a = S.get("### Files in Logs\\ReadyRoom of DCS.a (40 most recent)", [])
+tache_ = S.get("## Scheduled task", [])
+manque = [x for x, ok_ in (
+    ("versions", "package: " + NOUVELLE in S.get("## Versions", []) and any(l.startswith("upload script: v1.10.0") for l in S.get("## Versions", [])) and any(l.startswith("PowerShell: ") for l in S.get("## Versions", []))),
+    ("réglages", "token set: yes" in S.get("## Agent settings (readyroom_envoi.json)", []) and not any(l.startswith("jeton") for l in S.get("## Agent settings (readyroom_envoi.json)", []))),
+    ("tâche", "state: Ready" in tache_ and "runs as the account that built this report: no" in tache_ and "last result: 267009" in tache_ and "last run (UTC): 2026-12-24T08:00:00Z" in tache_ and "next run (UTC): -" in tache_),
+    ("journal", len(S.get("## Upload log (readyroom_envoi.log, last 300 lines)", [])) == len(charge)),
+    ("instances", "found: 3" in S.get("## Instances with the agent", [])),
+    ("a : état", "state: en-pause" in a_ and "mission: Mission du banc" in a_ and "players: 3" in a_ and any(l.startswith("dcs.log: free, last write ") for l in a_) and "agent: core 1.10.0, loader 1, mode complet" in a_),
+    ("a : fichiers d'état", any(l.startswith("etat.txt: RRETAT | 1 | ") for l in a_) and "erreur.txt: absent" in a_ and any(l.startswith("api.txt: RRAPI | 1 | ") for l in a_) and "core version of the last recording: 1.9.0" in a_),
+    ("a : fichiers", len(fichiers_a) == 1 and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ  \d+  rr_20261224-090000_M\.rrlog", fichiers_a[0]) is not None),
+    ("a : lignes", len(journal_a) == len(charge) + len(TEMOINS)),
+) if not ok_]
+ajoute("diagnostic : le contenu (D1, contrat §1)", "versions, réglages sans le jeton, tâche, journal d'envoi, et par instance : état, etat.txt, erreur.txt, api.txt, verrou et date de dcs.log, lignes [READYROOM], fichiers (date, taille, nom), noyau du dernier .rrlog",
+       f"manquent {manque or 'aucun'} ; {a_[:4]}", not manque)
+tenu = S.get("### [READYROOM] lines of dcs.log of DCS.b", [])
+ok = (not u["erreur"] and tenu == ["unreadable: IOException"] and "state: inconnu" in b_ and "cause: erreur-hook" in b_ and any(l.startswith("erreur.txt: RRERREUR | 1 | ") for l in b_)
+      and S.get("### [READYROOM] lines of dcs.log of DCS.c", []) == ["no dcs.log"] and "state: dcs-arrete" in c_ and "dcs.log: absent" in c_)
+ajoute("diagnostic : pièce tenue ou absente (D4)", "dcs.log tenu : sa section dit le type d'erreur, l'état (inconnu, sa cause) et le reste se font ; absent : « no dcs.log »", f"{tenu} ; {b_[:3]} ; {c_[:3]}", ok)
+
+# ---- un dcs.log de 50 Mio (D1, D4)
+R = Rapport()
+R.instance("DCS.a")
+bloc = ("2026-12-24 10:00:00.000 INFO    autre ligne de DCS " + "x" * 200 + "\n").encode() * 4000          # environ 1 Mio
+with open(R.chemin("DCS.a", "Logs", "dcs.log"), "wb") as f:
+    f.write("".join(DIAG_TETE + "[READYROOM] TETE-%d\n" % i for i in range(1, 31)).encode())
+    for i in range(58):
+        f.write(bloc)
+        if i == 20:
+            f.write((DIAG_TETE + "[READYROOM] MILIEU\n").encode())
+    f.write("".join(DIAG_TETE + "[READYROOM] FIN-%d\n" % i for i in range(1, 101)).encode())
+taille = os.path.getsize(R.chemin("DCS.a", "Logs", "dcs.log"))
+u = R.lancer()
+j_ = sections(u["texte"]).get("### [READYROOM] lines of dcs.log of DCS.a", [])
+attendu_j = [DIAG_TETE + "[READYROOM] TETE-%d" % i for i in range(1, 21)] + ["[30 lines skipped]"] + [DIAG_TETE + "[READYROOM] FIN-%d" % i for i in range(21, 101)]
+ok = not u["erreur"] and taille > 50 * 1048576 and j_ == attendu_j and u.get("secondes", 99) < 20 and "incomplete" not in u["texte"]
+ajoute("diagnostic : dcs.log de 50 Mio (D1, D4)", "le premier Mio et les 16 derniers : les 20 premières et les 80 dernières lignes [READYROOM], la ligne du milieu hors des deux plages ; moins de 20 s",
+       f"{taille // 1048576} Mio ; {u.get('secondes')} s ; {len(j_)} lignes ; {j_[19:22]}", ok)
+
+# ---- 256 Kio (D3), 32 instances au plus
+R = Rapport()
+for i in range(34):
+    n_ = "DCS.i%02d" % i
+    R.instance(n_)
+    R.log(n_, [DIAG_TETE + "[READYROOM] %s ligne %d " % (n_, k) + "mot " * 700 for k in range(99)] + [DIAG_TETE + "[READYROOM] %s derniere" % n_])
+ecrire(R.config, json.dumps({"adresse": "https://%s/api/agent/rrlog" % DIAG_HOTE, "jeton": JETON, "dossier": R.chemin("DCS.i00", "Logs", "ReadyRoom"), "saved_games": R.saved}).encode())
+ecrire(R.journal, "".join("2026-12-24T10:00:00Z\tperiodique\t-\tjournal %d\n" % k for k in range(400)).encode())
+u = R.lancer()
+t_ = u["texte"]
+S = sections(t_)
+octets = len(t_.encode("utf-8"))
+titres = [x for i in range(32) for x in ("## Instance DCS.i%02d" % i, "### Files in Logs\\ReadyRoom of DCS.i%02d (40 most recent)" % i, "### [READYROOM] lines of dcs.log of DCS.i%02d" % i) if x not in S]
+dernieres = [i for i in range(32) if "[READYROOM] DCS.i%02d derniere" % i not in t_]
+note = [l for l in t_.split("\r\n") if l.startswith("cut to fit 256 KiB: ")]
+ok = (not u["erreur"] and octets <= 262144 and octets > 200000 and not titres and not dernieres and len(note) == 1 and "found: 32" in S.get("## Instances with the agent", [])
+      and "## Instance DCS.i32" not in S and "DCS.i00 ligne 0 " not in t_ and "journal 399" in t_)
+ajoute("diagnostic : 256 Kio au plus (D3), 32 instances (D1)", "34 instances aux longues lignes : 32 reprises, les plus vieilles lignes de journal coupées, aucune section, une ligne le dit, la dernière ligne de chacune reste",
+       f"erreur {u['erreur'] or 'aucune'} ; {octets} octets ; sections manquantes {titres[:3]} ; dernières lignes manquantes {dernieres[:3]} ; {note}", ok)
+
+# ---- 20 s au plus, puis incomplet ; le filtre en panne ne rend rien
+R = Rapport()
+R.instance("DCS.a")
+R.log("DCS.a", [DIAG_TETE + "[READYROOM] x"])
+texte_module = lire(os.path.join(ENVOI, "readyroom_diagnostic.ps1"))
+court, n_ = re.subn(rb"(?m)^\$script:DiagDureeS = 20 ", b"$script:DiagDureeS = 0 ", texte_module)
+assert n_ == 1
+u = R.lancer(module=court)
+ok = not u["erreur"] and "incomplete: the 0 s limit was reached" in u["texte"] and "## Instance DCS.a" not in u["texte"] and "## Versions" in u["texte"]
+ajoute("diagnostic : borne de durée (D4)", "borne atteinte (0 s ici, 20 s en vrai) : le rapport part sans les instances restantes et dit qu'il est incomplet", f"{u['erreur'] or u['texte'][:200]!r}", ok)
+u = R.lancer(module=texte_module + b"\nfunction Protect-DiagTexte { throw 'panne du banc' }\n")
+ajoute("diagnostic : le filtre échoue, rien ne sort (D2)", "une erreur, aucun texte", f"erreur {u['erreur']!r} ; texte {len(u['texte'] or '')}", u["erreur"] == "panne du banc" and not u["texte"])
+
+# ---- jamais a travers un lien
+R = Rapport()
+ecrire(R.journal, b"x\n")
+dehors = os.path.join(R.racine, "dehors")
+ecrire(os.path.join(dehors, "Logs", "dcs.log"), b"[READYROOM] AUTRECOTE\n")
+ecrire(os.path.join(dehors, "Logs", "ReadyRoom", "AUTRECOTE.rrlog"), b"H\trrlog\t6\t1.7.0\n")
+ecrire(os.path.join(dehors, "Logs", "ReadyRoom", "etat", "etat.txt"), b"AUTRECOTE\n")
+for n_ in ("DCS.logs", "DCS.etat", "DCS.log"):
+    R.instance(n_)
+shutil.rmtree(R.chemin("DCS.logs", "Logs"))
+os.symlink(os.path.join(dehors, "Logs"), R.chemin("DCS.logs", "Logs"))
+os.rmdir(R.chemin("DCS.etat", "Logs", "ReadyRoom", "etat"))
+os.symlink(os.path.join(dehors, "Logs", "ReadyRoom", "etat"), R.chemin("DCS.etat", "Logs", "ReadyRoom", "etat"))
+os.symlink(os.path.join(dehors, "Logs", "dcs.log"), R.chemin("DCS.log", "Logs", "dcs.log"))
+os.symlink(os.path.join(dehors, "Logs", "ReadyRoom", "AUTRECOTE.rrlog"), R.chemin("DCS.log", "Logs", "ReadyRoom", "lien.rrlog"))
+ecrire(os.path.join(dehors, "journal"), b"AUTRECOTE\n")
+os.remove(R.journal)
+os.symlink(os.path.join(dehors, "journal"), R.journal)
+u = R.lancer()
+S = sections(u["texte"])
+ok = (not u["erreur"] and "AUTRECOTE" not in u["texte"] and S.get("## Upload log (readyroom_envoi.log, last 300 lines)") == ["link: not read"]
+      and S.get("### [READYROOM] lines of dcs.log of DCS.logs") == ["link: not read"] and S.get("### [READYROOM] lines of dcs.log of DCS.log") == ["link: not read"]
+      and S.get("### Files in Logs\\ReadyRoom of DCS.log (40 most recent)") == ["empty"] and any(l.startswith("etat folder: a link") for l in S.get("## Instance DCS.etat", [])))
+ajoute("diagnostic : ni lien ni jonction (D1)", "Logs, etat, dcs.log, un fichier de Logs\\ReadyRoom ou le journal d'envoi qui sont des liens : rien n'est lu de l'autre côté", f"{u['erreur'] or 'aucune erreur'} ; AUTRECOTE présent : {'AUTRECOTE' in u['texte']}", ok)
+
+# ---- addendum 2, D2 : les noms du compte et de la machine
+R = Rapport()
+cas = []
+for nom_c in ("dcs", "DCS", "benjamin", "srv"):
+    n_ = nom_c
+    chemins_ = [r"C:\Users\%s\Saved Games\x" % n_, r'"C:\\Users\\%s\\x"' % n_, "C:/Users/%s/x" % n_, r"\\serveur\Users\%s\x" % n_, r"relatif \Utilisateurs\%s" % n_,
+                r"D:\Documents and Settings\%s\x" % n_, "partage \\\\%s\\dossier" % n_, '"\\\\\\\\%s\\\\partage"' % n_]
+    produits = r"dcs.log, DCS.server, C:\Jeux\Saved Games\DCS\Logs et " + '"Saved Games\\\\DCS\\\\Logs"'
+    mots_ = "DCS.benjamin benjamin_2 benjamin-3 BENJAMIN benjamins"
+    u = R.lancer(mode="filtre", textes=chemins_ + [produits, mots_], jetons=[], hote="", comptes=[nom_c], profils=[])
+    t_ = u["texte"] if isinstance(u["texte"], list) else []
+    if len(t_) != len(chemins_) + 2:
+        cas.append((nom_c, False, u.get("erreur")))
+        continue
+    clairs = [x for x in t_[:len(chemins_)] if re.search(r"(?i)(Users|Utilisateurs|Settings)[\\/]+%s\b" % nom_c, x) or re.search(r"(?i)\\\\%s\\" % nom_c, x)]
+    ok = not clairs and all("[masque]" in x for x in t_[:len(chemins_)])
+    if nom_c == "benjamin":
+        ok = ok and t_[-1] == "DCS.[masque] [masque]_2 [masque]-3 [masque] benjamins" and t_[-2] == produits
+    else:
+        ok = ok and t_[-2] == produits and t_[-1] == mots_
+    cas.append((nom_c, ok, f"en clair {clairs} ; {t_[-2:]} ; {t_[:len(chemins_)]}"))
+ajoute("diagnostic : noms du compte et de la machine (addendum 2)", "comptes dcs, DCS, benjamin, srv : aucun \\Users\\<nom> ni \\\\<nom>\\ en clair ; dcs.log, DCS.server et Saved Games\\DCS lisibles ; DCS.benjamin et benjamin_2 masqués (mot entier)",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+R = Rapport()
+ecrire(R.config, json.dumps({"adresse": "https://%s/api/agent/rrlog" % DIAG_HOTE, "jeton": JETON, "dossier": r"C:\Users\benjamin\Saved Games\DCS.server\Logs\ReadyRoom",
+                             "saved_games": "C:\\Users\\benjamin\\Saved Games"}).encode())
+ecrire(R.journal, "2026-12-24T10:00:00Z\tperiodique\t-\tinstance DCS.benjamin de benjamin, puis autrenom et autrenom_2, dcs.log\n".encode())
+u = R.lancer(tache={"compte": "SYSTEM", "arguments": r'-NoProfile -File "D:\Profils\Users\autrenom\envoi\readyroom_envoi.ps1"'})
+t_ = u["texte"]
+ok = not u["erreur"] and "benjamin" not in t_.lower() and "autrenom" not in t_.lower() and "DCS.[masque]" in t_ and "dcs.log" in t_
+ajoute("diagnostic : les noms lus dans les chemins (addendum 2)", "tâche sous SYSTEM, saved_games sous C:\\Users\\benjamin : « benjamin » nulle part ; de même le nom qui suit \\Users\\ dans la commande de la tâche",
+       f"{u['erreur'] or 'aucune erreur'} ; {[l for l in t_.split(chr(10)) if 'benjamin' in l.lower() or 'autrenom' in l.lower()][:3]}", ok)
+
+# ---- IPv6 collees, mot de passe sans guillemets, reponse inattendue
+R = Rapport()
+entrees = ["a 2001:db8:1:2:3:4:5:6:10308 b", "a face:2001:db8:1:2:3:4:5:6 b", "a [2001:db8::1]:10308 b", "a ::ffff:10.1.2.3 b", "a 2001:db8::1:10308 b", "a 12:34:56 b 2026-12-24T12:34:56Z",
+           "password=ab;cd,ef\tgh} fin", "pont:reponse inattendue : J 5.000 connexion PSEUDOTEMOIN ucid\nligne suivante"]
+attendus = ["a [masque] b", "a [masque] b", "a [[masque]]:10308 b", "a [masque] b", "a [masque] b", "a 12:34:56 b 2026-12-24T12:34:56Z", "password=[masque]", "pont:reponse inattendue : [masque]\nligne suivante"]
+u = R.lancer(mode="filtre", textes=entrees, jetons=[], hote="", comptes=[], profils=[])
+ecarts = [(a, b) for a, b, c in zip(entrees, u["texte"], attendus) if b != c]
+ajoute("diagnostic : IPv6 collées, mot de passe, réponse inattendue (addendum 2)", "IPv6 avec port sans crochets ou groupe collé : tout le bloc masqué, une heure intacte ; mot de passe sans guillemets : jusqu'à la fin de la ligne ; rien après « reponse inattendue : »",
+       f"{u['erreur'] or 'aucune erreur'} ; écarts {ecarts or 'aucun'}", not u["erreur"] and len(u["texte"]) == len(attendus) and not ecarts)
+u = R.lancer(mode="filtre", textes=["x"], jetons=[], hote="", comptes=[], profils=[], module=lire(os.path.join(ENVOI, "readyroom_diagnostic.ps1")).replace(
+    b"    $m = $script:DiagMasque\r\n", b"    $m = $script:DiagMasque\r\n    Write-Error 'panne non terminante'\r\n", 1) if b"\r\n" in lire(os.path.join(ENVOI, "readyroom_diagnostic.ps1")) else
+    lire(os.path.join(ENVOI, "readyroom_diagnostic.ps1")).replace(b"    $m = $script:DiagMasque\n", b"    $m = $script:DiagMasque\n    Write-Error 'panne non terminante'\n", 1))
+ajoute("diagnostic : une erreur non terminante dans le filtre (addendum 2)", "$ErrorActionPreference = 'Stop' dans le filtre : aucun texte ne sort", f"erreur {u['erreur']!r} ; texte {u['texte']!r}",
+       u["erreur"] == "panne non terminante" and not u["texte"])
+
+# ---- addendum 2, D1 : seules les lignes de l'agent
+R = Rapport()
+R.instance("DCS.a")
+agent_ = [DIAG_TETE + "[READYROOM] avec fil", "2026-12-24 10:00:01.000 WARNING READYROOM: [READYROOM] sans fil", "2026-12-24 10:00:02.000 ERROR   READYROOM (12345): [READYROOM] autre fil"]
+R.log("DCS.a", [agent_[0], "2026-12-24 10:00:00.500 INFO    Scripting (Main): joueur [READYROOM]PseudoSeme connecte", agent_[1],
+                "2026-12-24 10:00:01.500 INFO    NET (Main): [READYROOM] PseudoSeme2: bonjour", "[READYROOM] PseudoSeme3 sans date",
+                "2026-12-24 10:00:01.700 INFO    NET (Main): PseudoSeme4 READYROOM (Main): [READYROOM] imite", agent_[2]])
+u = R.lancer()
+j_ = sections(u["texte"]).get("### [READYROOM] lines of dcs.log of DCS.a", [])
+ok = not u["erreur"] and j_ == agent_ + ["[4 lines of another form left out]"] and "PseudoSeme" not in u["texte"]
+ajoute("diagnostic : seules les lignes de l'agent (addendum 2)", "date, heure, niveau, source READYROOM, [READYROOM : reprises ; un pseudo ou un message qui contient [READYROOM] : jamais repris, compté", f"{j_}", ok)
+
+# ---- addendum 2, D1 : journal sature, borne de temps a presque rien
+R = Rapport()
+R.instance("DCS.a")
+R.log("DCS.a", [DIAG_TETE + "[READYROOM] ANCIENNE-%d" % i for i in range(3000)] + [DIAG_TETE + "[READYROOM] LA-DERNIERE"] + ["2026-12-24 10:00:00.000 INFO    autre ligne"] * 50)
+u = R.lancer(mode="lignes", log=R.chemin("DCS.a", "Logs", "dcs.log"), duree_s=0)
+t_ = u["texte"] if isinstance(u["texte"], list) else []
+ok = not u["erreur"] and DIAG_TETE + "[READYROOM] LA-DERNIERE" in t_ and len(t_) <= 3 and any(l.startswith("[search stopped at the time limit") for l in t_)
+ajoute("diagnostic : journal saturé, les plus récentes d'abord (addendum 2)", "borne de temps à 0 s : la dernière ligne de l'agent est dans le rapport, pas les vieilles à sa place, et la coupe est dite", f"{u['erreur'] or t_[:4]}", ok)
+
+# ---- les versions : 1.10.0 est plus neuve que 1.9.0
+u = R.lancer(mode="versions")
+ajoute("diagnostic : 1.10.0 vue plus neuve que 1.9.0", "mise à jour (System.Version et la décision) : installer, jamais le retour à 1.9.0 ; assistant (Compare-Versions) : 1",
+       f"{ {k: v for k, v in u.items() if k != 'texte'} }", u.get("ordre") == 1 and u.get("maj") == "installer" and u.get("retour") == "a-jour" and u.get("assistant") == 1)
 
 # ================================================================== le tableau
 for s in SERVEURS:

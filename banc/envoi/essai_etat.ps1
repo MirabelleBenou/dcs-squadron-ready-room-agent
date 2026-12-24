@@ -104,6 +104,77 @@ Note-Cas 'json' 'forme' $j ('[{"cle":"DCS.a","nom":"a\"b\\c' + [char]0xE9 + '","
 Note-Cas 'json' 'vide' (ConvertTo-EtatInstancesJson -Releve @()) '[]'
 Note-Cas 'json' 'substitution non coupee' (Limit-EtatTexte -Texte (('x' * 99) + [char]0xD83D + [char]0xDE00)).Length 99
 
+# ---- la cause d'un etat inconnu (1.10.0)
+$script:EtatRelectureMs = 1
+$u = New-Object System.Text.UTF8Encoding($false)
+$script:n = 0
+function Instance-Cause {
+    # une instance neuve ; $Fichiers : des @(nom, noyau ou ligne H entiere, age en s) ; $Erreur : le texte de erreur.txt
+    param([object[]]$Fichiers = @(), [string]$Erreur = '', [string]$Lien = '')
+    $script:n++
+    $i = Join-Path $Dossier ('cause' + $script:n)
+    $rr = [System.IO.Path]::Combine($i, 'Logs', 'ReadyRoom')
+    $et = Join-Path $rr 'etat'
+    $null = [System.IO.Directory]::CreateDirectory($rr)
+    if ($Lien -eq 'etat') { $null = New-Item -ItemType SymbolicLink -Path $et -Target (Join-Path $Dossier 'nulle-part') }
+    else { $null = [System.IO.Directory]::CreateDirectory($et) }
+    if ($Erreur.Length -gt 0) { [System.IO.File]::WriteAllText((Join-Path $et 'erreur.txt'), $Erreur, $u) }
+    foreach ($f in $Fichiers) {
+        $h = [string]$f[1]
+        if ($h -notmatch "`t") { $h = "H`trrlog`t6`t" + $h + "`tM`tC`t1`t0`tx`tr`t1" }
+        $c = Join-Path $rr $f[0]
+        [System.IO.File]::WriteAllText($c, $h + "`nF`tx`t1`tfin`t`t`n", $u)
+        [System.IO.File]::SetLastWriteTimeUtc($c, $now.AddSeconds(-$f[2]))
+    }
+    return $i
+}
+function Erreur-Ligne { param([double]$Age, [string]$Etape = 'ouverture') return (@('RRERREUR', '1', (Format-EtatDate -Date $now.AddSeconds(-$Age)), '1.10.0', $Etape, 'un message', 'fin') -join "`t") + "`n" }
+function Cause { param($I, [string]$V = 'tenu', $L = $null) $script:EtatNoyaux = @{}; return (Get-EtatCause -Instance $I -Verrou $V -Ligne $L -Maintenant $now) }
+$vieux = @(, @('rr_a.rrlog', '1.7.1', 100))
+Note-Cas 'cause' 'rien a dire' (Cause (Instance-Cause)) 'sans-fichier'
+Note-Cas 'cause' 'lien' (Cause (Instance-Cause -Lien 'etat')) 'dossier'
+Note-Cas 'cause' 'illisible' (Cause (Instance-Cause) 'illisible') 'illisible'
+Note-Cas 'cause' 'erreur du hook' (Cause (Instance-Cause -Erreur (Erreur-Ligne 0))) 'erreur-hook'
+Note-Cas 'cause' 'fige' (Cause (Instance-Cause) 'tenu' (Ligne 'en-cours' 121)) 'fige'
+Note-Cas 'cause' 'fige en pause' (Cause (Instance-Cause) 'tenu' (Ligne 'en-pause' 3600)) 'fige'
+Note-Cas 'cause' 'noyau 1.7.1' (Cause (Instance-Cause -Fichiers $vieux)) 'attend-mission'
+Note-Cas 'cause' 'lien avant illisible' (Cause (Instance-Cause -Lien 'etat') 'illisible') 'dossier'
+Note-Cas 'cause' 'illisible avant erreur' (Cause (Instance-Cause -Erreur (Erreur-Ligne 0)) 'illisible') 'illisible'
+Note-Cas 'cause' 'erreur avant fige' (Cause (Instance-Cause -Erreur (Erreur-Ligne 0)) 'tenu' (Ligne 'en-cours' 500)) 'erreur-hook'
+Note-Cas 'cause' 'fige avant attend-mission' (Cause (Instance-Cause -Fichiers $vieux) 'tenu' (Ligne 'en-cours' 500)) 'fige'
+Note-Cas 'cause' 'erreur avant attend-mission' (Cause (Instance-Cause -Fichiers $vieux -Erreur (Erreur-Ligne 0))) 'erreur-hook'
+Note-Cas 'cause' 'erreur de 180 s' (Cause (Instance-Cause -Erreur (Erreur-Ligne 180))) 'erreur-hook'
+Note-Cas 'cause' 'erreur de 181 s' (Cause (Instance-Cause -Erreur (Erreur-Ligne 181))) 'sans-fichier'
+Note-Cas 'cause' 'erreur du futur 60 s' (Cause (Instance-Cause -Erreur (Erreur-Ligne -60))) 'erreur-hook'
+Note-Cas 'cause' 'erreur du futur 61 s' (Cause (Instance-Cause -Erreur (Erreur-Ligne -61))) 'sans-fichier'
+foreach ($etape in 'dossier', 'pause', 'joueurs', 'mission', 'ouverture', 'ecriture', 'fermeture') {
+    Note-Cas 'cause' ('etape ' + $etape) (Cause (Instance-Cause -Erreur (Erreur-Ligne 0 $etape))) 'erreur-hook'
+}
+$bonneE = (Erreur-Ligne 0).TrimEnd("`n").Split([char]9)
+foreach ($mod in @(@(0, 'RRETAT'), @(1, '2'), @(2, 'hier'), @(4, 'autre'), @(6, 'fi'))) {
+    $l = $bonneE.Clone(); $l[$mod[0]] = $mod[1]
+    Note-Cas 'cause' ('erreur hors forme ' + $mod[0]) (Cause (Instance-Cause -Erreur ($l -join "`t"))) 'sans-fichier'
+}
+Note-Cas 'cause' 'erreur coupee' (Cause (Instance-Cause -Erreur ($bonneE[0..5] -join "`t"))) 'sans-fichier'
+Note-Cas 'cause' 'mission-arretee vieille' (Cause (Instance-Cause) 'tenu' (Ligne 'mission-arretee' 500)) 'sans-fichier'
+Note-Cas 'cause' 'en cours de 120 s' (Cause (Instance-Cause) 'tenu' (Ligne 'en-cours' 120)) 'sans-fichier'
+Note-Cas 'cause' 'noyau 1.8.0' (Cause (Instance-Cause -Fichiers @(, @('rr_a.rrlog', '1.8.0', 1)))) 'sans-fichier'
+Note-Cas 'cause' 'noyau 1.10.0, compare en version' (Cause (Instance-Cause -Fichiers @(, @('rr_a.rrlog', '1.10.0', 1)))) 'sans-fichier'
+Note-Cas 'cause' 'le dernier ecrit est recent' (Cause (Instance-Cause -Fichiers @(@('rr_z.rrlog', '1.7.1', 500), @('rr_a.rrlog', '1.9.0', 10)))) 'sans-fichier'
+Note-Cas 'cause' 'le dernier ecrit est ancien' (Cause (Instance-Cause -Fichiers @(@('rr_a.rrlog', '1.9.0', 500), @('rr_z.rrlog', '1.0.0', 10)))) 'attend-mission'
+Note-Cas 'cause' 'sans ligne H' (Cause (Instance-Cause -Fichiers @(, @('rr_a.rrlog', "X`ty", 1)))) 'sans-fichier'
+Note-Cas 'cause' 'H hors forme' (Cause (Instance-Cause -Fichiers @(, @('rr_a.rrlog', "H`trrlog`t6`tabc`tM", 1)))) 'sans-fichier'
+$inst = Instance-Cause -Fichiers $vieux
+$script:EtatNoyaux = @{}
+$a1 = Get-EtatNoyau -Instance $inst
+[System.IO.File]::WriteAllText([System.IO.Path]::Combine($inst, 'Logs', 'ReadyRoom', 'rr_a.rrlog'), "H`trrlog`t6`t1.9.0`tM`n", $u)
+Note-Cas 'cause' 'le .rrlog est lu une fois par passage' ($a1 + ' ' + (Get-EtatNoyau -Instance $inst)) '1.7.1 1.7.1'
+$jc = ConvertTo-EtatInstancesJson -Releve @(
+    [pscustomobject]@{ Cle = 'a'; Nom = $null; Etat = 'inconnu'; Depuis = $null; Mission = $null; Joueurs = $null; Cause = 'fige' },
+    [pscustomobject]@{ Cle = 'b'; Nom = $null; Etat = 'en-cours'; Depuis = $null; Mission = $null; Joueurs = $null; Cause = 'fige' })
+Note-Cas 'cause' 'la cle seulement pour inconnu' $jc '[{"cle":"a","nom":null,"etat":"inconnu","depuis":null,"mission":null,"joueurs":null,"cause":"fige"},{"cle":"b","nom":null,"etat":"en-cours","depuis":null,"mission":null,"joueurs":null}]'
+$script:EtatRelectureMs = 100
+
 # ---- le nom : rien du calque ne reste
 $inst = Join-Path $Dossier 'inst'
 $null = [System.IO.Directory]::CreateDirectory((Join-Path $inst 'Config'))

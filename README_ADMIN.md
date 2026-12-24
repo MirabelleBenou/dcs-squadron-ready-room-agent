@@ -1,4 +1,4 @@
-# Ready Room server agent — v1.9.0 — administrator's guide
+# Ready Room server agent — v1.10.0 — administrator's guide
 
 *[Version française](README_ADMIN.fr.md)*
 
@@ -27,7 +27,7 @@ The assistant is a small Windows window. It shows the state of each piece (the a
 
 **What the assistant shows of the settings it takes over** (from 1.3.1). The "Token" field stays empty on purpose: empty means "keep the current one". Under it, a line says which token is in place, without hovering: *Token in place: ••••••••a7Kq — leave the field empty to keep it*. The token is masked: eight dots, then its **last 4 characters only if it has 12 or more** (otherwise eight dots alone); never its length, never its start. The **Show** button, at the right of the field, shows the token in place in clear on that line, and what you typed in the field; a second click hides them again, and so does every refresh, a change of language and closing the window (the shown state is written nowhere); while the token is shown, the field and the small window offer neither Ctrl+C nor a context menu (a convenience, not a guarantee). The **Current settings** button (in the row of the update buttons) opens a small read-only window: the path of the configuration file the assistant read and each key present in it (`adresse`, `jeton` masked, with its own **Show** button, `dossier`, `saved_games`, `purge_jours`, `stable_min`, `borne_extinction_s`, `maj_mode`, `maj_pilotage`, from 1.9.0 `ordres`, `etat` and `pilotage_serveur`, and from 1.4.0 `bg_actif`, `bg_dossier`, `bg_coalition`, `bg_psql`), a missing key saying its default; without a readable configuration it says why. The tooltips of the "Upload" line give the same facts, with the token masked. The saved diagnostics do not change: the token never appears in them, not even masked.
 
-If in doubt: click **Save diagnostics** and **attach the file** `diagnostic_<date>.txt` written next to the package (the window gives its path) to your report to the project. **The token never appears in it.** Without the window, the command `powershell.exe -NoProfile -ExecutionPolicy Bypass -File assistant\assistant.ps1 -Diagnostic` prints the same text.
+If in doubt: click **Save diagnostics** and **attach the file** `diagnostic_<date>.txt` written next to the package (the window gives its path) to your report to the project. **The token never appears in it.** From 1.10.0 the file ends with the agent's diagnostic report, and the window then offers to send that report to your Ready Room (§10). Without the window, the command `powershell.exe -NoProfile -ExecutionPolicy Bypass -File assistant\assistant.ps1 -Diagnostic` prints the assistant's part of that text, without the report, and sends nothing.
 
 If the assistant finds no instance, it says which folder it looked in; attach the diagnostics to your report to the project.
 
@@ -113,7 +113,7 @@ The agent itself sends nothing. The upload is **a separate script**, `envoi\read
 - **a file in which no player connected is not sent**;
 - next to each processed file, it puts **a small marker** (one line of text): `.envoye` (received), `.sansjoueur` (skipped), `.refuse` (the Ready Room refused it: it is not sent again);
 - an upload that fails (network, Ready Room outage) is not marked: the file is sent again at the next pass;
-- it writes these markers (in `Logs\ReadyRoom\`), its log, its lock and the signal `readyroom_envoi.ceder` (next to itself), and the `etat` folder of §10. **No elevation of rights, no module to install. The only other network calls are the optional, off-by-default update check of §8 (a `GET` on your Ready Room, and a download from the project's GitHub releases only if you allow it), the optional, off-by-default Battleground layer of §9 (a `POST` on your Ready Room for the layer, and one per picture it asks for) and, unless you switch them off, the exchanges of §10: the server's state (a `POST`) and a waiting call that fetches the Ready Room's commands (a `GET`, and a `POST` for the result of each command).** The token is written only once, in its configuration, and never in the log.
+- it writes these markers (in `Logs\ReadyRoom\`), its log, its lock and the signal `readyroom_envoi.ceder` (next to itself), and the `etat` folder of §10. **No elevation of rights, no module to install. The only other network calls are the optional, off-by-default update check of §8 (a `GET` on your Ready Room, and a download from the project's GitHub releases only if you allow it), the optional, off-by-default Battleground layer of §9 (a `POST` on your Ready Room for the layer, and one per picture it asks for) and, unless you switch them off, the exchanges of §10: the server's state (a `POST`) and a waiting call that fetches the Ready Room's commands (a `GET`, and a `POST` for the result of each command), plus one `POST` of the diagnostic report when it is asked for.** The token is written only once, in its configuration, and never in the log.
 
 The log names the instance on each line (`Instance\file`). You can install or update the agent while DCS is running: the assistant then says that the new agent will be loaded at the next DCS start and that the running mission keeps its agent version.
 
@@ -182,15 +182,34 @@ This chapter applies as soon as the upload script of §7 is installed. **Reading
 
 **What is sent by default**
 - the finished **recordings** (§7);
-- the **state** of each DCS instance the agent is installed in: the name of its folder, the server's name (from `Config\serverSettings.lua`), the state (running, paused, no mission, DCS stopped or unknown), since when, the mission's name, the **number of players** and the time of the reading;
+- the **state** of each DCS instance the agent is installed in: the name of its folder, the server's name (from `Config\serverSettings.lua`), the state (running, paused, no mission, DCS stopped or unknown) and, when it is unknown, why, since when, the mission's name, the **number of players** and the time of the reading;
 - the **version** of the agent, with your two update settings (§8);
-- for each command of the Ready Room, its result: a status, a short detail and the version.
+- for each command of the Ready Room, its result: a status, a short detail and the version;
+- **only when asked for**, a diagnostic report (below).
 
-**The recordings contain the players' names and DCS identifiers (UCIDs).** The server's state and the answers to commands never carry players' names, UCIDs, addresses, passwords or paths. The token is only used to authenticate.
+**The recordings contain the players' names and DCS identifiers (UCIDs).** The server's state and the results of commands never carry players' names, UCIDs, addresses, passwords or paths. The token is only used to authenticate.
 
-**The three commands, and only these.** The Ready Room can ask to: send the recordings now (`rrlog`), check for an update (`agent-maj`, with your settings: it installs nothing you do not already allow), give the version (`agent-version`). Any other request is refused.
+**The four commands, and only these.** The Ready Room can ask to: send the recordings now (`rrlog`), check for an update (`agent-maj`, with your settings: it installs nothing you do not already allow), give the version (`agent-version`), send a diagnostic report (`diagnostic`, from 1.10.0). Any other request is refused.
 
 **The task now runs almost all the time.** After its pass, the script waits for commands (a waiting `GET` to your Ready Room, never a port opened on your side) until 4 min 30 s after its start, then the 5-minute task takes over again. The upload at Windows shutdown and the assistant's "Run a pass" take over from it within seconds when the script is waiting for a command: they put the small file `readyroom_envoi.ceder` next to the script, and the channel closes. During a pass or a command, shutdown and the assistant wait 15 s at most, then give up. For the state, the script creates `<instance>\Logs\ReadyRoom\etat\` (never through a link or a junction); the hook, which has no network access, writes `etat.txt` there. After an update, an instance may read "unknown" until its next mission.
+
+**The diagnostic report** (from 1.10.0). A read-only text, in English, to troubleshoot a server that is hard to reach. It leaves the server only when it is asked for: by the `diagnostic` command (`"ordres": false` turns it off), or with **Save diagnostics** in the assistant, which adds the report to its file and then asks whether to send it as well (**No** is preselected; only the report is sent, not the rest of the file; `"ordres": false` does not affect the assistant). It is sent with your token, 256 KiB at most (the oldest log lines are cut first).
+
+- **What it contains:** the versions (package, upload script, Windows, PowerShell); your upload settings without the token; the scheduled task; the last 300 lines of `readyroom_envoi.log`; and, for each instance with the agent: its state and cause, `etat.txt`, `erreur.txt`, `api.txt`, whether DCS holds `dcs.log` and when it was last written, the lines of `dcs.log` written by the agent (the first 20 and the last 80), the 40 most recent files of `Logs\ReadyRoom` (name, size, date) and the agent version of the last recording.
+- **What it never contains:** the rest of `dcs.log`, the content of a recording (beyond that agent version), the token, passwords, UCIDs, IP addresses, account or machine names. A filter replaces them with `[masque]` on the finished text; if the filter fails, the report is neither sent nor written. Mission and instance names can appear.
+
+**An unknown state says why** (from 1.10.0):
+
+| Cause | What it means |
+|---|---|
+| `attend-mission` | the instance still runs an older agent: it waits for its next mission |
+| `erreur-hook` | the agent inside DCS cannot write the state (see `erreur.txt`) |
+| `fige` | DCS is running and has not given its state for more than 2 minutes |
+| `dossier` | the state folder is refused (link or junction) |
+| `illisible` | `dcs.log` cannot be read |
+| `sans-fichier` | DCS is running, no state has been written, and there is nothing more to say |
+
+**`erreur.txt` and `api.txt`** (from 1.10.0), in `Logs\ReadyRoom\etat\`. When the agent inside DCS fails to write the state, it writes why in `erreur.txt` (one line: time, agent version, step, message), tries again every minute, and removes the file once it succeeds. At each mission start it also writes `api.txt`, one line saying which DCS server functions exist on your server; it calls none of them for that.
 
 **Switching off.** In `readyroom_envoi.json`: `"ordres": false` for the commands, `"etat": false` for the state (the `etat` folder is then removed at the next pass). A missing key is `true`; a value that is neither `true` nor `false` is `false`. A choice already written is kept, and the assistant does not touch it. The recordings and the update keep their own settings (§7, §8).
 

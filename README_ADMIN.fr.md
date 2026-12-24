@@ -1,4 +1,4 @@
-# Agent serveur Ready Room — v1.9.0 — notice pour l'administrateur
+# Agent serveur Ready Room — v1.10.0 — notice pour l'administrateur
 
 *[English version](README_ADMIN.md)*
 
@@ -27,7 +27,7 @@ L'assistant est une petite fenêtre Windows. Elle montre l'état de chaque pièc
 
 **Ce que l'assistant montre des réglages qu'il reprend** (à partir de la 1.3.1). Le champ « Jeton » reste vide exprès : vide veut dire « garder l'actuel ». Dessous, une ligne dit quel jeton est en place, sans survol : *Jeton en place : ••••••••a7Kq — laissez le champ vide pour le garder*. Le jeton est masqué : huit puces, puis ses **4 derniers caractères seulement s'il en compte 12 ou plus** (sinon huit puces seules) ; jamais sa longueur, jamais son début. Le bouton **Afficher**, à droite du champ, montre le jeton en place en clair sur cette ligne, et ce que vous avez saisi dans le champ ; un second clic les masque de nouveau, comme chaque actualisation, un changement de langue et la fermeture de la fenêtre (l'état « affiché » n'est écrit nulle part) ; tant que le jeton est montré, le champ et la petite fenêtre n'offrent ni Ctrl+C ni menu contextuel (un confort, pas une garantie). Le bouton **Réglages en place** (dans la rangée des boutons de mise à jour) ouvre une petite fenêtre en lecture seule : le chemin du fichier de configuration que l'assistant a lu et chaque clé qui s'y trouve (`adresse`, `jeton` masqué, avec son propre bouton **Afficher**, `dossier`, `saved_games`, `purge_jours`, `stable_min`, `borne_extinction_s`, `maj_mode`, `maj_pilotage`, depuis la 1.9.0 `ordres`, `etat` et `pilotage_serveur`, et depuis la 1.4.0 `bg_actif`, `bg_dossier`, `bg_coalition`, `bg_psql`), une clé absente disant sa valeur par défaut ; sans configuration lisible, elle dit pourquoi. Les infobulles de la ligne « Envoi » donnent les mêmes faits, le jeton masqué. Le diagnostic enregistré ne change pas : le jeton n'y figure jamais, même masqué.
 
-En cas de doute : cliquez sur **Enregistrer le diagnostic** et **joignez le fichier** `diagnostic_<date>.txt` écrit à côté du paquet (la fenêtre en donne le chemin) à votre signalement au projet. **Le jeton n'y figure jamais.** Sans fenêtre, la commande `powershell.exe -NoProfile -ExecutionPolicy Bypass -File assistant\assistant.ps1 -Diagnostic` imprime le même texte.
+En cas de doute : cliquez sur **Enregistrer le diagnostic** et **joignez le fichier** `diagnostic_<date>.txt` écrit à côté du paquet (la fenêtre en donne le chemin) à votre signalement au projet. **Le jeton n'y figure jamais.** À partir de la 1.10.0, le fichier se termine par le rapport de diagnostic de l'agent, et la fenêtre propose ensuite d'envoyer ce rapport à votre Ready Room (§10). Sans fenêtre, la commande `powershell.exe -NoProfile -ExecutionPolicy Bypass -File assistant\assistant.ps1 -Diagnostic` imprime la partie de l'assistant, sans le rapport, et n'envoie rien.
 
 Si l'assistant ne trouve aucune instance, il dit le dossier où il a cherché ; joignez le diagnostic à votre signalement au projet.
 
@@ -113,7 +113,7 @@ L'agent, lui, n'envoie rien. L'envoi est **un script à part**, `envoi\readyroom
 - **un fichier où aucun joueur ne s'est connecté ne part pas** ;
 - à côté de chaque fichier traité, il pose **un petit marqueur** (une ligne de texte) : `.envoye` (reçu), `.sansjoueur` (écarté), `.refuse` (la Ready Room l'a refusé : il ne repart plus) ;
 - un envoi qui échoue (réseau, panne de la Ready Room) n'est pas marqué : le fichier repart à la passe suivante ;
-- il écrit ces marqueurs (dans `Logs\ReadyRoom\`), son journal, son verrou et le signal `readyroom_envoi.ceder` (à côté de lui), et le dossier `etat` du §10. **Aucune élévation de droits, aucun module à installer. Les seuls autres appels réseau sont la vérification de mise à jour du §8, facultative et éteinte par défaut (un `GET` vers votre Ready Room, et un téléchargement depuis les releases GitHub du projet seulement si vous l'autorisez), le calque Battleground du §9, facultatif et éteint par défaut (un `POST` vers votre Ready Room pour le calque, et un par image qu'elle demande) et, sauf si vous les coupez, les échanges du §10 : l'état du serveur (un `POST`) et un appel d'attente qui va chercher les commandes de la Ready Room (un `GET`, et un `POST` pour le résultat de chaque commande).** Le jeton n'est écrit qu'une fois, dans sa configuration, et jamais dans le journal.
+- il écrit ces marqueurs (dans `Logs\ReadyRoom\`), son journal, son verrou et le signal `readyroom_envoi.ceder` (à côté de lui), et le dossier `etat` du §10. **Aucune élévation de droits, aucun module à installer. Les seuls autres appels réseau sont la vérification de mise à jour du §8, facultative et éteinte par défaut (un `GET` vers votre Ready Room, et un téléchargement depuis les releases GitHub du projet seulement si vous l'autorisez), le calque Battleground du §9, facultatif et éteint par défaut (un `POST` vers votre Ready Room pour le calque, et un par image qu'elle demande) et, sauf si vous les coupez, les échanges du §10 : l'état du serveur (un `POST`) et un appel d'attente qui va chercher les commandes de la Ready Room (un `GET`, et un `POST` pour le résultat de chaque commande), plus un `POST` du rapport de diagnostic quand il est demandé.** Le jeton n'est écrit qu'une fois, dans sa configuration, et jamais dans le journal.
 
 Le journal nomme l'instance sur chaque ligne (`Instance\fichier`). On peut installer ou mettre à jour l'agent pendant que DCS tourne : l'assistant dit alors que le nouvel agent sera chargé au prochain démarrage de DCS et que la mission en cours garde sa version d'agent.
 
@@ -182,15 +182,34 @@ Ce chapitre vaut dès que le script d'envoi du §7 est installé. **Lire est per
 
 **Ce qui part de base**
 - les **enregistrements** terminés (§7) ;
-- l'**état** de chaque instance DCS où l'agent est installé : le nom de son dossier, le nom du serveur (lu dans `Config\serverSettings.lua`), l'état (en cours, en pause, sans mission, DCS arrêté ou inconnu), depuis quand, le nom de la mission, le **nombre de joueurs** et l'heure du relevé ;
+- l'**état** de chaque instance DCS où l'agent est installé : le nom de son dossier, le nom du serveur (lu dans `Config\serverSettings.lua`), l'état (en cours, en pause, sans mission, DCS arrêté ou inconnu) et, s'il est inconnu, pourquoi, depuis quand, le nom de la mission, le **nombre de joueurs** et l'heure du relevé ;
 - la **version** de l'agent, avec vos deux réglages de mise à jour (§8) ;
-- pour chaque commande de la Ready Room, son résultat : un statut, un court détail et la version.
+- pour chaque commande de la Ready Room, son résultat : un statut, un court détail et la version ;
+- **seulement quand on le demande**, un rapport de diagnostic (ci-dessous).
 
-**Les enregistrements contiennent le nom et l'identifiant DCS (UCID) des joueurs.** L'état du serveur et les réponses aux commandes, eux, ne portent jamais : noms des joueurs, UCID, adresses, mots de passe, chemins. Le jeton ne sert qu'à l'authentification.
+**Les enregistrements contiennent le nom et l'identifiant DCS (UCID) des joueurs.** L'état du serveur et les résultats des commandes, eux, ne portent jamais : noms des joueurs, UCID, adresses, mots de passe, chemins. Le jeton ne sert qu'à l'authentification.
 
-**Les trois commandes, et elles seules.** La Ready Room peut demander : envoyer les enregistrements maintenant (`rrlog`), consulter la mise à jour (`agent-maj`, avec vos réglages : elle n'installe rien que vous n'autorisiez déjà), donner la version (`agent-version`). Toute autre demande est refusée.
+**Les quatre commandes, et elles seules.** La Ready Room peut demander : envoyer les enregistrements maintenant (`rrlog`), consulter la mise à jour (`agent-maj`, avec vos réglages : elle n'installe rien que vous n'autorisiez déjà), donner la version (`agent-version`), envoyer un rapport de diagnostic (`diagnostic`, à partir de la 1.10.0). Toute autre demande est refusée.
 
 **La tâche reste en marche presque en continu.** Après sa passe, le script attend les commandes (un `GET` d'attente vers votre Ready Room, jamais un port ouvert chez vous) jusqu'à 4 min 30 s après son départ, puis la tâche de 5 minutes reprend. L'envoi à l'arrêt de Windows et « Lancer une passe » de l'assistant reprennent la main en quelques secondes quand le script attend une commande : ils posent à côté du script le petit fichier `readyroom_envoi.ceder`, et le canal se ferme. Pendant une passe ou une commande, l'extinction et l'assistant attendent 15 s au plus, puis renoncent. Pour l'état, le script crée `<instance>\Logs\ReadyRoom\etat\` (jamais à travers un lien ou une jonction) ; le hook, sans accès au réseau, y écrit `etat.txt`. Après une mise à jour, une instance peut dire « inconnu » jusqu'à sa mission suivante.
+
+**Le rapport de diagnostic** (à partir de la 1.10.0). Un texte en lecture seule, en anglais, pour dépanner un serveur d'accès difficile. Il ne quitte le serveur que si on le demande : par la commande `diagnostic` (`"ordres": false` la coupe), ou par **Enregistrer le diagnostic** dans l'assistant, qui ajoute le rapport à son fichier puis demande s'il faut aussi l'envoyer (**Non** est présélectionné ; seul le rapport part, pas le reste du fichier ; `"ordres": false` ne concerne pas l'assistant). Il part avec votre jeton, 256 Kio au plus (les plus vieilles lignes de journal sont coupées d'abord).
+
+- **Ce qu'il contient :** les versions (paquet, script d'envoi, Windows, PowerShell) ; vos réglages d'envoi sans le jeton ; la tâche planifiée ; les 300 dernières lignes de `readyroom_envoi.log` ; et, pour chaque instance où l'agent est installé : son état et sa cause, `etat.txt`, `erreur.txt`, `api.txt`, si DCS tient `dcs.log` et quand il a été écrit, les lignes de `dcs.log` écrites par l'agent (les 20 premières et les 80 dernières), les 40 fichiers les plus récents de `Logs\ReadyRoom` (nom, taille, date) et la version de l'agent du dernier enregistrement.
+- **Ce qu'il ne contient jamais :** le reste de `dcs.log`, le contenu d'un enregistrement (hors cette version de l'agent), le jeton, les mots de passe, les UCID, les adresses IP, les noms de compte ou de machine. Un filtre les remplace par `[masque]` sur le texte fini ; si le filtre échoue, le rapport n'est ni envoyé ni écrit. Les noms de mission et d'instance peuvent y figurer.
+
+**Un état inconnu dit pourquoi** (à partir de la 1.10.0) :
+
+| Cause | Ce que ça veut dire |
+|---|---|
+| `attend-mission` | l'instance tourne encore avec un agent plus ancien : il attend sa prochaine mission |
+| `erreur-hook` | l'agent dans DCS n'arrive pas à écrire l'état (voir `erreur.txt`) |
+| `fige` | DCS tourne et n'a pas donné son état depuis plus de 2 minutes |
+| `dossier` | le dossier d'état est refusé (lien ou jonction) |
+| `illisible` | `dcs.log` ne se lit pas |
+| `sans-fichier` | DCS tourne, aucun état n'a été écrit, et il n'y a rien de plus à dire |
+
+**`erreur.txt` et `api.txt`** (à partir de la 1.10.0), dans `Logs\ReadyRoom\etat\`. Quand l'agent dans DCS n'arrive pas à écrire l'état, il écrit pourquoi dans `erreur.txt` (une ligne : heure, version de l'agent, étape, message), réessaie chaque minute, et retire le fichier dès qu'il y arrive. À chaque début de mission, il écrit aussi `api.txt`, une ligne qui dit quelles fonctions serveur de DCS existent chez vous ; il n'en appelle aucune pour cela.
 
 **Couper.** Dans `readyroom_envoi.json` : `"ordres": false` pour les commandes, `"etat": false` pour l'état (le dossier `etat` est alors retiré à la passe suivante). Une clé absente vaut `true` ; une valeur qui n'est ni `true` ni `false` vaut `false`. Un choix déjà écrit est gardé, et l'assistant n'y touche pas. Les enregistrements et la mise à jour gardent leurs propres réglages (§7, §8).
 

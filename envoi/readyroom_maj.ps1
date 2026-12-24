@@ -688,7 +688,7 @@ function Test-EtatLien {
 
 function Remove-EtatDossier {
     param([string]$Instance)
-    # <instance>\Logs\ReadyRoom\etat : etat.txt, puis le dossier s'il est vide ; rien s'ils n'existent pas, rien a travers un lien ou une jonction
+    # <instance>\Logs\ReadyRoom\etat : etat.txt, erreur.txt et api.txt (1.10.0), puis le dossier s'il est vide ; rien s'ils n'existent pas, rien a travers un lien ou une jonction
     $p = $Instance
     if (Test-EtatLien -Chemin $p) { return }
     foreach ($s in 'Logs', 'ReadyRoom', 'etat') {
@@ -696,8 +696,10 @@ function Remove-EtatDossier {
         if (Test-EtatLien -Chemin $p) { return }
     }
     if (-not [System.IO.Directory]::Exists($p)) { return }
-    $f = [System.IO.Path]::Combine($p, 'etat.txt')
-    if ([System.IO.File]::Exists($f)) { [System.IO.File]::Delete($f) }
+    foreach ($nom in 'etat.txt', 'erreur.txt', 'api.txt') {
+        $f = [System.IO.Path]::Combine($p, $nom)
+        if ([System.IO.File]::Exists($f)) { [System.IO.File]::Delete($f) }
+    }
     if (@([System.IO.Directory]::GetFileSystemEntries($p)).Count -eq 0) { [System.IO.Directory]::Delete($p) }
 }
 

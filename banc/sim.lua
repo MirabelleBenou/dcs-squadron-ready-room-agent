@@ -12,6 +12,10 @@
 local M = {}
 local cur = nil                         -- mission courante : les doublures du hook s'y referent
 
+local function dans_fenetre(f)
+  return f ~= nil and cur ~= nil and cur.real >= f[1] and cur.real < f[2]
+end
+
 local specs = setmetatable({}, { __mode = "k" })
 
 -- ------------------------------------------------------------------ objets
@@ -281,7 +285,7 @@ function M.new_mission(o)
     duration = o.duration or 3600, opts = o,
     bridge_fail_from = o.bridge_fail_from, stall = o.stall, pont = o.pont or "decale",
     -- compteurs du banc
-    last_read_t = 0, last_handler_t = 0, last_bridge_ok_t = 0, pauses_lues = 0, listes_lues = 0, life0_nil_sol = 0, desc_life_sol = 0, getheight_calls = 0,
+    last_read_t = 0, last_handler_t = 0, last_bridge_ok_t = 0, pauses_lues = 0, listes_lues = 0, modele_lues = 0, life0_nil_sol = 0, desc_life_sol = 0, getheight_calls = 0,
     parties_reel = {}, releve_calls = 0, releve_max_lines = 0, releve_full = 0, bridge_calls = 0,
   }, Sim)
   sim.ME, sim.MS = new_mission_env(sim)
@@ -302,7 +306,13 @@ HE.os = setmetatable({ clock = function() return 0 end }, { __index = os })
 
 HE.DCS = {
   getRealTime = function() return cur.real end,            -- temps reel = temps de mission, sauf pendant une pause (o.pause = { de, a } en temps reel)
-  getModelTime = function() return cur.now end,
+  getModelTime = function()
+    cur.modele_lues = cur.modele_lues + 1
+    if cur.opts.modele_erreur and cur.real >= cur.opts.modele_erreur[1] and cur.real < cur.opts.modele_erreur[2] then
+      error("getModelTime en panne (doublure)")
+    end
+    return cur.now
+  end,
   getMissionName = function() return cur.mission_name end,
   getPause = function()
     cur.pauses_lues = cur.pauses_lues + 1
@@ -352,6 +362,7 @@ HE.lfs = {
   mkdir = function(p) os.execute("mkdir -p '" .. p .. "'") return true end,
   -- v1.8.0 : le mode seul ("directory", "file" ou nil), sans lancer de processus (lire un dossier rend EISDIR, 21)
   attributes = function(p)
+    if cur and dans_fenetre(cur.opts.dossier_erreur) then error("lfs.attributes en panne (doublure)") end
     local f = io.open(p, "rb")
     if not f then return nil end
     local _, _, code = f:read(1)
@@ -362,9 +373,33 @@ HE.lfs = {
 }
 -- v1.8.0 : le temps reel de chaque ouverture reussie de etat.txt en ecriture (0 au chargement)
 M.etat_ecritures = {}
+-- v1.10.0 : le temps reel de chaque tentative d'ouverture de etat.txt et de erreur.txt en ecriture ; les pannes de l'ecriture de
+-- l'etat, chacune sur une fenetre { de, a } de temps reel de la mission : ouverture_erreur, ecriture_erreur, fermeture_erreur,
+-- erreur_refusee (erreur.txt ne s'ouvre pas non plus) ; M.muet : write et close ne rendent rien
+M.etat_tentatives, M.erreur_ecritures, M.muet = {}, {}, false
+M.sim_lues, M.appels_interdits = 0, 0
 HE.io = setmetatable({ open = function(p, mode)
+  local etat = mode == "wb" and p:find("etat.txt", 1, true) ~= nil
+  local erreur = mode == "wb" and p:find("erreur.txt", 1, true) ~= nil
+  local quand = string.format("%g", cur and cur.real or 0)
+  local o = cur and cur.opts or {}
+  if etat then M.etat_tentatives[#M.etat_tentatives + 1] = quand end
+  if etat and dans_fenetre(o.ouverture_erreur) then return nil, p .. ": " .. (o.message or "Permission denied (doublure)"), 13 end
+  if erreur and dans_fenetre(o.erreur_refusee) then return nil, p .. ": Permission denied (doublure)", 13 end
   local f, e = io.open(p, mode)
-  if f and mode == "wb" and p:find("etat.txt", 1, true) then M.etat_ecritures[#M.etat_ecritures + 1] = string.format("%g", cur and cur.real or 0) end
+  if not f then return f, e end
+  if erreur then M.erreur_ecritures[#M.erreur_ecritures + 1] = quand end
+  if not etat then return f, e end
+  M.etat_ecritures[#M.etat_ecritures + 1] = quand
+  if M.muet then
+    return { write = function(_, s) f:write(s) end, close = function() f:close() end }
+  end
+  if dans_fenetre(o.ecriture_erreur) then
+    return { write = function() return nil, o.message or "No space left on device (doublure)", 28 end, close = function() return f:close() end }
+  end
+  if dans_fenetre(o.fermeture_erreur) then
+    return { write = function(_, s) return f:write(s) end, close = function() f:close() return nil, o.message or "Input/output error (doublure)", 5 end }
+  end
   return f, e
 end }, { __index = io })
 
@@ -449,6 +484,25 @@ function M.run_mission(sim)
   end)
   local ai = 1
   local cb = M.cb
+  local get_pause = HE.DCS.getPause
+  if sim.opts.pause_absent then HE.DCS.getPause = nil end
+  -- v1.10.0 : la table Sim de l'API (opts.api = "sim_seul", "les_deux" ou "sim_err") ; absente sinon. M.appels_interdits compte les
+  -- appels aux fonctions que l'agent ne doit que nommer (etat\api.txt).
+  local api = sim.opts.api
+  if api then
+    local function interdite() M.appels_interdits = M.appels_interdits + 1 end
+    local vraie = get_pause
+    HE.Sim = { exitProcess = interdite, getPause = function()
+      M.sim_lues = M.sim_lues + 1
+      if api == "sim_err" then error("Sim.getPause en panne (doublure)") end
+      return cur.en_pause == true
+    end }
+    if api == "sim_seul" then HE.DCS.getPause = nil end
+    if api == "les_deux" then
+      HE.DCS.getPause = function() cur.pauses_lues = cur.pauses_lues + 1 return vraie() and false end       -- un DCS.getPause qui mentirait
+      HE.net.load_mission, HE.net.send_chat, HE.DCS.exitProcess = interdite, interdite, interdite
+    end
+  end
   cb.onSimulationStart()
   table.sort(sim.ragenda, function(a, b)
     if a.t ~= b.t then return a.t < b.t end
@@ -484,6 +538,8 @@ function M.run_mission(sim)
     end
   end
   cb.onSimulationStop()
+  HE.DCS.getPause = get_pause
+  HE.Sim, HE.net.load_mission, HE.net.send_chat, HE.DCS.exitProcess = nil, nil, nil, nil
   cur = nil
 end
 

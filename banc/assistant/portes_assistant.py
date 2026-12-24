@@ -1310,6 +1310,130 @@ ajoute("diagnostic", "-Diagnostic sur une installation complète, jeton JETON-DU
 
 srv.arreter()
 
+# ================================================================== diagnostic à distance (1.10.0) : le bouton écrit le fichier suivi du rapport de l'agent, puis propose de l'envoyer (A1, A2)
+DIAG_TITRE = "## Ready Room agent diagnostic"
+DIAG_UCID = "0123456789abcdef0123456789abcdef"
+DIAG_COMPTE, DIAG_MACHINE = "ORDIBANC\\comptesecret", "ORDIBANC"
+DIAG_SECRETS = [JETON, DIAG_UCID, "203.0.113.77", "2001:db8::77", "MotDePasse-Seme-1", "comptesecret", "ORDIBANC"]
+DIAG_SEMIS = f"joueur {DIAG_UCID} depuis 203.0.113.77 et 2001:db8::77, password=MotDePasse-Seme-1, jeton {JETON}, compte comptesecret sur ORDIBANC"
+
+
+def monde_diag(adresse, langue="fr", semis=DIAG_SEMIS, **cfg):
+    mm = Monde(compte=DIAG_COMPTE, langue=langue)
+    mm.monde["machine"]["Machine"] = DIAG_MACHINE
+    mm.hook_en_place()
+    mm.config_paquet(adresse=adresse, **cfg)
+    mm.tache()
+    mm.rrlog("rr_a.rrlog", "envoye", 3 * H)
+    mm.journal(["2026-11-26T01:00:01Z\tperiodique\t" + semis])
+    with open(os.path.join(mm.inst_chemin(), "Logs", "dcs.log"), "a", encoding="utf-8") as f:
+        f.write("2026-11-26 01:00:01.000 INFO    READYROOM (Main): [READYROOM] ligne semee : " + semis + "\n")
+        f.write("2026-11-26 01:00:02.000 INFO    Scripting: hors agent 203.0.113.99 LIGNE-HORS-AGENT\n")
+    mm.ecrire_monde()
+    return mm
+
+
+def geste_diag(mm, reponse):
+    """Le bouton « Enregistrer le diagnostic », la boîte répondue : (ligne(s) de résultat, questions posées, texte du fichier, sortie)."""
+    so, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "diagnostic", "reponse": reponse}]}])
+    obs = so["sorties"][0]["r"]["observations"][0] if so["ok"] else {"resultat": str(so.get("erreur")), "nb_questions": -1}
+    fs = sorted(f for f in os.listdir(mm.paquet) if f.startswith("diagnostic_"))
+    texte = lire(os.path.join(mm.paquet, fs[-1])).decode("utf-8-sig") if fs else ""
+    return obs["resultat"].replace("\r\n", "\n").split("\n"), obs["nb_questions"], texte, so
+
+
+def recus_diag(srv_):
+    return [r for r in srv_.recus if r["chemin"] == "/api/agent/diagnostic"]
+
+
+def partie_rapport(texte):
+    i_ = texte.find(DIAG_TITRE)
+    return texte[i_:] if i_ >= 0 else ""
+
+
+def sans_secret(t_):
+    bas = t_.lower()
+    return [x for x in DIAG_SECRETS if x.lower() in bas]
+
+
+JETONS_A_CHERCHER.add(JETON)
+tables_d = {"fr": ("Diagnostic écrit dans : ", "Rapport envoyé à la Ready Room.", "Rapport non envoyé ({0}). Le fichier reste sur ce serveur."),
+            "en": ("Diagnostics written to: ", "Report sent to the Ready Room.", "Report not sent ({0}). The file stays on this server.")}
+# -- « Non » : le fichier a les deux parties, rien ne part ; « Oui » : le seul rapport part, une fois
+cas = []
+for langue_ in ("fr", "en"):
+    ecrit_, envoye_, _ = tables_d[langue_]
+    sd = serveur(jeton=JETON)
+    md = monde_diag(sd.adresse, langue=langue_)
+    res_, nq, txt, _ = geste_diag(md, "non")
+    rap = partie_rapport(txt)
+    avant_rap = txt[:len(txt) - len(rap)]
+    cas.append((f"{langue_} Non : une question, rien ne part", nq == 1 and not recus_diag(sd) and len(res_) == 1 and res_[0].startswith(ecrit_), f"questions {nq} ; requêtes {len(recus_diag(sd))} ; {res_}"))
+    cas.append((f"{langue_} : le fichier est celui d'aujourd'hui, suivi du rapport", avant_rap.count("Agent (hook)") >= 1 and "ORDIBANC" in avant_rap and "requested by: assistant" in rap and "## Instance DCS.server" in rap, avant_rap[:80]))
+    cas.append((f"{langue_} : aucun secret semé dans le rapport, [masque] à leur place, les seules lignes [READYROOM]", not sans_secret(rap) and "[masque]" in rap and "ligne semee" in rap and "LIGNE-HORS-AGENT" not in rap, str(sans_secret(rap))))
+    for f_ in [f for f in os.listdir(md.paquet) if f.startswith("diagnostic_")]:
+        os.remove(os.path.join(md.paquet, f_))
+    res_, nq, txt, _ = geste_diag(md, "oui")
+    r1 = recus_diag(sd)
+    h1 = r1[0]["entetes"] if r1 else {}
+    corps = r1[0]["brut"].decode("utf-8") if r1 else ""
+    cas.append((f"{langue_} Oui : un POST, le seul rapport (celui du fichier, à l'octet)", len(r1) == 1 and r1[0]["methode"] == "POST" and corps == partie_rapport(txt) and corps.startswith(DIAG_TITRE) and not sans_secret(corps),
+                f"POST {len(r1)} ; corps {len(corps)} car. ; secrets {sans_secret(corps)}"))
+    cas.append((f"{langue_} Oui : les en-têtes du contrat", h1.get("Authorization") == "Bearer " + JETON and h1.get("Content-Type") == "text/plain; charset=utf-8" and h1.get("X-RR-Agent-Origine") == "assistant"
+                and h1.get("X-RR-Agent-Version") == "RRA-V" + VER_PAQUET and "X-RR-Agent-Ordre" not in h1, str({k: v for k, v in h1.items() if k != "Authorization"})))
+    cas.append((f"{langue_} Oui : la ligne du résultat", res_[1:] == [envoye_], str(res_)))
+    sd.arreter()
+ajoute("diagnostic à distance : le fichier et l'envoi (A1, A2)", "le bouton écrit la partie d'aujourd'hui puis le rapport filtré ; « Non » : rien ne part ; « Oui » : un POST /api/agent/diagnostic du seul rapport, origine assistant ; aucun secret semé (dcs.log, readyroom_envoi.log) ni dans le rapport écrit ni dans le rapport envoyé",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# -- les refus et les pannes : une ligne, un seul essai, le fichier reste
+cas = []
+_, _, non_envoye = tables_d["fr"]
+for nom_, reglage, motif_ in (("401", {"statut": 401}, "HTTP 401"), ("404", {"statut": 404}, "HTTP 404"), ("413", {"statut": 413}, "HTTP 413"), ("500", {"statut": 500}, "HTTP 500"),
+                              ("200 sans identifiant", {"statut": 200, "brut": b"{}"}, "HTTP 200"), ("connexion coupée", {"coupe": True}, None)):
+    sd = serveur(jeton=JETON)
+    sd.regler_diagnostics(**reglage)
+    md = monde_diag(sd.adresse)
+    res_, nq, txt, _ = geste_diag(md, "oui")
+    if motif_ is None:
+        ok_l = len(res_) == 2 and re.fullmatch(re.escape(non_envoye).replace(re.escape("{0}"), r"[A-Za-z]+Exception"), res_[1]) is not None
+    else:
+        ok_l = res_[1:] == [non_envoye.replace("{0}", motif_)]
+    cas.append((nom_, ok_l and nq == 1 and len(recus_diag(sd)) == 1 and bool(partie_rapport(txt)) and not sans_secret("\n".join(res_[1:])), f"{res_[1:]} ; POST {len(recus_diag(sd))}"))
+    sd.arreter()
+md = monde_diag(f"http://127.0.0.1:{port_libre()}" + ROUTE)
+res_, nq, txt, _ = geste_diag(md, "oui")
+cas.append(("Ready Room éteinte", nq == 1 and len(res_) == 2 and res_[1].startswith("Rapport non envoyé (") and bool(partie_rapport(txt)), str(res_[1:])))
+ajoute("diagnostic à distance : refus et pannes (A2)", "401, 404, 413, 500, 200 sans identifiant, connexion coupée, Ready Room éteinte : « Rapport non envoyé (motif) », un seul essai, le fichier reste",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# -- quand la question n'est pas posée ; "ordres": false ; un rapport qui ne se fait pas
+cas = []
+for nom_, kw_ in (("sans jeton", {"jeton": None}), ("sans adresse", {"adresse": None}), ("adresse http hors de la machine", {"adresse": "http://ready.example" + ROUTE}),
+                  ("adresse avec identifiants", {"adresse": "https://u:p@ready.example" + ROUTE})):
+    sd = serveur(jeton=JETON)
+    # sans jeton configure, l'assistant ne peut pas le reconnaitre dans un journal : il n'y est pas seme
+    md = monde_diag(sd.adresse, semis=DIAG_SEMIS.replace(", jeton " + JETON, "") if kw_.get("jeton", JETON) is None else DIAG_SEMIS)
+    md.config_paquet(**{**{"adresse": sd.adresse}, **kw_})
+    res_, nq, txt, _ = geste_diag(md, "oui")
+    cas.append((nom_, nq == 0 and not recus_diag(sd) and len(res_) == 1 and "requested by: assistant" in txt, f"questions {nq} ; POST {len(recus_diag(sd))} ; {res_}"))
+    sd.arreter()
+sd = serveur(jeton=JETON)
+md = monde_diag(sd.adresse, ordres=False)
+res_, nq, txt, _ = geste_diag(md, "oui")
+cas.append(("\"ordres\": false coupe l'ordre, pas l'assistant", nq == 1 and len(recus_diag(sd)) == 1 and res_[1:] == [tables_d["fr"][1]] and "ordres: false" in txt, f"questions {nq} ; {res_[1:]}"))
+sd.arreter()
+sd = serveur(jeton=JETON)
+md = monde_diag(sd.adresse)
+with open(os.path.join(md.paquet, "envoi", "readyroom_diagnostic.ps1"), "w", encoding="ascii") as f:
+    f.write("function {\n")
+res_, nq, txt, _ = geste_diag(md, "oui")
+cas.append(("module du rapport abîmé : le fichier d'aujourd'hui est écrit, il dit que le rapport manque, pas de question", nq == 0 and not recus_diag(sd) and len(res_) == 1 and "Agent (hook)" in txt
+            and re.search(r"## Ready Room agent diagnostic\r?\nnot built: \w+Exception", txt) is not None, f"questions {nq} ; {partie_rapport(txt)[:80]!r}"))
+sd.arreter()
+ajoute("diagnostic à distance : la question et ses conditions (A2)", "pas de question sans adresse https (ou d'essai sur la machine) et jeton ; \"ordres\": false ne coupe pas l'assistant ; un rapport qui ne se fait pas : le fichier d'aujourd'hui reste écrit, rien ne part",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
 # ================================================================== version 1.3.0 : la mise à jour de l'agent (voyant, réglages, « Mettre à jour », « Revenir »)
 from fixtures_maj import module_banc, fichiers_release, zip_release, Release, maj_json  # noqa: E402
 from fixtures_maj import sha as sha_hex  # noqa: E402
@@ -1714,7 +1838,7 @@ ajoute("mise à jour : installer sans remplacer le paquet (constat 6)", "« Inst
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
 # ================================================================== ce qu'il touche (les contrôles de jeton sur tout le banc sont plus bas)
-ajoute("ce qu'il touche", "toutes les passes du banc : aucun fichier créé, modifié ou supprimé hors du §3.11 ; aucune requête autre que la sonde ; le jeton ne figure dans aucune sortie du banc",
+ajoute("ce qu'il touche", "toutes les passes du banc : aucun fichier créé, modifié ou supprimé hors du §3.11 ; aucune requête autre que la sonde (et, portes « diagnostic à distance », le rapport envoyé sur « Oui ») ; le jeton ne figure dans aucune sortie du banc",
        "", True)      # complétée après les dernières portes
 
 # ================================================================== interdits
@@ -1733,11 +1857,12 @@ fonctions = set()
 for f in FICHIERS_ASSISTANT:
     fonctions |= set(ASTS[f]["fonctions"])
 MODULE_MAJ = os.path.join(RACINE, "envoi", "readyroom_maj.ps1")      # 1.3.0 : le module commun a l'envoi et a l'assistant ; ses propres interdits : banc/envoi/portes_maj.py
+MODULE_DIAG = [os.path.join(RACINE, "envoi", f) for f in ("readyroom_diagnostic.ps1", "readyroom_ordres.ps1")]      # 1.10.0 : le rapport de l'agent et son envoi ; leurs propres interdits : banc/envoi/portes_envoi.py
 MODULE_CALQUE = os.path.join(RACINE, "envoi", "readyroom_calque.ps1")      # 1.4.0 : la lecture et la conversion du calque, communes a l'envoi et a l'assistant ; ses propres interdits : banc/envoi/portes_envoi.py
-fonctions |= set(ast(MODULE_MAJ)["fonctions"]) | set(ast(MODULE_CALQUE)["fonctions"]) | {"Get-ErreurInterne"}
+fonctions |= set(ast(MODULE_MAJ)["fonctions"]) | set(ast(MODULE_CALQUE)["fonctions"]) | {f_ for m_ in MODULE_DIAG for f_ in ast(m_)["fonctions"]} | {"Get-ErreurInterne"}
 hors = sorted({c for f in FICHIERS_ASSISTANT for c in ASTS[f]["commandes"] if c not in OK_CMD and c not in fonctions and c != "<dynamique>"})
 dyn = sorted({f for f in FICHIERS_ASSISTANT if "<dynamique>" in ASTS[f]["commandes"]})
-# 1.4.0 : l'assistant lit et convertit le calque (« Essayer la lecture »), il ne l'envoie jamais : ni Send-Calque, ni Invoke-Calque dans assistant/ (sa seule requete reseau reste la sonde)
+# 1.4.0 : l'assistant lit et convertit le calque (« Essayer la lecture »), il ne l'envoie jamais : ni Send-Calque, ni Invoke-Calque dans assistant/ (ses seules requetes reseau sont la sonde et, sur « Oui », le rapport de diagnostic)
 envoie = [f"{n} : {mm.group(0)}" for n, t_ in tout.items() for mm in re.finditer(r"Send-Calque|Invoke-Calque\b", t_)]
 ok_i = not trouve and not hors and not envoie
 ajoute("interdits", "ni Invoke-Expression, ni téléchargement, ni Set-ExecutionPolicy, ni écriture au registre ou à la stratégie de groupe ; Register-ScheduledTask et Unregister-ScheduledTask absents d'assistant/ ; l'assistant ne contient ni Send-Calque, ni Invoke-Calque (il lit le calque, il ne l'envoie jamais)",
@@ -1767,7 +1892,7 @@ ajoute("crédit", "la ligne d'attribution de la LICENSE (avec l'adresse du dép�
        credit_textes and credit_fenetre and credit_diag)
 
 # ================================================================== intouchables
-INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/readyroom_maj.ps1", "envoi/readyroom_calque.ps1", "envoi/readyroom_ordres.ps1", "envoi/readyroom_etat.ps1", "maj.json", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
+INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/readyroom_maj.ps1", "envoi/readyroom_calque.ps1", "envoi/readyroom_ordres.ps1", "envoi/readyroom_etat.ps1", "envoi/readyroom_diagnostic.ps1", "maj.json", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
 sha_base = json.load(open(os.path.join(ici, "sha256_base.json"), encoding="utf-8")) if os.path.exists(os.path.join(ici, "sha256_base.json")) else {}
 src = sorted(f for f in os.listdir(os.path.join(RACINE, "banc", "src")))
 ecarts_i = []
@@ -2393,10 +2518,12 @@ for lg in ("fr", "en"):
     d_etat = os.path.join(mm.inst_chemin(), "Logs", "ReadyRoom", "etat")
     os.makedirs(d_etat, exist_ok=True)
     open(os.path.join(d_etat, "etat.txt"), "w").write("x")
-    i_ = re.escape(rel(mm.sg, mm.racine)) + r"/DCS\.server/"      # suppressions permises ici : le hook, les fichiers de l'agent, et (B4) le dossier etat avec etat.txt
+    open(os.path.join(d_etat, "erreur.txt"), "w").write("x")          # 1.10.0 : le hook l'ecrit apres une erreur
+    open(os.path.join(d_etat, "api.txt"), "w").write("x")             # 1.10.0 : et ce que l'API offre, au chargement
+    i_ = re.escape(rel(mm.sg, mm.racine)) + r"/DCS\.server/"      # suppressions permises ici : le hook, les fichiers de l'agent, et (B4) le dossier etat avec etat.txt, erreur.txt et api.txt
     s_, _ = mm.op([{"op": "desinstaller", "instance": "DCS.server", "tache": False, "agent": True, "config": False, "enregistrements": False}],
-                  supprimables=[i_ + r"Scripts/Hooks/readyroom_agent\.lua", i_ + r"Scripts/ReadyRoom(/readyroom_agent_(noyau|reglages)\.lua)?", i_ + r"Logs/ReadyRoom/etat(/etat\.txt)?"])
-    cas.append((f"{lg} : la désinstallation de l'agent retire etat.txt et le dossier etat", s_["ok"] and s_["sorties"][0]["r"]["Ok"] and not os.path.exists(d_etat) and os.path.isdir(os.path.dirname(d_etat)), f"{os.path.exists(d_etat)}"))
+                  supprimables=[i_ + r"Scripts/Hooks/readyroom_agent\.lua", i_ + r"Scripts/ReadyRoom(/readyroom_agent_(noyau|reglages)\.lua)?", i_ + r"Logs/ReadyRoom/etat(/(etat|erreur|api)\.txt)?"])
+    cas.append((f"{lg} : la désinstallation de l'agent retire etat.txt, erreur.txt, api.txt et le dossier etat", s_["ok"] and s_["sorties"][0]["r"]["Ok"] and not os.path.exists(d_etat) and os.path.isdir(os.path.dirname(d_etat)), f"{os.path.exists(d_etat)}"))
     lignes_ok = s_["sorties"][0]["r"]["Lignes"]
     # X5 : le retrait du dossier etat en echec (etat.txt tenu) ne change ni la suite ni le verdict
     mm = monde_maj(lg)

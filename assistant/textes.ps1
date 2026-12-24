@@ -1,4 +1,4 @@
-﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.5.0 -- 17 décembre 2026
+﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.10.0 -- 24 décembre 2026
 # Deux tables de memes cles : fr et en. Charge par '.' (dot-source). Fichier en UTF-8 avec BOM (accents).
 # Les libelles de la fenetre (titre ... case_envoi) sont ceux du cadrage, au mot pres ; les autres sont courts, au vouvoiement.
 
@@ -188,6 +188,9 @@ function Get-TablesTextes {
         ui_uac_refuse = "Les droits d'administrateur sont nécessaires. Rien n'a été fait."
         ui_attente = "Un instant…"
         ui_diag_ecrit = "Diagnostic écrit dans : {0} — joignez ce fichier à votre message."
+        diag_envoyer_question = "Envoyer aussi le rapport de l'agent à la Ready Room ?"
+        diag_envoye = "Rapport envoyé à la Ready Room."
+        diag_non_envoye = "Rapport non envoyé ({0}). Le fichier reste sur ce serveur."
         ui_erreur = "Erreur imprévue : {0}"
         ui_demarrage_erreur = "L'assistant n'a pas pu démarrer : {0}"
         ui_desinst_question = "Que faut-il retirer ?"
@@ -620,6 +623,9 @@ function Get-TablesTextes {
         ui_uac_refuse = "Administrator rights are required. Nothing was done."
         ui_attente = "One moment…"
         ui_diag_ecrit = "Diagnostics written to: {0} — attach this file to your message."
+        diag_envoyer_question = "Also send the agent report to the Ready Room?"
+        diag_envoye = "Report sent to the Ready Room."
+        diag_non_envoye = "Report not sent ({0}). The file stays on this server."
         ui_erreur = "Unexpected error: {0}"
         ui_demarrage_erreur = "The assistant could not start: {0}"
         ui_desinst_question = "What should be removed?"

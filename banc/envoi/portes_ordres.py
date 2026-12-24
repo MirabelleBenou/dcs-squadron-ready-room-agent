@@ -53,7 +53,7 @@ INSTALLEE = _vues[_vues.index(NOUVELLE) + 1]
 NOYAU_INST = INSTALLEE[len("RRA-V"):]
 
 # le temps du banc : un passage de quelques secondes (les vraies valeurs : 270 s, 265 s, 35 s, 15 s, 20 s, 5 s)
-ECHELLE = {"FinS": 8, "ReseauFinS": 9, "GetMinS": 2, "PostFinS": 10, "PostMinS": 1, "RrlogMaxS": 4, "RrlogEnvoiS": 5, "MajMaxS": 3, "DelaiGetS": 3, "DelaiPostS": 2, "RepliS": 2, "RapideS": 1}
+ECHELLE = {"FinS": 8, "ReseauFinS": 9, "GetMinS": 2, "PostFinS": 10, "PostMinS": 1, "RrlogMaxS": 4, "RrlogEnvoiS": 5, "MajMaxS": 3, "DiagnosticMaxS": 6, "DelaiDiagnosticS": 2, "DelaiGetS": 3, "DelaiPostS": 2, "RepliS": 2, "RapideS": 1}
 DERNIER = ECHELLE["ReseauFinS"] - ECHELLE["GetMinS"]       # le dernier GET commence au plus tard a cet instant (265 s en vrai : 285 - 20)
 
 lignes = []
@@ -340,7 +340,7 @@ if b"\r" in T_ORD:
 ajoute("ordres : module à part, syntaxe et 5.1", "envoi\\readyroom_ordres.ps1 : le parseur de PowerShell le lit sans erreur ; aucune construction propre à PowerShell 7 (ni ?? ?. ternaire && || -Parallel -SkipCertificateCheck…), ni API .NET absente de 5.1, texte en ASCII pur sans BOM",
        "aucun écart" if not mauvais else "; ".join(mauvais), not mauvais)
 
-OK_ORD = {"<dynamique>", "Add-Type", "New-Object", "ConvertFrom-Json", "Get-ErreurInterne", "Invoke-Passe", "Invoke-MajSurPasse", "Get-RacineSavedGames"} | set(A_ORD["fonctions"])
+OK_ORD = {"<dynamique>", "Add-Type", "New-Object", "ConvertFrom-Json", "Get-ErreurInterne", "Invoke-Passe", "Invoke-MajSurPasse", "Get-RacineSavedGames", "Join-Path", "Get-DiagRapport"} | set(A_ORD["fonctions"])
 hors = [c for c in A_ORD["commandes"] if c not in OK_ORD]
 interdit_txt = re.compile(r"Invoke-Expression|\biex\b|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|Start-Process|Start-Sleep|DownloadString|DownloadFile|WebClient|"
                           r"Set-ExecutionPolicy|RunAs|Remove-Item|Net\.Sockets|TcpClient|Invoke-Command|Enable-PSRemoting|Get-Credential|ConvertTo-SecureString|-Verb|"
@@ -356,21 +356,21 @@ corps_etape = A_ENV["textes"].get("Invoke-EtapeOrdres", "")
 garde_etape = ("-not $Cfg.Ordres" in corps_etape) and ("-ne 'periodique'" in corps_etape) and corps_etape.index("-not $Cfg.Ordres") < corps_etape.index("readyroom_ordres.ps1")
 appel_apres_maj = re.search(r"Invoke-EtapeMaj -Cfg \$cfg\s+Invoke-EtapeOrdres -Cfg \$cfg\s+\}", TXT_ENV) is not None
 ok = not hors and not trouve and nb_send_ord == 1 and nb_send_env == 1 and charge == 1 and garde_etape and appel_apres_maj
-ajoute("ordres : interdits et chargement", "aucune commande hors liste blanche (ses fonctions, Get-ErreurInterne, Invoke-Passe, Invoke-MajSurPasse, Get-RacineSavedGames et quatre commandes de base) ; ni Invoke-Expression, ni téléchargement, ni élévation, ni écriture de fichier (le module n'écrit rien sur le disque) ; un seul appel réseau (SendAsync) dans le module et un seul dans le script d'envoi ; le script ne charge le module que par un point-source, dans Invoke-EtapeOrdres, après le test de la case et du mode périodique, et l'appelle dans le passage périodique après Invoke-EtapeMaj",
+ajoute("ordres : interdits et chargement", "aucune commande hors liste blanche (ses fonctions, Get-ErreurInterne, Invoke-Passe, Invoke-MajSurPasse, Get-RacineSavedGames, Get-DiagRapport du module du diagnostic (1.10.0), Join-Path pour le charger, et quatre commandes de base) ; ni Invoke-Expression, ni téléchargement, ni élévation, ni écriture de fichier (le module n'écrit rien sur le disque) ; un seul appel réseau (SendAsync) dans le module et un seul dans le script d'envoi ; le script ne charge le module que par un point-source, dans Invoke-EtapeOrdres, après le test de la case et du mode périodique, et l'appelle dans le passage périodique après Invoke-EtapeMaj",
        f"commandes hors liste : {hors or 'aucune'} ; motifs interdits : {trouve or 'aucun'} ; SendAsync : module {nb_send_ord}, envoi {nb_send_env} ; points-sources : {charge} ; chargé après le test de la case et du mode : {garde_etape} ; appelé après la mise à jour : {appel_apres_maj}", ok)
 
 # les vraies valeurs : par lecture du module (le banc ne joue que des temps ramenes a quelques secondes)
-valeurs = {n: re.search(r"(?m)^\$script:Ordres" + n + r" = ([0-9.]+)", TXT_ORD) for n in ("FinS", "ReseauFinS", "GetMinS", "PostFinS", "PostMinS", "RrlogMaxS", "RrlogEnvoiS", "MajMaxS", "ParPassage", "AttenteS", "DelaiGetS", "DelaiPostS", "DelaiCedeS", "RepliS", "RapideS", "Max", "ReponseMax", "DetailMax")}
+valeurs = {n: re.search(r"(?m)^\$script:Ordres" + n + r" = ([0-9.]+)", TXT_ORD) for n in ("FinS", "ReseauFinS", "GetMinS", "PostFinS", "PostMinS", "RrlogMaxS", "RrlogEnvoiS", "MajMaxS", "ParPassage", "AttenteS", "DelaiGetS", "DelaiPostS", "DelaiCedeS", "RepliS", "RapideS", "Max", "ReponseMax", "DetailMax", "DiagnosticMaxS", "DelaiDiagnosticS")}
 vals = {n: (m.group(1) if m else None) for n, m in valeurs.items()}
-attendu = {"FinS": "270", "ReseauFinS": "285", "GetMinS": "20", "PostFinS": "290", "PostMinS": "3", "RrlogMaxS": "200", "RrlogEnvoiS": "225", "MajMaxS": "150", "ParPassage": "30", "AttenteS": "25", "DelaiGetS": "35", "DelaiPostS": "15", "DelaiCedeS": "3", "RepliS": "20", "RapideS": "5", "Max": "10", "ReponseMax": "65536", "DetailMax": "200"}
+attendu = {"FinS": "270", "ReseauFinS": "285", "GetMinS": "20", "PostFinS": "290", "PostMinS": "3", "RrlogMaxS": "200", "RrlogEnvoiS": "225", "MajMaxS": "150", "ParPassage": "30", "AttenteS": "25", "DelaiGetS": "35", "DelaiPostS": "15", "DelaiCedeS": "3", "RepliS": "20", "RapideS": "5", "Max": "10", "ReponseMax": "65536", "DetailMax": "200", "DiagnosticMaxS": "200", "DelaiDiagnosticS": "30"}
 type_ent = re.search(r"(?m)^\$script:OrdresTypes = '([^']*)'", TXT_ORD)
 url_get = "'?attente=' + $script:OrdresAttenteS" in TXT_ORD
 sans_redir = "$h.AllowAutoRedirect = $false" in TXT_ORD
 sans_expect = "$req.Headers.ExpectContinue = $false" in TXT_ORD
 version_repli = re.search(r"(?m)^\$script:OrdresVersionRepli = '([^']*)'", TXT_ORD)
-ajoute("ordres : les valeurs réelles (C2, C3, C5)", "270 s (le canal s'arrête), 285 s et 20 s (le délai du GET est ramené au temps restant jusqu'à 285 s, aucun GET ne commence si ce délai serait de moins de 20 s : 265 s), 290 s et 3 s (rien de réseau après 290 s, pas de POST de moins de 3 s), 200 s (l'ordre rrlog n'est pas lancé après), 225 s (aucun envoi de .rrlog ne commence après), 150 s (l'ordre agent-maj n'est pas lancé après), 30 ordres par passage, attente=25, 35 s le GET, 15 s le POST (3 s pour un « refuse » quand le signal de cession est là), 20 s de repli, 5 s pour un 204 rapide, 10 ordres par réponse, 64 Kio de corps lu, 200 caractères de détail ; X-RR-Agent-Ordres : rrlog,agent-maj,agent-version ; aucune redirection suivie ; pas d'Expect: 100-continue ; la version rendue à défaut de maj.json est celle de maj.json du dépôt",
+ajoute("ordres : les valeurs réelles (C2, C3, C5)", "270 s (le canal s'arrête), 285 s et 20 s (le délai du GET est ramené au temps restant jusqu'à 285 s, aucun GET ne commence si ce délai serait de moins de 20 s : 265 s), 290 s et 3 s (rien de réseau après 290 s, pas de POST de moins de 3 s), 200 s (l'ordre rrlog n'est pas lancé après), 225 s (aucun envoi de .rrlog ne commence après), 150 s (l'ordre agent-maj n'est pas lancé après), 30 ordres par passage, attente=25, 35 s le GET, 15 s le POST (3 s pour un « refuse » quand le signal de cession est là), 20 s de repli, 5 s pour un 204 rapide, 10 ordres par réponse, 64 Kio de corps lu, 200 caractères de détail ; X-RR-Agent-Ordres : rrlog,agent-maj,agent-version,diagnostic (1.10.0) ; aucune redirection suivie ; pas d'Expect: 100-continue ; la version rendue à défaut de maj.json est celle de maj.json du dépôt",
        f"{vals} ; types {type_ent and type_ent.group(1)} ; ?attente= construit de la constante : {url_get} ; sans redirection : {sans_redir} ; sans Expect : {sans_expect} ; version de repli {version_repli and version_repli.group(1)} (maj.json {NOUVELLE})",
-       vals == attendu and type_ent and type_ent.group(1) == "rrlog,agent-maj,agent-version" and url_get and sans_redir and sans_expect and version_repli and version_repli.group(1) == NOUVELLE)
+       vals == attendu and type_ent and type_ent.group(1) == "rrlog,agent-maj,agent-version,diagnostic" and url_get and sans_redir and sans_expect and version_repli and version_repli.group(1) == NOUVELLE)
 
 
 # ================================================================== la configuration : la cle « ordres » (B1)
@@ -627,7 +627,7 @@ for nom_c, rep_e, entete in (("état accepté", None, "etat-1"), ("route absente
     ferme0 = [l for l in m0.lignes_ordres() if l.startswith("canal ferme")]
     ent = [g["entetes"].get("X-RR-Agent-Etat") for g in gets(s)]
     ok = (r.rc == 0 == r0.rc and s.resultats() == s0.resultats() and m.lignes_ordres() == m0.lignes_ordres() and ferme == ferme0 and ent and set(ent) == {entete}
-          and all(g["entetes"].get("X-RR-Agent-Ordres") == "rrlog,agent-maj,agent-version" for g in gets(s)) and not [p_ for p_ in posts_ordres(s) if "X-RR-Agent-Etat" in p_["entetes"]])
+          and all(g["entetes"].get("X-RR-Agent-Ordres") == "rrlog,agent-maj,agent-version,diagnostic" for g in gets(s)) and not [p_ for p_ in posts_ordres(s) if "X-RR-Agent-Etat" in p_["entetes"]])
     cas.append((nom_c, ok, f"résultats égaux {s.resultats() == s0.resultats()} ; lignes {m.lignes_ordres()} ; en-têtes {ent}"))
     s.arreter()
 ajoute("ordres : la case de l'état ne change rien au canal (1.8.0, A3)", "case de l'état cochée (accepté, 404, 500), mêmes résultats et mêmes lignes « ordres » (le compte d'appels ne porte pas les POST d'état) que case décochée ; seul le GET gagne X-RR-Agent-Etat quand l'état est retenu ; les POST de résultats ne changent pas",
@@ -792,11 +792,11 @@ po = posts_ordres(s)[0]
 hp = po["entetes"]
 corps_po = po["json"]
 ok = (r.rc == 0 and g["chemin"] == ROUTE_ORDRES + "?attente=25" and g["methode"] == "GET" and h.get("Authorization") == "Bearer " + JETON and h.get("X-RR-Agent-Version") == INSTALLEE
-      and h.get("X-RR-Agent-Mode") == "automatique" and h.get("X-RR-Agent-Pilotage") == "1" and h.get("X-RR-Agent-Ordres") == "rrlog,agent-maj,agent-version"
+      and h.get("X-RR-Agent-Mode") == "automatique" and h.get("X-RR-Agent-Pilotage") == "1" and h.get("X-RR-Agent-Ordres") == "rrlog,agent-maj,agent-version,diagnostic"
       and h.get("X-RR-Agent-Pilotage-Serveur") == "0" and not any(k.lower() == "expect" for k in h)
       and po["chemin"] == ROUTE_ORDRES + "/ordre-1" and hp.get("Authorization") == "Bearer " + JETON and hp.get("Content-Type", "").startswith("application/json")
       and not any(k.lower() == "expect" for k in hp) and set(corps_po) == {"statut", "detail", "version"} and corps_po["version"] == INSTALLEE and len(corps_po["detail"]) <= 200)
-ajoute("ordres : les deux appels (C3, C5)", "GET <adresse dont rrlog devient ordres>?attente=25 avec Authorization: Bearer, X-RR-Agent-Version (maj.json), X-RR-Agent-Mode, X-RR-Agent-Pilotage (1 ou 0), X-RR-Agent-Pilotage-Serveur (0 : clé absente) et X-RR-Agent-Ordres: rrlog,agent-maj,agent-version, sans Expect ; POST <même adresse>/<id> avec Authorization, JSON de trois clés exactement (statut, detail, version), détail de 200 caractères au plus",
+ajoute("ordres : les deux appels (C3, C5)", "GET <adresse dont rrlog devient ordres>?attente=25 avec Authorization: Bearer, X-RR-Agent-Version (maj.json), X-RR-Agent-Mode, X-RR-Agent-Pilotage (1 ou 0), X-RR-Agent-Pilotage-Serveur (0 : clé absente) et X-RR-Agent-Ordres: rrlog,agent-maj,agent-version,diagnostic, sans Expect ; POST <même adresse>/<id> avec Authorization, JSON de trois clés exactement (statut, detail, version), détail de 200 caractères au plus",
        f"GET {g['chemin']} ; en-têtes {[k + '=' + str(v) for k, v in h.items() if k.startswith('X-RR')]} ; POST {po['chemin']} {corps_po}", ok)
 s.arreter()
 
@@ -1334,6 +1334,139 @@ for nom_c, mode, cfg_v, mini, maxi, signal_attendu in (("extinction", "extinctio
     s.arreter()
 ajoute("céder : le verrou reste tenu (C2)", "à l'extinction : 15 s au plus (moins si borne_extinction_s est plus courte), puis la ligne d'avant ; au passage périodique : la ligne tout de suite, aucun signal ; code 0",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'} ; durées {[c[2].split(' ; ')[1] for c in cas]}", all(c[1] for c in cas))
+
+# ================================================================== l'ordre diagnostic (1.10.0)
+ROUTE_DIAG = "/api/agent/diagnostic"
+E_ = "é"
+SECRETS_DIAG = ["10.1.2.3", "2001:db8::77", "0123456789abcdef0123456789abcdef", "motdepassebanc", JETON, "HORSBALISE"]
+
+
+def monde_diag(s, constantes=None, **kw):
+    """Un monde dont le dcs.log porte des secrets, sur des lignes [READYROOM] et sur une ligne sans la balise."""
+    m = Monde(s, constantes=constantes, **kw)
+    m.appel_recent()
+    ecrire(os.path.join(m.inst, "Logs", "dcs.log"), ("\n".join([
+        "2026-12-24 10:00:00.000 INFO    READYROOM (Main): [READYROOM] depuis 10.1.2.3 et 2001:db8::77 ucid 0123456789abcdef0123456789abcdef",
+        "HORSBALISE une ligne de DCS qui ne porte pas la balise",
+        "2026-12-24 10:00:01.000 INFO    READYROOM (Main): [READYROOM] " + JETON + " password=motdepassebanc",
+        "2026-12-24 10:00:02.000 INFO    READYROOM (Main): [READYROOM] ligne-temoin"]) + "\n").encode("utf-8"))
+    return m
+
+
+def passe_diag(m, s, ordres_=None):
+    s.poser_ordres({"retard": 1.0, "ordres": ordres_ or [ordre(1, "diagnostic")]}, {"statut": 404})
+    return m.lancer()
+
+
+cas = []
+for nom_c, kw in (("état coupé", {}), ("état transmis", {"cfg": {"etat": True}})):
+    s = serveur()
+    m = monde_diag(s, **kw)
+    r = passe_diag(m, s)
+    j1, rap = un_resultat(s, 1), s.rapports()
+    texte = rap[0]["texte"] if rap else ""
+    h = rap[0]["entetes"] if rap else {}
+    kio = -(-len(rap[0]["brut"]) // 1024) if rap else 0
+    seq = [(x["methode"], x["chemin"].split("?")[0]) for x in s.recus if x["chemin"] != "/api/agent/etat"]
+    sections = ["## Ready Room agent diagnostic", "requested by: order", "## Versions", "package: " + INSTALLEE, "## Agent settings", "token set: yes", "## Scheduled task", "## Upload log", "passe : debut",
+                "## Instance DCS.a", "state: ", "agent: core " + NOYAU_INST, "### Files in Logs\\ReadyRoom of DCS.a", "### [READYROOM] lines of dcs.log of DCS.a", "ligne-temoin"]
+    manque = [x for x in sections if x not in texte]
+    fuites = [x for x in SECRETS_DIAG if x in texte]
+    ok = (r.rc == 0 and len(rap) == 1 and not manque and not fuites and "[masque]" in texte and len(rap[0]["brut"]) <= 262144
+          and h.get("Authorization") == "Bearer " + JETON and h.get("Content-Type", "").replace(" ", "").lower() == "text/plain;charset=utf-8"
+          and h.get("X-RR-Agent-Version") == INSTALLEE and h.get("X-RR-Agent-Origine") == "ordre" and h.get("X-RR-Agent-Ordre") == "ordre-1"
+          and j1 == {"statut": "fait", "detail": "rapport envoy%s, %d Kio" % (E_, kio), "version": INSTALLEE}
+          and seq == [("GET", ROUTE_ORDRES), ("POST", ROUTE_DIAG), ("POST", ROUTE_ORDRES + "/ordre-1"), ("GET", ROUTE_ORDRES)]
+          and [l for l in m.lignes_ordres() if l.startswith("ordre ")] == ["ordre ordre-1 diagnostic : fait"])
+    cas.append((nom_c, ok, f"rc {r.rc} ; POST {len(rap)} ; manque {manque} ; fuites {fuites} ; {j1} ; séquence {seq}"))
+    s.arreter()
+ajoute("ordres : diagnostic, le rapport part en texte (1.10.0, O)", "un POST sur /api/agent/diagnostic avec le jeton, text/plain; charset=utf-8, la version, l'origine « ordre » et l'id de l'ordre ; les sections du contrat ; ni IP, ni UCID, ni mot de passe, ni jeton, ni ligne de dcs.log sans la balise ; puis le résultat « fait », « rapport envoyé, <n> Kio » ; l'état transmis ou non",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+cas = []
+refus_ = [("réponse %d" % c_, {"statut": c_}, "rapport refus%s (%d)" % (E_, c_)) for c_ in (401, 403, 404, 413, 422, 500)]
+muets_ = [("délai dépassé", {"retard": 4.0}, "rapport non envoy" + E_), ("connexion coupée", {"coupe": True}, "rapport non envoy" + E_),
+          ("200 sans identifiant conforme", {"brut": b'{"id": "a b"}'}, "rapport non envoy" + E_)]
+for nom_c, rep_, attendu_d in refus_ + muets_:
+    s = serveur()
+    s.regler_diagnostics(**rep_)
+    m = monde_diag(s)
+    r = passe_diag(m, s)
+    j1 = un_resultat(s, 1)
+    n_ = len(s.rapports())
+    # le client de PowerShell 7 retente seul une requete coupee avant toute reponse
+    ok = (r.rc == 0 and j1 == {"statut": "echec", "detail": attendu_d, "version": INSTALLEE} and (n_ == 1 or (rep_.get("coupe") and n_ >= 1)))
+    cas.append((nom_c, ok, f"rc {r.rc} ; POST {n_} ; {j1}"))
+    s.arreter()
+ajoute("ordres : diagnostic, refus et pannes (1.10.0, O)", "401, 403, 404, 413, 422, 500 : « echec », « rapport refusé (<code>) » ; délai dépassé, connexion coupée, 200 sans identifiant : « rapport non envoyé » ; un seul envoi, jamais de nouvel essai ; le passage finit à 0",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+cas = []
+for nom_c, casse in (("module absent", "absent"), ("le filtre échoue", "filtre")):
+    s = serveur()
+    m = monde_diag(s)
+    f_diag = os.path.join(m.dir_envoi, "readyroom_diagnostic.ps1")
+    if casse == "absent":
+        os.remove(f_diag)
+    else:
+        ecrire(f_diag, lire(f_diag) + b"\nfunction Protect-DiagTexte { throw 'panne du banc' }\n")
+    r = passe_diag(m, s, [ordre(1, "diagnostic"), ordre(2)])
+    j1, j2 = un_resultat(s, 1), un_resultat(s, 2)
+    ok = (r.rc == 0 and not s.rapports() and j1 == {"statut": "echec", "detail": "rapport non envoy" + E_, "version": INSTALLEE} and j2 and j2["statut"] == "fait"
+          and any(l.startswith("diagnostic : rapport non fabrique (") for l in m.lignes_ordres()))
+    cas.append((nom_c, ok, f"rc {r.rc} ; POST {len(s.rapports())} ; {j1} ; {j2} ; {m.lignes_ordres()}"))
+    s.arreter()
+ajoute("ordres : diagnostic, rien ne part sans filtre (1.10.0, D2)", "le module absent ou le filtre en erreur : aucun envoi du rapport, « rapport non envoyé », une ligne au journal, l'ordre suivant est exécuté, le passage finit à 0",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; écarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+s = serveur()
+m = monde_diag(s, constantes={"DiagnosticMaxS": 1})
+s.poser_ordres({"retard": 1.5, "ordres": [ordre(1, "diagnostic")]}, {"statut": 404})
+r = m.lancer()
+j1 = un_resultat(s, 1)
+ok = r.rc == 0 and not s.rapports() and j1 == {"statut": "refuse", "detail": "trop tard dans ce passage : redemander", "version": INSTALLEE}
+ajoute("ordres : diagnostic pas lancé trop tard (1.10.0)", "reçu après la borne (200 s en vrai, 1 s ici) : « refuse », « trop tard dans ce passage : redemander », aucun envoi",
+       f"rc {r.rc} ; POST {len(s.rapports())} ; {j1}", ok)
+s.arreter()
+
+s = serveur()
+m = monde_diag(s, ordres=False)
+s.poser_ordres({"ordres": [ordre(1, "diagnostic")]})
+r = m.lancer()
+ok = r.rc == 0 and not gets(s) and not s.rapports() and not s.resultats()
+ajoute("ordres : diagnostic, « ordres » à false (1.10.0)", "aucun GET, aucun rapport, aucun résultat", f"rc {r.rc} ; GET {len(gets(s))} ; rapports {len(s.rapports())}", ok)
+s.arreter()
+
+# addendum 2 : un diagnostic en cours cede la main, pendant la fabrication (pieces ralenties a 2 s chacune) ou pendant un POST que le serveur retient
+ABANDON = "diagnostic : rapport abandonne, une autre passe demande la main"
+lent = b"".join(b"\nfunction " + n_ + b" { Start-Sleep -Seconds 2; if (-not [System.IO.File]::Exists($env:HOME + '/fabrique')) { [System.IO.File]::WriteAllText($env:HOME + '/fabrique', '') } }\n"
+                for n_ in (b"Add-DiagVersions", b"Add-DiagReglages", b"Add-DiagTache", b"Add-DiagJournal"))
+cas = []
+for nom_c in ("fabrication", "POST retenu"):
+    s = serveur()
+    s.regler_diagnostics(retard=25.0 if nom_c == "POST retenu" else 0.0)
+    s.poser_ordres({"retard": 1.0, "ordres": [ordre(1, "diagnostic")]})
+    s.regler_ordres(statut=204, retard=25)
+    m = monde_diag(s, constantes=dict(LONG, DiagnosticMaxS=40, DelaiDiagnosticS=20))
+    if nom_c == "fabrication":
+        f_diag = os.path.join(m.dir_envoi, "readyroom_diagnostic.ps1")
+        ecrire(f_diag, lire(f_diag) + lent)
+    p = m.lancer_async()
+    attendre((lambda: os.path.exists(os.path.join(m.home, "fabrique"))) if nom_c == "fabrication" else (lambda: s.rapports()), 40)
+    m.rrlog(NOM_R, finir=False, age_s=60)
+    t0 = time.monotonic()
+    rx = m.lancer("extinction")
+    rendu = time.monotonic() - t0
+    r = m.finir_async(p)
+    j1 = un_resultat(s, 1)
+    attendus_l = ["canal ouvert", ABANDON, "ordre ordre-1 diagnostic : echec", "canal ferme : 2 appels, 1 ordres (cede)"]
+    ok = (rx.rc == 0 == r.rc and m.marqueurs() == [NOM_R + ".envoye"] and rendu < 5.0 and j1 == {"statut": "echec", "detail": "rapport non envoy" + E_, "version": INSTALLEE}
+          and len(s.rapports()) == (0 if nom_c == "fabrication" else 1) and m.lignes_ordres() == attendus_l)
+    cas.append((nom_c, ok, f"rc {rx.rc} / {r.rc} ; extinction {rendu:.2f} s ; marqueurs {m.marqueurs()} ; {j1} ; rapports {len(s.rapports())} ; {m.lignes_ordres()}"))
+    s.arreter()
+ajoute("céder : un diagnostic en cours cède la main (addendum 2)", "signal pendant la fabrication ou pendant un POST retenu : rapport abandonné, « echec », « rapport non envoyé », une ligne au journal ; l'extinction a le verrou en moins de 5 s (sa passe comprise) et envoie son enregistrement",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; {[(c[0], c[2]) for c in cas]}", all(c[1] for c in cas))
+
 
 # ================================================================== le secret (C6)
 corps_vus = [json.dumps(x["json"]) for sv in SERVEURS for x in sv.recus if x.get("json") is not None]

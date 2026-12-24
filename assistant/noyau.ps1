@@ -1,4 +1,4 @@
-﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.5.0 -- 17 décembre 2026
+﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.10.0 -- 24 décembre 2026
 # Toute la logique de l'assistant (detection, etats, installation, desinstallation, sonde, passe, diagnostic), SANS WinForms.
 # Charge par '.' (dot-source) par assistant.ps1 (la fenetre, une couche mince) et par le banc (banc/assistant/).
 # Windows PowerShell 5.1 et PowerShell 7, sans module. Fichier en UTF-8 avec BOM (les textes accentues sont dans textes.ps1).
@@ -265,7 +265,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.9.0'
+        Version  = '1.10.0'
     }
 }
 
@@ -2590,4 +2590,84 @@ function Save-Diagnostic {
     $chemin = [System.IO.Path]::Combine($Ctx.Paquet, $nom)
     Write-FichierUtf8 -Chemin $chemin -Texte $Texte -AvecBom $true
     return $chemin
+}
+
+# ------------------------------------------------------------------ le rapport de l'agent (1.10.0) : envoi\readyroom_diagnostic.ps1, chargé seulement quand il sert
+function Get-LiaisonDiagnostic {
+    param($Ctx)
+    # la tâche et la configuration en place, telles quelles (sans les valider : une configuration refusée est justement à diagnostiquer) :
+    # { Tache ; Rep ; Adresse ; Jeton ; Jetons (tout jeton lu, à masquer) ; Envoyable }
+    $tache = Get-TacheEnvoi -Nom $Ctx.NomTache
+    $rep = Get-Reperes -Ctx $Ctx -Tache $tache
+    $brute = Read-ConfigurationBrute -Chemin $rep.Config
+    $duPaquet = Read-ConfigurationBrute -Chemin ([System.IO.Path]::Combine($Ctx.Paquet, 'envoi', 'readyroom_envoi.json'))
+    $jetons = @()
+    foreach ($c in @($brute, $duPaquet)) {
+        if (($null -ne $c) -and $c.ContainsKey('jeton') -and ($c['jeton'] -is [string]) -and ($c['jeton'].Trim().Length -gt 0)) { $jetons += $c['jeton'].Trim() }
+    }
+    if (($null -eq $brute) -and ($rep.Source -eq 'tache')) { $brute = $duPaquet }
+    $adresse = ''
+    $jeton = ''
+    if (($null -ne $brute) -and $brute.ContainsKey('adresse') -and ($brute['adresse'] -is [string])) { $adresse = $brute['adresse'].Trim() }
+    if (($null -ne $brute) -and $brute.ContainsKey('jeton') -and ($brute['jeton'] -is [string])) { $jeton = $brute['jeton'].Trim() }
+    # le jeton ne part qu'en https, comme pour les enregistrements (et en http vers la machine elle-même, pour le banc)
+    $sure = (($adresse -match '^https://[^/?#@\s]+([/?#]|$)') -or ($adresse -match '^http://(127\.0\.0\.1|localhost):[0-9]+([/?#]|$)'))
+    return [pscustomobject]@{ Tache = $tache; Rep = $rep; Adresse = $adresse; Jeton = $jeton; Jetons = @($jetons); Envoyable = ($sure -and ($jeton.Length -gt 0)) }
+}
+
+function Get-PaquetDiagnostic {
+    param($Ctx, $Liaison)
+    # le paquet dont le rapport parle : celui du script de la tâche s'il y en a une, sinon le nôtre
+    if ($Liaison.Rep.Source -ne 'tache') { return $Ctx.Paquet }
+    $dossier = Get-RepertoireDe (Get-RepertoireDe $Liaison.Rep.ScriptEnvoi)
+    if ([string]::IsNullOrEmpty($dossier)) { return $Ctx.Paquet }
+    return $dossier
+}
+
+function Get-RapportDiagnostic {
+    param($Ctx, $Liaison)
+    # le rapport, déjà filtré : { Texte ('' s'il n'a pas pu se faire) ; Erreur (le type de l'erreur) } ; rien de non filtré ne sort d'ici
+    try {
+        . ([System.IO.Path]::Combine($PSScriptRoot, '..', 'envoi', 'readyroom_diagnostic.ps1'))
+        $racine = ''
+        $sg = Get-DossierSavedGames -Ctx $Ctx
+        if ($null -ne $sg) { $racine = $sg.Chemin }
+        $texte = Get-DiagRapport -Paquet (Get-PaquetDiagnostic -Ctx $Ctx -Liaison $Liaison) -Config $Liaison.Rep.Config -Journal $Liaison.Rep.Journal -Origine 'assistant' `
+            -Tache $Liaison.Tache -RacineDefaut $racine -Comptes @($Ctx.Compte, (Get-InfosMachine).Machine) -Profils @(Get-ProfilDuCompte -Compte $Ctx.Compte) -Jetons $Liaison.Jetons
+        return [pscustomobject]@{ Texte = [string]$texte; Erreur = '' }
+    }
+    catch { return [pscustomobject]@{ Texte = ''; Erreur = (Get-ErreurInterne -Ex $_.Exception).GetType().Name } }
+}
+
+function Save-DiagnosticComplet {
+    param($Ctx, $Instance)
+    # « Enregistrer le diagnostic » : le fichier de l'assistant (il reste sur la machine), suivi du rapport de l'agent
+    $texte = Get-Diagnostic -Ctx $Ctx -Instance $Instance
+    $liaison = Get-LiaisonDiagnostic -Ctx $Ctx
+    $rapport = Get-RapportDiagnostic -Ctx $Ctx -Liaison $liaison
+    $suite = $rapport.Texte
+    if ($suite.Length -eq 0) { $suite = "## Ready Room agent diagnostic`r`nnot built: " + $rapport.Erreur + "`r`n" }
+    $chemin = Save-Diagnostic -Ctx $Ctx -Texte ($texte + "`r`n" + $suite)
+    return [pscustomobject]@{ Chemin = $chemin; Rapport = $rapport.Texte; Liaison = $liaison; Envoyable = (($rapport.Texte.Length -gt 0) -and $liaison.Envoyable) }
+}
+
+function Send-RapportDiagnostic {
+    param($Ctx, $Liaison, [string]$Texte)
+    # le seul rapport de l'agent, en un POST (jamais de nouvel essai) : { Envoye ; Motif (le code HTTP, ou le type de la panne) }
+    try {
+        . ([System.IO.Path]::Combine($PSScriptRoot, '..', 'envoi', 'readyroom_ordres.ps1'))
+        if ($PSVersionTable.PSVersion.Major -le 5) { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 }
+        $version = Get-OrdresVersion -Paquet (Get-PaquetDiagnostic -Ctx $Ctx -Liaison $Liaison)
+        $cfg = [pscustomobject]@{ Adresse = $Liaison.Adresse; Jeton = $Liaison.Jeton }
+        $e = Send-OrdresDiagnostic -Cfg $cfg -Texte $Texte -Origine 'assistant' -Version $version -DelaiS $script:OrdresDelaiDiagnosticS
+        if ($e.Envoye) { return [pscustomobject]@{ Envoye = $true; Motif = '' } }
+        $motif = 'HTTP ' + $e.Code
+        if ($e.Code -eq 0) {
+            $motif = $e.Erreur
+            if ($motif -eq 'delai') { $motif = 'timeout' }
+            if ($motif -like 'adresse*') { $motif = 'URL /rrlog' }
+        }
+        return [pscustomobject]@{ Envoye = $false; Motif = $motif }
+    }
+    catch { return [pscustomobject]@{ Envoye = $false; Motif = (Get-ErreurInterne -Ex $_.Exception).GetType().Name } }
 }

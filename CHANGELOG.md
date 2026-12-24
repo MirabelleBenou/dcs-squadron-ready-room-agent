@@ -12,6 +12,16 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 
 The components of the package carry the version of the release: the agent core `readyroom_agent_noyau.lua` (written in the first line of every recording), the upload script, its update module and its installer in `envoi\`, and the assistant (shown in its diagnostic). `maj.json`, at the root of the package, states the version, the revision of the scheduled task (1) and the revision of the loader (1); a test checks that it matches the code before any release. In `RRA-V1.3.0` all of them are at 1.3.0; the loader `readyroom_agent.lua`, which almost never changes, keeps its own number (loader 1). The `.rrlog` format has its own number, currently 6 (`FORMAT_RRLOG_v6.md`), which is the second field of the first line of every recording.
 
+## RRA-V1.10.0 — 2026-12-24
+
+**Remote diagnostics.** A new read-only command lets the Ready Room ask the agent for a report: versions, settings without the token, the upload log, the scheduled task and, for each DCS instance, its state, the agent's own lines of `dcs.log` and the list of its files. Never the whole `dcs.log`, a recording's content, a token, a password, a UCID or an IP address. The assistant's "Save diagnostics" now includes the same report and offers to send it. `"ordres": false` turns the command off.
+
+**An unknown state now says why**: waiting for the next mission, an error of the agent inside DCS, DCS not responding, a folder or a log that cannot be read.
+
+**The state recovers by itself.** After an error, the agent inside DCS tries again every minute instead of staying silent until the next mission.
+
+**Unchanged**: loader rev 1, task rev 1, `.rrlog` format v6. As with every version, an instance runs the new agent from its next mission.
+
 ## RRA-V1.9.0 — 2026-12-23
 
 **Reading is on by default, acting takes one box.** The server's state (each DCS instance: running, paused, no mission, stopped; the mission's name; the number of players) and the Ready Room's three harmless commands (send the recordings now, check for an update, give the version) no longer need a box. To turn them off: `"etat": false` and `"ordres": false` in `readyroom_envoi.json`. A choice already written there is kept.

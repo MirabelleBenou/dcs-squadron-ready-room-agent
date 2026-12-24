@@ -1,5 +1,5 @@
 <#
-readyroom_envoi.ps1 -- v1.9.0 -- 23 decembre 2026
+readyroom_envoi.ps1 -- v1.10.0 -- 24 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :
@@ -27,6 +27,7 @@ et le retire quand la cle etat est coupee. Une panne de l'etat est une ligne au 
 Version 1.9.0 : la case " Piloter le serveur depuis la Ready Room " (cle pilotage_serveur, eteinte par defaut) est annoncee a la Ready Room et ne declenche rien.
 Le canal cede la main : une passe d'extinction qui trouve le verrou tenu pose readyroom_envoi.ceder et le reprend (15 s au plus) ; le canal qui voit ce signal
 se ferme. Le signal est efface par qui obtient le verrou.
+Version 1.10.0 : le canal sait envoyer un rapport de diagnostic en lecture seule (readyroom_diagnostic.ps1), et l'etat d'une instance inconnue dit sa cause.
 
 Usage : powershell.exe -NoProfile -ExecutionPolicy Bypass -File readyroom_envoi.ps1 [-Config <chemin>] [-Mode periodique|extinction]
 Codes de sortie : 0 passe faite (meme si des envois ont echoue, ou si une autre passe tient le verrou) ; 2 configuration refusee ;
@@ -743,6 +744,8 @@ function Invoke-EtapeOrdres {
             . (Join-Path $script:DossierScript 'readyroom_ordres.ps1')
             $script:OrdresJournal = { param($t) Write-Journal 'ordres' $t }
             if ($script:SignalSuivi) { $script:OrdresSignal = $script:Signal }
+            $script:OrdresConfig = $Config          # le rapport de diagnostic (1.10.0) lit la configuration et le journal de ce passage
+            $script:OrdresJournalChemin = $script:Journal
             $script:OrdresDispo = $true
         }
         catch { $script:OrdresErreurChargement = (Get-ErreurInterne -Ex $_.Exception).GetType().Name }

@@ -1,5 +1,5 @@
 ﻿<#
-assistant.ps1 -- assistant de l'agent Ready Room -- v1.5.0 -- 17 décembre 2026
+assistant.ps1 -- assistant de l'agent Ready Room -- v1.10.0 -- 24 décembre 2026
 La fenetre (WinForms de Windows PowerShell 5.1) : une COUCHE MINCE. Aucune regle de detection, d'etat, d'installation, de
 sonde, de passe, de desinstallation ni de diagnostic n'est ecrite ici : tout est dans noyau.ps1, que ce fichier charge et dont
 il affiche ce qu'il rend. Les textes sont dans textes.ps1.
@@ -904,6 +904,25 @@ function Invoke-Geste {
     }
 }
 
+function Confirm-EnvoiDiagnostic {
+    # la boîte Oui / Non (1.10.0) ; « Non » est le choix par défaut ; rend vrai sur « Oui » seulement
+    $r = [System.Windows.Forms.MessageBox]::Show($script:Form, (T 'diag_envoyer_question'), (T 'titre'), [System.Windows.Forms.MessageBoxButtons]::YesNo,
+        [System.Windows.Forms.MessageBoxIcon]::Question, [System.Windows.Forms.MessageBoxDefaultButton]::Button2)
+    return ($r -eq [System.Windows.Forms.DialogResult]::Yes)
+}
+
+function Invoke-DiagnosticFenetre {
+    # « Enregistrer le diagnostic » : le fichier, puis, si une adresse et un jeton sont en place, l'envoi du seul rapport de l'agent sur « Oui »
+    $d = Save-DiagnosticComplet -Ctx $script:Ctx -Instance $script:Instance
+    $lignes = @((T 'ui_diag_ecrit' @($d.Chemin)))
+    Show-Lignes $lignes
+    if ($d.Envoyable -and (Confirm-EnvoiDiagnostic)) {
+        $e = Send-RapportDiagnostic -Ctx $script:Ctx -Liaison $d.Liaison -Texte $d.Rapport
+        if ($e.Envoye) { $lignes += (T 'diag_envoye') } else { $lignes += (T 'diag_non_envoye' @($e.Motif)) }
+        Show-Lignes $lignes
+    }
+}
+
 function Show-DialogueDesinstaller {
     # la confirmation : quatre cases (les deux premieres cochees) ; rend leurs valeurs, ou $null si on annule
     $d = New-Object System.Windows.Forms.Form
@@ -1318,9 +1337,7 @@ function Show-Fenetre {
         })
     $script:BtnDiagnostic.Add_Click({
             Invoke-Geste {
-                $texte = Get-Diagnostic -Ctx $script:Ctx -Instance $script:Instance
-                $chemin = Save-Diagnostic -Ctx $script:Ctx -Texte $texte
-                Show-Lignes @((T 'ui_diag_ecrit' @($chemin)))
+                Invoke-DiagnosticFenetre
             }
         })
     $script:BtnDesinstaller.Add_Click({

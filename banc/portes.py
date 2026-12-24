@@ -24,7 +24,8 @@ PROFILS = ["ref", "pont_direct", "pont_muet", "evenements", "eteint", "panne_uni
            "deux_missions", "tampon", "paquets", "cfg_air_m", "cfg_air_cap", "cfg_garde",
            "decoupe_ref", "decoupe", "decoupe_zero", "decoupe_evenements_ref", "decoupe_evenements", "vide", "vide_retour", "sans_joueur",
            "cfg_decoupe", "cfg_vide", "decor", "decor_evenements", "decor_max", "decor_sans_object", "decor_parties", "decor_parties_max", "cfg_decor",
-           "land_ref", "sans_land", "land_erreur", "armes_agl", "armes_agl_erreur", "renait", "renait_parties", "chargeur_noyaux", "chargeur_casse", "chargeur_absent", "chargeur_remplace", "chargeur_reglages", "chargeur_rappel", "etat", "etat_sans_dossier", "etat_eteint", "etat_invalide", "etat_sommeil", "etat_tard", "etat_pause_err", "etat_liste_err", "etat_sans_dossier_err", "etat_debut_err"]
+           "land_ref", "sans_land", "land_erreur", "armes_agl", "armes_agl_erreur", "renait", "renait_parties", "chargeur_noyaux", "chargeur_casse", "chargeur_absent", "chargeur_remplace", "chargeur_reglages", "chargeur_rappel", "etat", "etat_sans_dossier", "etat_eteint", "etat_invalide", "etat_sommeil", "etat_tard", "etat_pause_err", "etat_liste_err", "etat_sans_dossier_err", "etat_debut_err",
+           "etat_muet", "etat_pause_absent", "etat_sans_dossier_absent", "etat_ouverture_err", "etat_ecriture_err", "etat_fermeture_err", "etat_modele_err", "etat_dossier_err", "etat_tout_refuse", "etat_persistant", "etat_sim_seul", "etat_sim_dcs", "etat_sim_err", "etat_sim_dcs_err"]
 lignes = []  # (porte, attendu, mesure, verdict)
 # addendum 1 (A5) : la version du noyau est lue dans le noyau teste (jamais ecrite en dur) ; VER_SUIV est celle que le banc pose pour simuler un noyau remplace
 _m_ver = re.search(r'(?m)^local RR_VERSION = "(\d+)\.(\d+)\.(\d+)"', open(os.path.join(os.path.dirname(os.path.abspath(agent)), "readyroom_agent_noyau.lua"), encoding="latin-1").read())
@@ -1301,9 +1302,9 @@ ajoute("validateur : id_ qui renait", "une O du meme id_ apres sa D est acceptee
        " ; ".join(f"{k} : {'acceptee' if a else 'refusee'}" for k, (a, _, _) in msgs.items()), ok)
 
 # ================================================================== v1.8.0 : l'etat du serveur (etat.txt, interrupteur = le dossier etat)
-def trace(profil):
+def trace(profil, fichier="etat_trace.txt"):
     r = {}
-    f = os.path.join(racine, profil, "etat_trace.txt")
+    f = os.path.join(racine, profil, fichier)
     for l in open(f, encoding="utf-8").read().splitlines():
         q, c = l.split("|", 1)
         r[q] = c[:-2].split("\t") if c.endswith("\\n") else None
@@ -1387,24 +1388,139 @@ meme = dcs_sans_heure("etat_sans_dossier_err") == dcs_sans_heure("etat_sans_doss
 ok = L0["etat_sans_dossier"] == (0, 0) and L0["etat_sans_dossier_err"] == (0, 0) and min(L0["etat"]) > 100 and meme and not lignes_etat_log("etat_sans_dossier_err")
 ajoute("etat : dossier absent, DCS n'est pas interroge (X1)", "sans le dossier etat, getPause et get_player_list jamais appeles, meme s'ils levent une erreur : dcs.log identique (heures otees), aucune ligne d'etat",
        f"lectures (pause, liste) {L0} ; dcs.log identique {meme}", ok)
-T4 = trace("etat_debut_err")
-L4 = lignes_etat_log("etat_debut_err")
-m1 = {k: v for k, v in T4.items() if k.startswith("1:")}
-ajoute("etat : erreur des le debut de mission, aucun etat faux (X2)", "getPause en erreur des onSimulationStart : etat.txt disparait (pas de « mission-arretee » qui reste), une ligne a dcs.log, le .rrlog continue, la mission suivante ecrit de nouveau",
-       f"charge {champs(T4.get('charge'))} ; mission 1 {set(map(str, m1.values()))} ; mission 2 {champs(T4.get('2:10.5'))} ; lignes {len(L4)} ; rrlog {len(types_rrlog('etat_debut_err'))}",
-       champs(T4.get("charge")) == ARRET and len(m1) > 5 and all(v is None for v in m1.values()) and len(L4) == 1 and champs(T4.get("2:10.5")) == ("en-cours", "0", "Suite")
-       and len(types_rrlog("etat_debut_err")) == 2 and types_rrlog("etat_debut_err")[0] == types_rrlog("etat")[0])
-T2 = trace("etat_pause_err")
-E2 = ecritures("etat_pause_err")
-L2 = lignes_etat_log("etat_pause_err")
+# ------------------------------------------------------------------ v1.10.0 : ecritures muettes, pause sans getPause, erreurs et reprise
+def erreur(c):
+    """(version, etape, message) d'une ligne de erreur.txt ; None si la ligne est absente ou hors forme."""
+    if not c or len(c) != 7 or c[0] != "RRERREUR" or c[1] != "1" or c[6] != "fin":
+        return None
+    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", c[2]):
+        return None
+    return (c[3], c[4], c[5])
+
+
+def valeurs(profil, cle):
+    return [float(x) for x in resultats(profil).get(cle, "").split(",") if x]
+
+
+def sans_erreur_txt(profil):
+    return all(v is None for v in trace(profil, "erreur_trace.txt").values())
+
+
+def rappels_en_erreur(profil):
+    return [l for l in dcslog(profil) if "erreur du noyau" in l]
+
+
 ref = types_rrlog("etat")
-r2 = types_rrlog("etat_pause_err")
-ajoute("etat : getPause en erreur (C6)", "une ligne a dcs.log, l'etat se tait jusqu'a la mission suivante, l'enregistrement continue (memes lignes) ; la mission suivante reprend",
-       f"lignes {len(L2)} ; ecritures entre 31 et 199 s de la mission 1 : {len([x for x in E2 if 41 < x < 199])} ; mission 2 : {champs(T2.get('2:10.5'))} ; rrlog {len(r2)}",
-       len(L2) == 1 and champs(T2.get("1:21.5")) == ("en-cours", "1", MISSION) and T2.get("1:35.5") is None and T2.get("1:60.5") is None and champs(T2.get("2:10.5")) == ("en-cours", "0", "Suite") and len(r2) == 2 and r2[0] == ref[0])
+Tm = trace("etat_muet")
+mauvais = {k: champs(Tm.get(k)) for k, v in ATT.items() if champs(Tm.get(k)) != v}
+ajoute("etat : write et close qui ne rendent rien (H1)", "l'etat s'ecrit comme avec des ecritures ordinaires ; ni erreur.txt, ni ligne a dcs.log",
+       f"ecarts {mauvais or 'aucun'} ; erreur.txt absent {sans_erreur_txt('etat_muet')} ; dcs.log {lignes_etat_log('etat_muet')}",
+       not mauvais and sans_erreur_txt("etat_muet") and not lignes_etat_log("etat_muet") and types_rrlog("etat_muet") == ref)
+ATT_H2 = {"1:19.5": ("en-cours", "0", MISSION), "1:119.5": ("en-cours", "0", MISSION), "1:121.5": ("en-cours", "0", MISSION), "1:123.5": ("en-pause", "0", MISSION),
+          "1:149.5": ("en-pause", "0", MISSION), "1:151.5": ("en-cours", "0", MISSION), "1:199.5": ("en-cours", "0", MISSION), "1:fin": ARRET}
+for p_, quoi in (("etat_pause_absent", "absent"), ("etat_pause_err", "en erreur des 30 s"), ("etat_debut_err", "en erreur des le debut")):
+    Tp = trace(p_)
+    mauvais = {k: champs(Tp.get(k)) for k, v in ATT_H2.items() if champs(Tp.get(k)) != v}
+    premiere = champs(Tp.get("1:1.5"))
+    ajoute("etat : getPause " + quoi + ", la pause vient de l'horloge de la mission (H2)", "en cours tant que l'horloge avance et avant la seconde lecture (121,5 s), en pause une fois immobile 2 s reelles (123,5 s), en cours des qu'elle repart ; ni erreur.txt, ni ligne a dcs.log",
+           f"ecarts {mauvais or 'aucun'} ; 1,5 s : {premiere and premiere[:2]} ; erreur.txt absent {sans_erreur_txt(p_)} ; dcs.log {lignes_etat_log(p_)}",
+           not mauvais and premiere == ("en-cours", "0", MISSION) and sans_erreur_txt(p_) and not lignes_etat_log(p_))
+ajoute("etat : un erreur.txt d'avant disparait (H4)", "un erreur.txt d'une session precedente est retire des la premiere ecriture reussie ; aucun ensuite",
+       f"{set(map(str, trace('etat', 'erreur_trace.txt').values()))}", sans_erreur_txt("etat"))
+
+for p_, etape, texte in (("etat_ouverture_err", "ouverture", "Permission denied sur deux lignes"), ("etat_ecriture_err", "ecriture", "No space left on device (doublure)"),
+                         ("etat_fermeture_err", "fermeture", "Input/output error (doublure)"), ("etat_modele_err", "pause", "getModelTime en panne (doublure)"),
+                         ("etat_dossier_err", "dossier", "lfs.attributes en panne (doublure)")):
+    Te, Tr = trace(p_), trace(p_, "erreur_trace.txt")
+    er = erreur(Tr.get("1:45.5"))
+    er2 = erreur(Tr.get("1:121.5"))
+    W = valeurs(p_, "erreur_ecritures")
+    ecarts_s = [round(b_ - a_, 2) for a_, b_ in zip(W, W[1:])]
+    L = lignes_etat_log(p_)
+    message_ok = er is not None and texte in er[2] and len(er[2]) <= 200
+    if p_ == "etat_ouverture_err":
+        message_ok = message_ok and len(er[2]) == 200 and "etat.txt: " in er[2]
+    retire = all(Te.get(k) is None for k in ("1:45.5", "1:60.5", "1:101.5", "1:121.5"))
+    reprise = champs(Te.get("1:165.5")) == ("en-cours", "0", MISSION) and champs(Te.get("1:199.5")) == ("en-cours", "0", MISSION) and Tr.get("1:165.5") is None and Tr.get("1:199.5") is None
+    ajoute("etat : erreur a l'etape " + etape + ", retrait, erreur.txt, nouvel essai a 60 s, reprise (H3, H4)",
+           "etat.txt retire, erreur.txt d'une ligne (version du noyau, etape, message de 200 car. au plus) reecrit a chaque essai, deux essais en echec espaces de 60 s puis la reprise qui le retire ; une ligne a dcs.log au premier echec, une a la reprise",
+           f"erreur {er and (er[0], er[1], len(er[2]), er[2][:40])} ; essais en echec {W} ; etat retire {retire} ; reprise {reprise} ; dcs.log {len(L)}",
+           er is not None and er[0] == VER and er[1] == etape and er2 is not None and er2[1] == etape and message_ok and len(W) == 2 and 59.9 <= ecarts_s[0] <= 61.2 and retire and reprise
+           and len(L) == 2 and "indisponible (" + etape + ")" in L[0] and "de nouveau ecrit" in L[1] and not rappels_en_erreur(p_))
+Lo = lectures("etat_ouverture_err")
+T_o = valeurs("etat_ouverture_err", "etat_tentatives")
+W = valeurs("etat_ouverture_err", "erreur_ecritures")
+entre = [x for x in T_o if W and W[0] < x < W[0] + 119.9 and abs(x - W[1]) > 0.01]
+ajoute("etat : entre deux essais, rien (H4)", "aucune ouverture de etat.txt ni lecture de DCS entre un echec et l'essai suivant", f"tentatives entre les deux {entre} ; lectures {Lo} contre {lectures('etat')}",
+       not entre and Lo[0] < lectures("etat")[0] - 100 and Lo[1] < lectures("etat")[1] - 100)
+ajoute("etat : erreur.txt refuse lui aussi (H4)", "aucune erreur ne remonte du hook ; etat.txt retire, pas de erreur.txt, une ligne a dcs.log puis la reprise, l'enregistrement continue",
+       f"etat {trace('etat_tout_refuse').get('1:60.5')} ; reprise {champs(trace('etat_tout_refuse').get('1:199.5'))} ; dcs.log {len(lignes_etat_log('etat_tout_refuse'))} ; rappels en erreur {len(rappels_en_erreur('etat_tout_refuse'))}",
+       trace("etat_tout_refuse").get("1:60.5") is None and sans_erreur_txt("etat_tout_refuse") and champs(trace("etat_tout_refuse").get("1:199.5")) == ("en-cours", "0", MISSION)
+       and len(lignes_etat_log("etat_tout_refuse")) == 2 and not rappels_en_erreur("etat_tout_refuse") and types_rrlog("etat_tout_refuse") == ref)
+W = valeurs("etat_persistant", "erreur_ecritures")
+Lp = lignes_etat_log("etat_persistant")
+T5 = trace("etat_persistant")
+grands = sum(1 for a_, b_ in zip(W, W[1:]) if 59.9 <= b_ - a_ <= 61.2)
+premiers = [l for l in Lp if "indisponible (ouverture)" in l]
+reprises = [l for l in Lp if "de nouveau ecrit" in l]
+ajoute("etat : erreur qui dure, pas une ligne par minute (H4)", "toute la mission 1 : erreur.txt reecrit toutes les 60 s, aucun etat, une seule ligne a dcs.log par noyau charge (le chargeur le relit a chaque mission : ici deux) ; la mission suivante ecrit de nouveau, une ligne de reprise",
+       f"essais en echec {W} ; dcs.log {len(premiers)} puis {len(reprises)} reprise ; mission 2 : {champs(T5.get('2:10.5'))}",
+       grands >= 3 and len(premiers) == 2 and len(reprises) == 1 and all(T5.get(k) is None for k in T5 if k.startswith("1:"))
+       and champs(T5.get("2:10.5")) == ("en-cours", "0", "Suite") and types_rrlog("etat_persistant")[0] == ref[0])
+M0 = {p: resultats(p).get("modele_lues") for p in ("etat_sans_dossier", "etat_sans_dossier_absent")}
+ajoute("etat : dossier absent sans getPause, l'horloge n'est pas lue pour l'etat (H5)", "autant de lectures de getModelTime que sans la panne ; rien a dcs.log, ni etat.txt ni erreur.txt",
+       f"{M0} ; ecritures {ecritures('etat_sans_dossier_absent')} ; dcs.log {lignes_etat_log('etat_sans_dossier_absent')}",
+       M0["etat_sans_dossier"] == M0["etat_sans_dossier_absent"] and not ecritures("etat_sans_dossier_absent") and not valeurs("etat_sans_dossier_absent", "erreur_ecritures")
+       and not lignes_etat_log("etat_sans_dossier_absent"))
 T3 = trace("etat_liste_err")
 ajoute("etat : get_player_list en erreur (C4)", "joueurs vide, l'etat continue, aucune ligne a dcs.log", f"{champs(T3.get('1:21.5'))} ; {lignes_etat_log('etat_liste_err')}",
        champs(T3.get("1:21.5")) == ("en-cours", "", MISSION) and not lignes_etat_log("etat_liste_err"))
+
+# v1.10.0, addendum 1 : la table Sim d'abord ; etat\api.txt dit ce que l'API offre
+API_NOMS = ["Sim", "DCS"] + [t + "." + n for t in ("Sim", "DCS") for n in ("getPause", "setPause", "exitProcess", "getMissionFilename")] + \
+           ["net." + n for n in ("missionlist_get", "missionlist_run", "load_mission", "stop_game", "start_server", "send_chat")]
+
+
+def api(profil, quand="1:10.5"):
+    """La ligne de etat\\api.txt a cet instant -> (version, {nom: "0"|"1"}) ; None si elle manque ou n'a pas la forme."""
+    c = trace(profil, "api_trace.txt").get(quand) or []
+    if len(c) != 5 + len(API_NOMS) or c[0] != "RRAPI" or c[1] != "1" or c[-1] != "fin" or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", c[2]):
+        return None
+    paires = [x.split("=") for x in c[4:-1]]
+    if [x[0] for x in paires] != API_NOMS:
+        return None
+    return c[3], dict(paires)
+
+
+ATT_PAUSE = {"1:19.5": ("en-cours", "0", MISSION), "1:121.5": ("en-pause", "0", MISSION), "1:149.5": ("en-pause", "0", MISSION), "1:151.5": ("en-cours", "0", MISSION)}
+cas = []
+for p_, attendu_t, sim_appele, dcs_appele in (("etat_sim_seul", ATT_PAUSE, True, False), ("etat_sim_dcs", ATT_PAUSE, True, False), ("etat", ATT_PAUSE, False, True)):
+    Tp = trace(p_)
+    mauvais = {k: champs(Tp.get(k)) for k, v in attendu_t.items() if champs(Tp.get(k)) != v}
+    s_, d_ = int(resultats(p_).get("sim_lues")), int(resultats(p_).get("pauses_lues_dcs"))
+    cas.append((p_, not mauvais and (s_ > 100) == sim_appele and (d_ > 100) == dcs_appele and sans_erreur_txt(p_) and not lignes_etat_log(p_), f"ecarts {mauvais} ; Sim {s_}, DCS {d_}"))
+# addendum 2 : Sim.getPause en erreur, DCS.getPause prend la suite ; les deux en erreur, l'horloge de la mission
+for p_, quoi, attendu_t, dcs_repond in (("etat_sim_err", "Sim.getPause en erreur, DCS.getPause bon", ATT_PAUSE, True), ("etat_sim_dcs_err", "les deux en erreur", ATT_H2, False)):
+    Tp = trace(p_)
+    mauvais = {k: champs(Tp.get(k)) for k, v in attendu_t.items() if champs(Tp.get(k)) != v}
+    s_, d_ = int(resultats(p_).get("sim_lues")), int(resultats(p_).get("pauses_lues_dcs"))
+    cas.append((quoi, not mauvais and s_ > 100 and d_ > 100 and (dcs_repond or champs(Tp.get("1:121.5"))[0] == "en-cours")
+                and sans_erreur_txt(p_) and not lignes_etat_log(p_), f"ecarts {mauvais} ; Sim {s_}, DCS {d_}"))
+ajoute("etat : Sim.getPause d'abord, DCS.getPause a defaut (addendum 1)", "Sim seul et les deux : la pause vient de Sim (DCS.getPause pas appele) ; DCS seul : de DCS ; Sim.getPause en erreur et DCS.getPause bon : de DCS ; les deux en erreur : de l'horloge ; aucun des deux : porte « getPause absent »",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} ; ecarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+BASE_API = {n: "0" for n in API_NOMS}
+cas = []
+for p_, a_un in (("etat", ["DCS", "DCS.getPause"]), ("etat_pause_absent", ["DCS"]), ("etat_sim_seul", ["Sim", "DCS", "Sim.getPause", "Sim.exitProcess"]),
+                 ("etat_sim_dcs", ["Sim", "DCS", "Sim.getPause", "Sim.exitProcess", "DCS.getPause", "DCS.exitProcess", "net.load_mission", "net.send_chat"])):
+    lu = api(p_)
+    attendu_a = dict(BASE_API, **{n: "1" for n in a_un})
+    cas.append((p_, lu is not None and lu == (VER, attendu_a), f"{lu and {k for k, v in lu[1].items() if v == '1'}}"))
+for p_ in ("etat_sans_dossier", "etat_sans_dossier_absent"):
+    present = os.path.exists(os.path.join(racine, p_, "Logs", "ReadyRoom", "etat", "api.txt"))
+    cas.append((p_, not present and not any(trace(p_, "api_trace.txt").values()), f"api.txt present {present}"))
+ajoute("etat : api.txt, les fonctions nommees sans etre appelees (addendum 1)", "une ligne RRAPI, 1, instant, version, nom=1 ou nom=0 pour chaque fonction, fin ; sans le dossier etat, pas de fichier ; aucune fonction appelee",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} ; ecarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'} ; appels interdits {resultats('etat_sim_dcs').get('appels_interdits')}",
+       all(c[1] for c in cas) and resultats("etat_sim_dcs").get("appels_interdits") == "0")
 
 # ------------------------------------------------------------ sortie
 sortie = ["| porte | attendu | mesure | verdict |", "|---|---|---|---|"]

@@ -1,6 +1,7 @@
 <#
-readyroom_ordres.ps1 -- v1.9.0 -- 23 decembre 2026
-Le canal d'ordres : la Ready Room peut demander a l'agent d'envoyer les enregistrements, de consulter la mise a jour, de donner sa version.
+readyroom_ordres.ps1 -- v1.10.0 -- 24 decembre 2026
+Le canal d'ordres : la Ready Room peut demander a l'agent d'envoyer les enregistrements, de consulter la mise a jour, de donner sa version, d'envoyer un rapport
+de diagnostic (1.10.0).
 Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, sauf si la cle "ordres" de
 readyroom_envoi.json le coupe (absente = true depuis la 1.9.0), apres la passe, le calque et la mise a jour, sous le verrou du passage.
 Ce fichier ne s'execute pas seul.
@@ -14,9 +15,13 @@ du dixieme, deja traite, canal ferme) recoit un POST "refuse" :
                  et le delai d'un envoi est ramene au temps restant jusqu'a 285 s ;
   agent-maj      l'appel de la version de la mise a jour tout de suite (toutes ses regles inchangees) ; pas lance apres 150 s ;
   agent-version  rien d'autre que rendre la version et l'etat de la mise a jour connu ;
+  diagnostic     le rapport de readyroom_diagnostic.ps1 (charge alors seulement), envoye en texte a l'adresse dont le dernier segment rrlog devient
+                 diagnostic ; pas lance apres 200 s. Depuis la 1.10.0, le meme envoi sert l'assistant (Send-OrdresDiagnostic) ;
   autre type     refuse.
 Le canal se ferme a 270 s du depart du passage (aucun appel du GET ne commence apres 265 s ; rien de reseau apres 290 s), ou quand la Ready Room dit non (404, 401, 403), ou
 des qu'une mise a jour vient d'etre installee.
+Un diagnostic en cours cede la main (1.10.0) : le signal est teste entre deux pieces du rapport, avant le filtre, avant le POST et pendant son attente ; le rapport est
+alors abandonne ("echec", rapport non envoye), puis le canal se ferme.
 Depuis la 1.9.0, le canal cede la main : quand le fichier de signal $script:OrdresSignal existe (pose par une passe qui attend le verrou), l'attente
 d'un GET et le repli, faits par tranches d'une seconde, s'arretent, et le canal se ferme (" cede "), jamais au milieu d'un ordre : apres lui.
 Le GET annonce aussi la case " Piloter le serveur " (en-tete X-RR-Agent-Pilotage-Serveur), qui ne declenche rien dans cette version.
@@ -40,6 +45,8 @@ $script:OrdresPostMinS = 3                # pas de POST si son delai serait de m
 $script:OrdresRrlogMaxS = 200             # l'ordre rrlog n'est pas lance apres 200 s
 $script:OrdresRrlogEnvoiS = 225           # aucun envoi de .rrlog ne commence apres 225 s quand il tourne sous un ordre
 $script:OrdresMajMaxS = 150               # l'ordre agent-maj n'est pas lance apres 150 s
+$script:OrdresDiagnosticMaxS = 200        # l'ordre diagnostic n'est pas lance apres 200 s
+$script:OrdresDelaiDiagnosticS = 30       # le delai du POST d'un rapport de diagnostic
 $script:OrdresParPassage = 30             # les ordres executes au plus par passage ; et les elements d'une reponse auxquels on repond au plus
 $script:OrdresAttenteS = 25               # l'attente que la Ready Room tient (?attente=)
 $script:OrdresDelaiGetS = 35              # le delai d'un GET, corps compris
@@ -50,12 +57,14 @@ $script:OrdresRapideS = 5                 # un 204 venu en moins de 5 s : la Rea
 $script:OrdresMax = 10                    # les ordres executes par reponse
 $script:OrdresReponseMax = 65536          # 64 Kio : le corps lu d'une reponse
 $script:OrdresDetailMax = 200             # un detail : 200 caracteres au plus
-$script:OrdresVersionRepli = 'RRA-V1.9.0' # la version rendue quand maj.json ne se lit pas
-$script:OrdresTypes = 'rrlog,agent-maj,agent-version'
+$script:OrdresVersionRepli = 'RRA-V1.10.0' # la version rendue quand maj.json ne se lit pas
+$script:OrdresTypes = 'rrlog,agent-maj,agent-version,diagnostic'
 $script:OrdresEtats = @('a-jour', 'disponible', 'installee', 'manuelle', 'echec')
 $script:OrdresJournal = $null
 $script:OrdresSignal = $null              # le chemin du signal de cession, pose par le script d'envoi ($null : le canal ne cede a personne)
 $script:OrdresAvantGet = $null             # pose par le script d'envoi quand l'etat du serveur est transmis : avant chaque GET, rend les en-tetes a ajouter (ou $null)
+$script:OrdresConfig = $null              # la configuration et le journal de ce passage, poses par le script d'envoi : le rapport de diagnostic les lit
+$script:OrdresJournalChemin = $null
 $script:OrdresAppels = 0
 $script:OrdresTraites = 0
 $script:OrdresIds = @{}                   # les identifiants executes dans ce passage
@@ -164,7 +173,7 @@ function ConvertTo-OrdresJsonTexte {
 
 # ------------------------------------------------------------------ l'appel : le seul du module
 function Read-OrdresCorps {
-    param($Rep, $Chrono, [double]$DelaiS)
+    param($Rep, $Chrono, [double]$DelaiS, [switch]$Cedable)
     # le corps d'une reponse 200 : 64 Kio au plus, lu sous le delai de l'appel en tout (chaque lecture est une tache attendue au plus le temps restant : le jeton
     # d'annulation n'est pas honore sous .NET Framework) ; une taille annoncee de plus de 64 Kio, un delai depasse ou une erreur : $null
     try {
@@ -178,7 +187,14 @@ function Read-OrdresCorps {
                 $reste = [int](($DelaiS * 1000) - $Chrono.ElapsedMilliseconds)
                 if ($reste -le 0) { return $null }
                 $t = $flux.ReadAsync($buf, $lu, $buf.Length - $lu)
-                if (-not $t.Wait($reste)) { return $null }
+                if ($Cedable) {
+                    # le corps d'un rapport de diagnostic s'attend par tranches d'une seconde
+                    while (-not $t.Wait([Math]::Max(1, [Math]::Min(1000, $reste)))) {
+                        $reste = [int](($DelaiS * 1000) - $Chrono.ElapsedMilliseconds)
+                        if (($reste -le 0) -or (Test-OrdresCeder)) { return $null }
+                    }
+                }
+                elseif (-not $t.Wait($reste)) { return $null }
                 $n = [int]$t.Result
                 if ($n -le 0) { break }
                 $lu += $n
@@ -194,10 +210,11 @@ function Read-OrdresCorps {
 }
 
 function Invoke-OrdresRequete {
-    param([string]$Methode, [string]$Adresse, $Cfg, [string]$Version, [string]$Json, [double]$DelaiS, [switch]$LireCorps, $Entetes = $null)
-    # le seul appel reseau du module (GET : l'attente des ordres ; POST : le resultat d'un ordre, ou l'etat du serveur), pas de redirection suivie, pas d'Expect: 100-continue,
+    param([string]$Methode, [string]$Adresse, $Cfg, [string]$Version, [string]$Json, [double]$DelaiS, [switch]$LireCorps, $Entetes = $null, [string]$TypeContenu = 'application/json', [switch]$Cedable)
+    # le seul appel reseau du module (GET : l'attente des ordres ; POST : le resultat d'un ordre, l'etat du serveur, ou un rapport de diagnostic : $Json est le corps,
+    # $TypeContenu son type), pas de redirection suivie, pas d'Expect: 100-continue,
     # un delai reel de $DelaiS secondes (en-tetes et corps) ; rend { Code (0 si aucune reponse) ; Octets (le corps d'un 200 du GET, ou d'un 200 de POST si $LireCorps, ou $null) ; Erreur (le type de l'erreur) }
-    # $Entetes : des en-tetes de plus (table nom -> valeur), ou $null
+    # $Entetes : des en-tetes de plus (table nom -> valeur), ou $null ; $Cedable : l'attente s'arrete au signal de cession (un GET l'est toujours)
     $res = [pscustomobject]@{ Code = 0; Octets = $null; Erreur = '' }
     $client = $null
     $req = $null
@@ -226,14 +243,14 @@ function Invoke-OrdresRequete {
         }
         else {
             $contenu = [System.Net.Http.ByteArrayContent]::new([byte[]]($script:OrdresUtf8.GetBytes($Json)))
-            $contenu.Headers.ContentType = New-Object System.Net.Http.Headers.MediaTypeHeaderValue('application/json')
+            $contenu.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse($TypeContenu)
             $req.Content = $contenu
         }
         if ($null -ne $Entetes) { foreach ($k in $Entetes.Keys) { $null = $req.Headers.TryAddWithoutValidation([string]$k, [string]$Entetes[$k]) } }
         $req.Headers.ExpectContinue = $false
         $tache = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead)
-        if ($Methode -eq 'GET') {
-            # l'attente d'un GET se fait par tranches d'une seconde (version 1.9.0) : au signal de cession, le GET est abandonne
+        if (($Methode -eq 'GET') -or $Cedable) {
+            # l'attente d'un GET (et, depuis la 1.10.0, du POST d'un rapport de diagnostic) se fait par tranches d'une seconde (version 1.9.0) : au signal de cession, l'appel est abandonne
             $limiteMs = [long](($DelaiS * 1000) + 1000)
             while (-not $tache.Wait([int][Math]::Max(1, [Math]::Min(1000, $limiteMs - $chrono.ElapsedMilliseconds)))) {
                 if (Test-OrdresCeder) {
@@ -248,7 +265,7 @@ function Invoke-OrdresRequete {
         elseif (-not $tache.Wait([int](($DelaiS * 1000) + 1000))) { $res.Erreur = 'delai'; return $res }
         $rep = $tache.Result
         $res.Code = [int]$rep.StatusCode
-        if ((($Methode -eq 'GET') -or $LireCorps) -and ($res.Code -eq 200)) { $res.Octets = (Read-OrdresCorps -Rep $rep -Chrono $chrono -DelaiS $DelaiS) }
+        if ((($Methode -eq 'GET') -or $LireCorps) -and ($res.Code -eq 200)) { $res.Octets = (Read-OrdresCorps -Rep $rep -Chrono $chrono -DelaiS $DelaiS -Cedable:$Cedable) }
         return $res
     }
     catch {
@@ -291,9 +308,77 @@ function Get-OrdresElement {
     return $res
 }
 
+# ------------------------------------------------------------------ le rapport de diagnostic (1.10.0)
+function Send-OrdresDiagnostic {
+    param($Cfg, [string]$Texte, [string]$Origine, [string]$Version, [string]$Id = '', [double]$DelaiS, [switch]$Cedable)
+    # un POST du rapport (texte UTF-8), pour l'ordre (" ordre ") comme pour l'assistant (" assistant ") ; jamais de nouvel essai. Rend { Envoye (vrai : 200 et un id
+    # conforme) ; Code (0 sans reponse) ; Erreur ; Kio }
+    $res = [pscustomobject]@{ Envoye = $false; Code = 0; Erreur = ''; Kio = [int][Math]::Ceiling($script:OrdresUtf8.GetByteCount($Texte) / 1024.0) }
+    $base = Get-OrdresAdresse -AdresseRrlog $Cfg.Adresse
+    if ($null -eq $base) { $res.Erreur = 'adresse sans /rrlog final'; return $res }
+    $adresse = $base.Substring(0, $base.Length - 'ordres'.Length) + 'diagnostic'
+    $entetes = @{ 'X-RR-Agent-Version' = $Version; 'X-RR-Agent-Origine' = $Origine }
+    if ($Id.Length -gt 0) { $entetes['X-RR-Agent-Ordre'] = $Id }
+    $appels = $script:OrdresAppels
+    $r = Invoke-OrdresRequete -Methode 'POST' -Adresse $adresse -Cfg $Cfg -Version $Version -Json $Texte -DelaiS $DelaiS -LireCorps -Entetes $entetes -TypeContenu 'text/plain; charset=utf-8' -Cedable:$Cedable
+    $script:OrdresAppels = $appels          # le compte du canal ne porte que les ordres
+    $res.Code = $r.Code
+    $res.Erreur = $r.Erreur
+    if (($r.Code -eq 200) -and ($null -ne $r.Octets)) {
+        try {
+            $o = ConvertFrom-Json -InputObject ($script:OrdresUtf8.GetString([byte[]]$r.Octets))
+            $p = $o.PSObject.Properties['id']
+            if (($null -ne $p) -and ($p.Value -is [string]) -and ([regex]::IsMatch([string]$p.Value, '\A[A-Za-z0-9-]{1,64}\z'))) { $res.Envoye = $true }
+        }
+        catch { }
+    }
+    return $res
+}
+
+function Invoke-OrdreDiagnostic {
+    param($Cfg, [string]$Paquet, [string]$Id)
+    # fabrique le rapport et l'envoie ; toute panne est un " echec ", jamais une erreur du passage
+    $e = [string][char]0xE9
+    $res = [pscustomobject]@{ Statut = 'echec'; Detail = ('rapport non envoy' + $e); Installee = $false }
+    $texte = $null
+    try {
+        . (Join-Path $PSScriptRoot 'readyroom_diagnostic.ps1')          # charge seulement quand il sert
+        $config = $script:OrdresConfig
+        if ([string]::IsNullOrEmpty($config)) { $config = [System.IO.Path]::Combine($Paquet, 'envoi', 'readyroom_envoi.json') }
+        $journal = $script:OrdresJournalChemin
+        if ([string]::IsNullOrEmpty($journal)) { $journal = [System.IO.Path]::Combine($Paquet, 'envoi', 'readyroom_envoi.log') }
+        $texte = Get-DiagRapport -Paquet $Paquet -Config $config -Journal $journal -Origine 'order' -Jetons @($Cfg.Jeton) -Ceder { Test-OrdresCeder }
+    }
+    catch {
+        Write-OrdresLog ('diagnostic : rapport non fabrique (' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ')')
+        return $res
+    }
+    $abandon = 'diagnostic : rapport abandonne, une autre passe demande la main'
+    if (($null -eq $texte) -or (Test-OrdresCeder)) {
+        Write-OrdresLog $abandon
+        return $res
+    }
+    $delai = [Math]::Min([double]$script:OrdresDelaiDiagnosticS, $script:OrdresReseauFinS - $script:Debut.Elapsed.TotalSeconds)
+    if ($delai -lt $script:OrdresPostMinS) {
+        Write-OrdresLog 'diagnostic : rapport non envoye, trop tard dans ce passage'
+        return $res
+    }
+    $envoi = Send-OrdresDiagnostic -Cfg $Cfg -Texte $texte -Origine 'ordre' -Version (Get-OrdresVersion -Paquet $Paquet) -Id $Id -DelaiS $delai -Cedable
+    if ((-not $envoi.Envoye) -and (Test-OrdresCeder)) {
+        Write-OrdresLog $abandon
+        return $res
+    }
+    if ($envoi.Envoye) {
+        $res.Statut = 'fait'
+        $res.Detail = 'rapport envoy' + $e + ', ' + $envoi.Kio + ' Kio'
+    }
+    elseif (($envoi.Code -ne 0) -and ($envoi.Code -ne 200)) { $res.Detail = 'rapport refus' + $e + ' (' + $envoi.Code + ')' }
+    return $res
+}
+
 # ------------------------------------------------------------------ les ordres
 function Invoke-OrdreUn {
-    param($Cfg, [string]$Paquet, [string]$Type)
+    param($Cfg, [string]$Paquet, [string]$Type, [string]$Id = '')
     # execute UN ordre ; rend { Statut (fait | refuse | echec) ; Detail ; Installee }. Une exception : echec, le type de l'exception seul.
     $res = [pscustomobject]@{ Statut = 'fait'; Detail = ''; Installee = $false }
     try {
@@ -354,6 +439,13 @@ function Invoke-OrdreUn {
         }
         elseif ($Type -ceq 'agent-version') {
             $res.Detail = (Get-OrdresEtatMaj -Paquet $Paquet)
+        }
+        elseif ($Type -ceq 'diagnostic') {
+            if ($script:Debut.Elapsed.TotalSeconds -ge $script:OrdresDiagnosticMaxS) {
+                $res.Statut = 'refuse'
+                $res.Detail = 'trop tard dans ce passage : redemander'
+            }
+            else { $res = Invoke-OrdreDiagnostic -Cfg $Cfg -Paquet $Paquet -Id $Id }
         }
         else {
             $res.Statut = 'refuse'
@@ -438,7 +530,7 @@ function Invoke-OrdresListe {
             continue
         }
         $script:OrdresIds[$el.Id] = $true
-        $r = Invoke-OrdreUn -Cfg $Cfg -Paquet $Paquet -Type $el.Type
+        $r = Invoke-OrdreUn -Cfg $Cfg -Paquet $Paquet -Type $el.Type -Id $el.Id
         $res.Traites++
         $script:OrdresTraites++
         Write-OrdresLog ('ordre ' + $el.Id + ' ' + (ConvertTo-OrdresMot -Valeur $el.Type) + ' : ' + $r.Statut)

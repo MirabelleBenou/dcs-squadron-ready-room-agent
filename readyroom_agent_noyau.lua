@@ -1,5 +1,5 @@
 -- ============================================================================
--- readyroom_agent_noyau.lua  --  agent 1.9.0  --  23 decembre 2026
+-- readyroom_agent_noyau.lua  --  agent 1.10.0  --  24 decembre 2026
 -- Noyau de l'agent serveur Ready Room : enregistreur local (.rrlog v6), aucun envoi reseau.
 -- NE PAS le mettre dans Scripts\Hooks\ : il se pose dans  <Saved Games>\DCS.xxx\Scripts\ReadyRoom\
 -- et c'est le chargeur (Scripts\Hooks\readyroom_agent.lua) qui le relit au debut de chaque mission.
@@ -41,14 +41,14 @@ if type(RR_REGLAGES) == "table" then
 end
 
 local RR_COLLECTOR = [=====[
--- Collecteur Ready Room v1.9.0 : environnement de script de la mission.
+-- Collecteur Ready Room v1.10.0 : environnement de script de la mission.
 -- Injecte par le hook via net.dostring_in("mission", "return (...)(a_do_script(...))").
 -- Seules des chaines (et un 0 de bourrage en fin de chunk) traversent a_do_script : jamais une table.
 -- Ce code ne doit contenir aucun crochet fermant suivi de 4 ou 5 signes egal (verifie a la construction).
 if RRAGENT then return RRAGENT.meta(), 0 end
 
 local CFG = RRAGENT_CFG
-local VERSION = "1.9.0"
+local VERSION = "1.10.0"
 local floor, ceil, sqrt, atan2, abs, max, min = math.floor, math.ceil, math.sqrt, math.atan2, math.abs, math.max, math.min
 local fmt, concat = string.format, table.concat
 local pcall, tostring, type, pairs, ipairs = pcall, tostring, type, pairs, ipairs
@@ -827,7 +827,7 @@ return RRAGENT.meta(), 0
 -- ============================================================================
 -- Noyau (environnement GUI du serveur) : ecrit sur disque, mesure, note les joueurs.
 -- ============================================================================
-local RR_VERSION = "1.9.0"
+local RR_VERSION = "1.10.0"
 local RR_FORMAT = "6"                -- version du format .rrlog
 local RELEVE_MAX_LIGNES = 1000       -- lignes rendues par appel de relève au plus
 local RELEVE_MAX_APPELS = 4          -- appels par relève, tant que le tampon de la mission n'est pas vide
@@ -1348,9 +1348,16 @@ end
 
 -- ---------------------------------------------------------------- l'etat du serveur (1.8.0)
 -- Logs\ReadyRoom\etat\etat.txt : une ligne, reecrite en entier. L'interrupteur est le dossier : le hook ne le cree jamais, sans lui
--- l'ouverture echoue et rien ne s'ecrit (la tache d'envoi le cree quand la case est cochee). Independant de l'enregistreur S.
+-- l'ouverture echoue et rien ne s'ecrit (la tache d'envoi le cree, sauf si la cle etat le coupe). Independant de l'enregistreur S.
+-- v1.10.0 : une erreur retire etat.txt, s'ecrit dans etat\erreur.txt (RRERREUR, 1, instant, version, etape, message, fin) et un nouvel
+-- essai a lieu toutes les ETAT_ESSAI_S de temps reel ; l'ecriture suivante qui reussit retire erreur.txt.
+-- etat\api.txt : au chargement du noyau, ce que l'API de DCS offre (RRAPI, 1, instant, version, nom=1 ou nom=0 ..., fin), sans rien appeler.
 local ETAT_GARDE_S = 10
-local E = { mission = false, depuis = utc(), etat = nil, joueurs = nil, lu = nil, ecrit = nil, muet = false }
+local ETAT_ESSAI_S = 60
+local ETAT_FIGE_S = 2          -- sans getPause : l'horloge de la mission immobile depuis ETAT_FIGE_S de temps reel vaut une pause
+local ETAT_MESSAGE_MAX = 200
+local E = { mission = false, depuis = utc(), etat = nil, joueurs = nil, lu = nil, ecrit = nil,
+            etape = nil, echec = nil, panne = false, mt = nil, mt_rt = nil }
 
 -- les n premiers caracteres (et non octets) d'un texte UTF-8
 local function coupe(s, n)
@@ -1390,63 +1397,152 @@ local function etat_joueurs()
   return nil
 end
 
--- ecrit si l'etat ou le nombre a change, sinon toutes les ETAT_GARDE_S ; rien n'est retenu quand l'ouverture est refusee : le
--- dossier qui nait sert des la seconde suivante
+-- la table Sim a remplace DCS dans l'API : Sim.getPause d'abord ; absent ou en erreur, DCS.getPause. Rend (reussi, valeur).
+local function lit_pause()
+  if type(Sim) == "table" and type(Sim.getPause) == "function" then
+    local ok, v = pcall(Sim.getPause)
+    if ok then return true, v end
+  end
+  return pcall(function() return DCS.getPause() end)
+end
+
+-- getPause (Sim puis DCS), ou a defaut (absents ou en erreur) l'horloge de la mission : en pause si elle n'a pas bouge entre deux lectures
+-- espacees d'au moins ETAT_FIGE_S de temps reel ; en cours tant que la seconde n'est pas faite
+local function etat_pause(rt)
+  local ok, v = lit_pause()
+  if ok then
+    E.mt = nil
+    return v == true
+  end
+  local mt = DCS.getModelTime()
+  if E.mt == nil or mt ~= E.mt or rt < E.mt_rt then
+    E.mt, E.mt_rt = mt, rt
+    return false
+  end
+  return rt - E.mt_rt >= ETAT_FIGE_S
+end
+
+-- une ecriture ou une fermeture qui ne rend rien n'est pas un echec : seul un message d'erreur en est un
+local function etat_verifie(ok, err)
+  if not ok and err ~= nil then error(err, 0) end
+end
+
+-- ecrit si l'etat ou le nombre a change, sinon toutes les ETAT_GARDE_S ; une ouverture refusee est une erreur
 local function etat_ecrire(rt, etat, joueurs, mission, force)
   if not force and etat == E.etat and joueurs == E.joueurs and E.ecrit and rt - E.ecrit < ETAT_GARDE_S then return end
-  local f = io.open(etat_dossier() .. SEP .. "etat.txt", "wb")
-  if not f then return end
-  local ok, err = f:write(row({ "RRETAT", "1", utc(), etat, E.depuis, joueurs and tostring(joueurs) or "", mission, "fin" }) .. "\n")
-  local okc, errc = f:close()
-  if not ok then error(err) end
-  if not okc then error(errc) end
+  E.etape = "ouverture"
+  local f, e = io.open(etat_dossier() .. SEP .. "etat.txt", "wb")
+  if not f then error(e or "", 0) end
+  E.etape = "ecriture"
+  local okw, errw = pcall(function()
+    etat_verifie(f:write(row({ "RRETAT", "1", utc(), etat, E.depuis, joueurs and tostring(joueurs) or "", mission, "fin" }) .. "\n"))
+  end)
+  local okc, errc = pcall(function() etat_verifie(f:close()) end)     -- ferme meme apres une ecriture en echec : le retrait doit passer
+  if not okw then error(errw, 0) end
+  if not okc then
+    E.etape = "fermeture"
+    error(errc, 0)
+  end
   E.etat, E.joueurs, E.ecrit = etat, joueurs, rt
+  E.echec = nil
+  pcall(function() os.remove(etat_dossier() .. SEP .. "erreur.txt") end)
+  if E.panne then
+    E.panne = false
+    logw("etat du serveur de nouveau ecrit", lv("INFO"))
+  end
 end
 
 local function etat_releve(rt, force)
   -- l'interrupteur d'abord : sans le dossier, aucun appel a DCS ni au reseau pour l'etat, aucune ouverture
+  E.etape = "dossier"
   if lfs.attributes(etat_dossier(), "mode") ~= "directory" then
-    E.ecrit = nil          -- le dossier qui renait sert des la seconde suivante
+    E.ecrit, E.echec, E.mt = nil, nil, nil          -- le dossier qui renait sert des la seconde suivante
     return
   end
   if not E.mission then
     etat_ecrire(rt, "mission-arretee", nil, "", force)
     return
   end
+  E.etape = "pause"
   local etat = "en-cours"
-  if DCS.getPause() == true then etat = "en-pause" end
-  etat_ecrire(rt, etat, etat_joueurs(), etat_mission(), force)
+  if etat_pause(rt) then etat = "en-pause" end
+  E.etape = "joueurs"
+  local joueurs = etat_joueurs()
+  E.etape = "mission"
+  local mission = etat_mission()
+  etat_ecrire(rt, etat, joueurs, mission, force)
 end
 
--- tout sous pcall ; une erreur : une ligne a dcs.log, et l'etat se tait jusqu'a la mission suivante
-local function etat_sur(fn)
-  if E.muet then return end
-  local ok, err = pcall(fn)
-  if not ok then
-    E.muet = true
-    E.ecrit = nil
-    pcall(function() os.remove(etat_dossier() .. SEP .. "etat.txt") end)     -- jamais un etat faux : l'agent dira « inconnu »
-    logw("etat du serveur indisponible jusqu'a la mission suivante : " .. tostring(err))
+-- la ligne de etat\erreur.txt ; ne leve jamais
+local function etat_dire_erreur(message)
+  pcall(function()
+    local f = io.open(etat_dossier() .. SEP .. "erreur.txt", "wb")
+    if not f then return end
+    pcall(function() f:write(row({ "RRERREUR", "1", utc(), RR_VERSION, E.etape, message, "fin" }) .. "\n") end)
+    f:close()
+  end)
+end
+
+-- tout sous pcall ; apres une erreur, plus rien avant ETAT_ESSAI_S. Une ligne a dcs.log au premier echec, une a la reprise.
+local function etat_sur(rt, force)
+  if E.echec and rt >= E.echec and rt - E.echec < ETAT_ESSAI_S then return end
+  E.etape = "dossier"
+  local ok, err = pcall(etat_releve, rt, force)
+  if ok then return end
+  E.echec, E.ecrit, E.mt = rt, nil, nil
+  pcall(function() os.remove(etat_dossier() .. SEP .. "etat.txt") end)     -- jamais un etat faux : l'agent dira « inconnu »
+  local message = ""
+  pcall(function() message = coupe(clean(tostring(err)), ETAT_MESSAGE_MAX) end)
+  etat_dire_erreur(message)
+  if not E.panne then
+    E.panne = true
+    logw("etat du serveur indisponible (" .. E.etape .. ") : " .. message .. " ; nouvel essai toutes les " .. ETAT_ESSAI_S .. " s")
   end
 end
 
+-- un debut ou une fin de mission reessaie tout de suite : apres la fin, aucune image ne vient plus le faire
 local function etat_bascule(mission)
-  if mission then E.muet = false end
   E.mission, E.depuis = mission, utc()
-  etat_sur(function()
-    local rt = reel()
-    E.lu = rt
-    etat_releve(rt, true)
-  end)
+  E.echec, E.mt = nil, nil
+  local rt = reel()
+  E.lu = rt
+  etat_sur(rt, true)
 end
 
 -- au plus une lecture par seconde reelle (onSimulationFrame tourne aussi pendant une pause)
 local function etat_image()
-  etat_sur(function()
-    local rt = reel()
-    if E.lu and rt >= E.lu and rt - E.lu < 1 then return end
-    E.lu = rt
-    etat_releve(rt, false)
+  local rt = reel()
+  if E.lu and rt >= E.lu and rt - E.lu < 1 then return end
+  E.lu = rt
+  etat_sur(rt, false)
+end
+
+-- une fois par chargement du noyau, si le dossier etat existe ; les fonctions ne sont pas appelees
+local function etat_api()
+  pcall(function()
+    if lfs.attributes(etat_dossier(), "mode") ~= "directory" then return end
+    local tables = { Sim = Sim, DCS = DCS, net = net }
+    local cols = { "RRAPI", "1", utc(), RR_VERSION }
+    local function dit(nom, lire)
+      local ok, v = pcall(lire)
+      cols[#cols + 1] = nom .. ((ok and v ~= nil) and "=1" or "=0")
+    end
+    for _, t in ipairs({ "Sim", "DCS" }) do
+      dit(t, function() return tables[t] end)
+    end
+    for _, t in ipairs({ "Sim", "DCS" }) do
+      for _, n in ipairs({ "getPause", "setPause", "exitProcess", "getMissionFilename" }) do
+        dit(t .. "." .. n, function() return tables[t][n] end)
+      end
+    end
+    for _, n in ipairs({ "missionlist_get", "missionlist_run", "load_mission", "stop_game", "start_server", "send_chat" }) do
+      dit("net." .. n, function() return tables.net[n] end)
+    end
+    cols[#cols + 1] = "fin"
+    local f = io.open(etat_dossier() .. SEP .. "api.txt", "wb")
+    if not f then return end
+    pcall(function() f:write(row(cols) .. "\n") end)
+    f:close()
   end)
 end
 
@@ -1481,6 +1577,7 @@ function agent.onPlayerDisconnect(id)
   if S and not S.off then guarded("J", on_player, "deconnexion", id) end
 end
 
+etat_api()
 etat_bascule(false)     -- au chargement : DCS demarre sans mission (au debut d'une mission, onSimulationStart l'ecrase aussitot)
 
 -- Le noyau n'enregistre rien lui-meme : il rend sa version et sa table de rappels au chargeur.

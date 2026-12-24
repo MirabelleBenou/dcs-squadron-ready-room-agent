@@ -21,6 +21,8 @@ une connexion coupee, une taille annoncee), puis la reponse par defaut (regler_o
 le statut regle (regler_ordres_post). Chaque requete est datee (rec["t"], l'horloge monotone du banc) : de quoi mesurer l'ecart entre deux appels.
 Version 1.8.0 : il tient aussi la route de l'etat du serveur (POST /api/agent/etat, meme jeton) : rend, dans l'ordre, les reponses posees (poser_etats :
 statut, corps brut, retard, connexion coupee), puis 200 {"id": "etat-<n>"} ; il garde le corps JSON recu et l'id rendu.
+Version 1.10.0 : il tient aussi la route du rapport de diagnostic (POST /api/agent/diagnostic, meme jeton, texte) : rend, dans l'ordre, les reponses posees
+(poser_diagnostics : statut, corps brut, retard, connexion coupee), puis 200 {"id": "diag-<n>"} ; il garde le texte recu.
 Il garde ce qu'il recoit (en-tetes, corps decompresse) pour les portes. Reglable : statut force (500...), connexion
 coupee, reponse retardee de n s, taille maximale ; et il peut s'arreter (ne plus ecouter) puis repartir sur le meme port.
 """
@@ -47,6 +49,9 @@ class FauxServeur:
         self.etats = []          # les reponses du POST /api/agent/etat, dans l'ordre ; vide : 200 {"id": "etat-<n>"} (version 1.8.0)
         self.etats_defaut = {}
         self.nb_etats = 0
+        self.diagnostics = []    # les reponses du POST /api/agent/diagnostic, dans l'ordre ; vide : 200 {"id": "diag-<n>"} (version 1.10.0)
+        self.diagnostics_defaut = {}
+        self.nb_diagnostics = 0
         self.nb_resultats = 0   # les POST de resultat d'un ordre recus
         self.depot = {}          # chemin -> reglages d'une reponse du depot de releases (voir servir)
         self.recus = []          # un dict par requete recue, dans l'ordre d'arrivee
@@ -102,6 +107,19 @@ class FauxServeur:
     def regler_etats(self, **kw):
         """La reponse par defaut (file vide) : les memes cles que poser_etats ; sans reglage : 200 et un id neuf."""
         self.etats_defaut = dict(kw)
+
+    def poser_diagnostics(self, *reponses):
+        """Les reponses suivantes du POST /api/agent/diagnostic : un dict {statut, brut: bytes, retard, coupe}."""
+        with self.verrou:
+            self.diagnostics.extend(reponses)
+
+    def regler_diagnostics(self, **kw):
+        """La reponse par defaut (file vide) : les memes cles que poser_diagnostics ; sans reglage : 200 et un id neuf."""
+        self.diagnostics_defaut = dict(kw)
+
+    def rapports(self):
+        """Les requetes du POST d'un rapport de diagnostic, dans l'ordre."""
+        return [r for r in self.recus if r["methode"] == "POST" and r["chemin"] == "/api/agent/diagnostic"]
 
     def resultats(self):
         """[(id, corps JSON decode)] des POST de resultats recus, dans l'ordre."""
@@ -188,6 +206,8 @@ class FauxServeur:
                     return self._resultat_ordre(rec, corps)
                 if self.path == "/api/agent/etat":
                     return self._etat(rec, corps)
+                if self.path == "/api/agent/diagnostic":
+                    return self._diagnostic(rec, corps)
                 if self.path != "/api/agent/rrlog":          # une autre route que celle du contrat : 404 (sonde de l'assistant, version 0.2.1)
                     rec["code"] = self._repondre(404)
                     return
@@ -379,6 +399,28 @@ class FauxServeur:
                 if corps_rep is None and statut == 200:
                     rec["id"] = "etat-%d" % n
                     corps_rep = json.dumps({"id": rec["id"]}).encode("utf-8")
+                try:
+                    rec["code"] = self._repondre(statut, corps=corps_rep)
+                except OSError:
+                    rec["code"] = "perdu"
+
+            def _diagnostic(self, rec, corps):
+                with srv.verrou:
+                    rep = srv.diagnostics.pop(0) if srv.diagnostics else dict(srv.diagnostics_defaut)
+                    srv.nb_diagnostics += 1
+                    n = srv.nb_diagnostics
+                rec["texte"] = corps.decode("utf-8", "replace")
+                if rep.get("retard"):
+                    time.sleep(rep["retard"])
+                if rep.get("coupe"):
+                    return self._couper(rec)
+                if self.headers.get("Authorization", "") != "Bearer " + srv.jeton:
+                    rec["code"] = self._repondre(401)
+                    return
+                statut = rep.get("statut", 200)
+                corps_rep = rep.get("brut")
+                if corps_rep is None and statut == 200:
+                    corps_rep = json.dumps({"id": "diag-%d" % n}).encode("utf-8")
                 try:
                     rec["code"] = self._repondre(statut, corps=corps_rep)
                 except OSError:

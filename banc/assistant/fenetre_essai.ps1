@@ -44,7 +44,7 @@ function Get-ConfigurationEnvoi { param([string]$Chemin) $script:NbValidation++;
 $script:NomsFonctionsFenetre = @('T', 'Update-AideJeton', 'Update-BoutonOeil', 'Set-EtatJetonAffiche', 'Set-JetonAffiche', 'Switch-JetonAffiche', 'Update-ReglagesLus', 'Update-ReglagesMajFenetre',
     'Update-EtatListeMaj', 'Invoke-ChangementPilotage', 'Invoke-ChangementPilotageServeur', 'Save-ReglagesDepuisFenetre', 'Set-LangueFenetre', 'Show-Lignes',
     'Update-EtatCadreBg', 'Update-VerifDossierBg', 'Update-ReglagesBgFenetre', 'Get-CoalitionBgChoisie', 'Save-ReglagesBgDepuisFenetre', 'Invoke-ChangementBg', 'Invoke-ChoixDossierBg',
-    'Invoke-EssaiBgDepuisFenetre')
+    'Invoke-EssaiBgDepuisFenetre', 'Invoke-DiagnosticFenetre')
 
 function Initialize-FenetreFactice {
     param($Ctx)
@@ -81,6 +81,8 @@ function Initialize-FenetreFactice {
     $script:Info = New-Faux @{}
     Add-Member -InputObject $script:Info -MemberType ScriptMethod -Name SetToolTip -Force -Value { param($c, $t) $null = $script:Infobulles.Add([string]$t) }
     $script:AppelsUpdateTextes = 0
+    $script:NbQuestions = 0
+    $script:ReponseDiag = $false
 }
 
 # doublures : tout ce qui est WinForms
@@ -89,6 +91,8 @@ function Invoke-Geste { param([scriptblock]$Action) & $Action }
 function Update-Fenetre { Update-ReglagesLus; return $null }
 function Update-Textes { $script:AppelsUpdateTextes++ }
 function Get-LignesOuverture { return @() }
+# la boite Oui / Non du diagnostic (1.10.0) : la reponse est celle de l'etape, et chaque question posee est comptee
+function Confirm-EnvoiDiagnostic { $script:NbQuestions++; return [bool]$script:ReponseDiag }
 
 function Get-ObservationFenetre {
     param([string]$Jeton)
@@ -125,6 +129,7 @@ function Get-ObservationFenetre {
         resultat_clair = (Test-ContientJeton ([string]$script:Resultat.Text) $Jeton)
         infobulles_clair = [bool](@($script:Infobulles | Where-Object { Test-ContientJeton $_ $Jeton }).Count -gt 0)
         infobulles = $script:Infobulles.Count
+        nb_questions = [int]$script:NbQuestions
     }
 }
 
@@ -154,6 +159,7 @@ function Invoke-EtapeFenetre {
         }
         'bg_dossier' { $script:ChampBgDossier.Text = [string]$Etape.texte; Invoke-ChoixDossierBg }
         'bg_essayer' { Invoke-EssaiBgDepuisFenetre }
+        'diagnostic' { $script:ReponseDiag = ([string]$Etape.reponse -eq 'oui'); Invoke-DiagnosticFenetre }      # « Enregistrer le diagnostic »
         'liste_choisie' { $script:ListeMaj.SelectedIndex = [int]$Etape.index; Save-ReglagesDepuisFenetre }
         'infobulles' {
             # ce que Update-Fenetre pose : le detail et les faits de la fenetre, de chaque etat, plus l'aide de l'oeil

@@ -67,6 +67,8 @@ def fichiers_release(version, port, tache=1, chargeur="1", marque="release", sch
     f["envoi/readyroom_calque.ps1"] = lire(os.path.join(RACINE, "envoi", "readyroom_calque.ps1"))       # le calque Battleground (1.4.0) : un fichier du paquet comme le module de la mise a jour
     f["envoi/readyroom_ordres.ps1"] = lire(os.path.join(RACINE, "envoi", "readyroom_ordres.ps1"))       # le canal d'ordres (1.7.0) : un fichier du paquet comme le calque
     f["envoi/readyroom_etat.ps1"] = lire(os.path.join(RACINE, "envoi", "readyroom_etat.ps1"))           # l'etat du serveur (1.8.0) : un fichier du paquet comme le canal
+    if os.path.exists(os.path.join(RACINE, "envoi", "readyroom_diagnostic.ps1")):     # le rapport de diagnostic (1.10.0) ; absent d'un arbre plus ancien
+        f["envoi/readyroom_diagnostic.ps1"] = lire(os.path.join(RACINE, "envoi", "readyroom_diagnostic.ps1"))
     f["envoi/installer_envoi.ps1"] = lire(os.path.join(RACINE, "envoi", "installer_envoi.ps1"))
     f["envoi/readyroom_envoi.exemple.json"] = lire(os.path.join(RACINE, "envoi", "readyroom_envoi.exemple.json"))
     for n in ("assistant.ps1", "noyau.ps1", "textes.ps1"):
