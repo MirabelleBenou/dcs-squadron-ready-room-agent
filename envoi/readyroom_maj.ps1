@@ -555,10 +555,10 @@ function Test-MajNomEntree {
 
 function Test-MajEntreeProtegee {
     param([string]$Rel)
-    # ce que l'archive ne doit jamais ecrire : la configuration, les journaux, le verrou, les preferences de l'assistant, le dossier maj\ et la corbeille
+    # ce que l'archive ne doit jamais ecrire : la configuration, les journaux, le verrou, les ordres gardes, les preferences de l'assistant, le dossier maj\ et la corbeille
     $r = $Rel.ToLowerInvariant()
     if (($r -eq 'maj') -or $r.StartsWith('maj/') -or ($r -eq 'corbeille') -or $r.StartsWith('corbeille/')) { return $true }
-    if (($r -eq 'readyroom_assistant.json') -or ($r -match '(\A|/)readyroom_envoi\.(json|log|log\.1|verrou)\z')) { return $true }
+    if (($r -eq 'readyroom_assistant.json') -or ($r -match '(\A|/)readyroom_envoi\.(json|log|log\.1|verrou|ordres)\z')) { return $true }
     if ($r -match '\.tmp\z') { return $true }
     return $false
 }
@@ -701,6 +701,44 @@ function Remove-EtatDossier {
         if ([System.IO.File]::Exists($f)) { [System.IO.File]::Delete($f) }
     }
     if (@([System.IO.Directory]::GetFileSystemEntries($p)).Count -eq 0) { [System.IO.Directory]::Delete($p) }
+}
+
+# ------------------------------------------------------------------ le dossier des ordres de mission (1.11.0) : retrait (case decochee, desinstallation)
+function Remove-CommandeDossier {
+    param([string]$Instance)
+    # <instance>\Logs\ReadyRoom\commande : ses fichiers, puis le dossier s'il est vide ; rien a travers un lien ou une jonction
+    $p = $Instance
+    if (Test-EtatLien -Chemin $p) { return }
+    foreach ($s in 'Logs', 'ReadyRoom', 'commande') {
+        $p = [System.IO.Path]::Combine($p, $s)
+        if (Test-EtatLien -Chemin $p) { return }
+    }
+    if (-not [System.IO.Directory]::Exists($p)) { return }
+    foreach ($f in [System.IO.Directory]::GetFiles($p)) {
+        if ([System.IO.Path]::GetFileName($f) -ceq 'ferme.txt') { continue }
+        try { [System.IO.File]::Delete($f) } catch { }          # un fichier tenu : le suivant, le dossier reste
+    }
+    # ferme.txt en dernier, et seulement quand il est seul : tant que le dossier garde autre chose, le hook n'y joue rien
+    $ferme = [System.IO.Path]::Combine($p, 'ferme.txt')
+    if ([System.IO.File]::Exists($ferme) -and (@([System.IO.Directory]::GetFileSystemEntries($p)).Count -eq 1)) {
+        try { [System.IO.File]::Delete($ferme) } catch { }
+    }
+    if (@([System.IO.Directory]::GetFileSystemEntries($p)).Count -eq 0) { [System.IO.Directory]::Delete($p) }
+}
+
+function Test-MajOrdreEnCours {
+    param($Instances)
+    # un ordre de mission est en cours sur une instance : une mise a jour ne s'installe pas pendant ce temps. Un fichier de plus de 15 min n'est plus un ordre.
+    foreach ($i in @($Instances)) {
+        foreach ($nom in 'ordre.txt', 'prise.txt', 'pris.txt', 'pris.tenu', 'annule.txt') {
+            try {
+                $f = [System.IO.Path]::Combine([string]$i, 'Logs', 'ReadyRoom', 'commande', $nom)
+                if ([System.IO.File]::Exists($f) -and (([DateTime]::UtcNow - [System.IO.File]::GetLastWriteTimeUtc($f)).TotalSeconds -lt 900)) { return $true }
+            }
+            catch { }
+        }
+    }
+    return $false
 }
 
 # ------------------------------------------------------------------ la pose : le plan, la sauvegarde, l'application, le retour arriere
@@ -1341,6 +1379,14 @@ function Invoke-MajSurPasse {
         'installer' {
             Write-MajLog ('version designee : ' + $r.Version + ' (' + $dec.Raison + ')')
             $instances = @(Get-InstancesAvecAgent -Racine $Cfg.RacineSavedGames -DossierEnregistrements $Cfg.Dossier | ForEach-Object { $_.Chemin })
+            if (Test-MajOrdreEnCours -Instances $instances) {
+                Write-MajLog 'mise a jour reportee : un ordre de mission est en cours'
+                # l'appel reste du : la passe suivante le refait sans attendre une heure
+                $ch['etat'] = 'disponible'; $ch['code'] = ''; $ch['detail'] = ''
+                $ch['dernier_appel'] = [DateTime]::UtcNow.AddSeconds(-$script:MajIntervalleAppelS).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture)
+                Save-MajEtat -Paquet $Paquet -Changes $ch
+                return
+            }
             $inst = Invoke-MajInstallation -Paquet $Paquet -Version $r.Version -Sha256 $r.Sha256 -Instances $instances -AutoriserTache $false -ApresPose $null
             if ($inst.Etat -eq 'ignoree') { Save-MajEtat -Paquet $Paquet -Changes @{ dernier_appel = $maintenantIso }; return }
             $ch['etat'] = $inst.Etat; $ch['code'] = $inst.Code; $ch['detail'] = $inst.Detail; $ch['heure'] = (Get-MajHeure)

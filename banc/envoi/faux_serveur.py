@@ -23,6 +23,7 @@ Version 1.8.0 : il tient aussi la route de l'etat du serveur (POST /api/agent/et
 statut, corps brut, retard, connexion coupee), puis 200 {"id": "etat-<n>"} ; il garde le corps JSON recu et l'id rendu.
 Version 1.10.0 : il tient aussi la route du rapport de diagnostic (POST /api/agent/diagnostic, meme jeton, texte) : rend, dans l'ordre, les reponses posees
 (poser_diagnostics : statut, corps brut, retard, connexion coupee), puis 200 {"id": "diag-<n>"} ; il garde le texte recu.
+Version 1.11.0 : il tient aussi la route de la liste des missions (POST /api/agent/missions, meme jeton, JSON) : statut regle par missions_statut.
 Il garde ce qu'il recoit (en-tetes, corps decompresse) pour les portes. Reglable : statut force (500...), connexion
 coupee, reponse retardee de n s, taille maximale ; et il peut s'arreter (ne plus ecouter) puis repartir sur le meme port.
 """
@@ -49,6 +50,7 @@ class FauxServeur:
         self.etats = []          # les reponses du POST /api/agent/etat, dans l'ordre ; vide : 200 {"id": "etat-<n>"} (version 1.8.0)
         self.etats_defaut = {}
         self.nb_etats = 0
+        self.missions_statut = 200      # la reponse du POST /api/agent/missions (version 1.11.0) ; il garde le corps JSON recu
         self.diagnostics = []    # les reponses du POST /api/agent/diagnostic, dans l'ordre ; vide : 200 {"id": "diag-<n>"} (version 1.10.0)
         self.diagnostics_defaut = {}
         self.nb_diagnostics = 0
@@ -208,6 +210,8 @@ class FauxServeur:
                     return self._etat(rec, corps)
                 if self.path == "/api/agent/diagnostic":
                     return self._diagnostic(rec, corps)
+                if self.path == "/api/agent/missions":
+                    return self._missions(rec, corps)
                 if self.path != "/api/agent/rrlog":          # une autre route que celle du contrat : 404 (sonde de l'assistant, version 0.2.1)
                     rec["code"] = self._repondre(404)
                     return
@@ -403,6 +407,16 @@ class FauxServeur:
                     rec["code"] = self._repondre(statut, corps=corps_rep)
                 except OSError:
                     rec["code"] = "perdu"
+
+            def _missions(self, rec, corps):
+                try:
+                    rec["json"] = json.loads(corps.decode("utf-8"))
+                except ValueError:
+                    rec["json"] = None
+                if self.headers.get("Authorization", "") != "Bearer " + srv.jeton:
+                    rec["code"] = self._repondre(401)
+                    return
+                rec["code"] = self._repondre(srv.missions_statut)
 
             def _diagnostic(self, rec, corps):
                 with srv.verrou:

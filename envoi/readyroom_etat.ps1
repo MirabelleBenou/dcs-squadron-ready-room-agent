@@ -1,5 +1,5 @@
 <#
-readyroom_etat.ps1 -- v1.10.0 -- 24 decembre 2026
+readyroom_etat.ps1 -- v1.11.0 -- 24 decembre 2026
 L'etat du serveur : pour chaque instance DCS ou l'agent est installe, dire a la Ready Room si une mission tourne, est en pause, si DCS est arrete ou si on ne sait pas.
 Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, sauf si la cle "etat" de readyroom_envoi.json
 le coupe (absente = true depuis la 1.9.0). Ce fichier ne s'execute pas seul.
@@ -10,6 +10,8 @@ Ce qu'il fait :
   - pendant le canal d'ordres, avant chaque GET : il relit ; un etat different du dernier retenu part par un POST, un etat semblable est dit par
     l'en-tete X-RR-Agent-Etat: <id> du GET.
 L'etat d'une instance vient de deux lectures : le verrou de Logs\dcs.log (tenu : DCS tourne) et la ligne que le hook ecrit dans Logs\ReadyRoom\etat\etat.txt.
+Depuis la 1.11.0, chaque instance porte aussi la version de l'agent : celle qui tourne (etat\api.txt, ligne H du dernier .rrlog), celle qui est posee dans
+l'instance (le noyau) et ce qui manque pour que la version posee serve. Trois numeros ou mots, jamais un chemin.
 Depuis la 1.10.0, un etat inconnu porte sa cause (cle " cause ") : lue dans etat\erreur.txt (ecrit par le hook apres une erreur) et, a defaut, dans la ligne H du
 dernier .rrlog (4 Kio).
 Ce qui part : le nom du dossier de l'instance, le nom du serveur (serverSettings.lua), l'etat, depuis quand, le nom de la mission, le nombre de joueurs. Jamais un nom
@@ -36,7 +38,9 @@ $script:EtatRelectureMs = 100
 $script:EtatCleMax = 64
 $script:EtatTexteMax = 100                # le nom du serveur et celui de la mission
 $script:EtatErreurFraisS = 180            # un erreur.txt du hook de 180 s au plus dit la cause
-$script:EtatNoyauCause = New-Object System.Version(1, 8, 0)          # le premier noyau qui ecrit etat.txt
+$script:EtatNoyauCause = New-Object System.Version(1, 10, 0)         # le premier noyau qui ecrit etat.txt la ou un write reussi ne rend rien (DCS) : avant, attend la prochaine mission
+$script:EtatMargePoseS = 60              # " echec " : le noyau qui tourne a ete charge plus d'une minute apres la pose
+$script:EtatVersionForme = '\A[0-9]{1,6}(\.[0-9]{1,6}){1,3}\z'
 $script:EtatEtapes = @('dossier', 'pause', 'joueurs', 'mission', 'ouverture', 'ecriture', 'fermeture')
 
 $script:EtatJournal = $null
@@ -49,7 +53,7 @@ $script:EtatArret = $false                # 404, 401, 403 : plus d'etat dans ce 
 $script:EtatEnvois = 0                    # les envois retenus pendant le canal
 $script:EtatDit = @{}                     # les causes deja au journal dans ce passage
 $script:EtatNoms = @{}                    # le nom du serveur par instance, une fois par passage
-$script:EtatNoyaux = @{}                  # la version du noyau du dernier .rrlog par instance, une fois par passage
+$script:EtatNoyaux = @{}                  # la ligne H du dernier .rrlog par instance (version, instant), une fois par passage
 $script:EtatCalque = $null                # le calque, charge a part (portee fille)
 
 function Write-EtatLog {
@@ -243,11 +247,12 @@ function Test-EtatChemin {
     return $false
 }
 
-function Get-EtatNoyau {
+function Get-EtatDernierLog {
     param([string]$Instance)
-    # la version du noyau (4e colonne de la ligne H) du dernier .rrlog de l'instance, par date d'ecriture ; '' a defaut. 4 Kio lus, une fois par passage.
+    # la ligne H du dernier .rrlog de l'instance, par date d'ecriture : { Version (4e colonne, '' a defaut) ; Instant (le debut ecrit, ou $null) ;
+    # Lancement : vrai si cet instant est celui du debut de la mission (partie 1), faux pour une partie coupee en route }. 4 Kio lus, une fois par passage.
     if ($script:EtatNoyaux.ContainsKey($Instance)) { return $script:EtatNoyaux[$Instance] }
-    $version = ''
+    $res = [pscustomobject]@{ Version = ''; Instant = $null; Lancement = $false }
     try {
         $logs = [System.IO.Path]::Combine($Instance, 'Logs')
         $rr = [System.IO.Path]::Combine($logs, 'ReadyRoom')
@@ -261,14 +266,23 @@ function Get-EtatNoyau {
                 $o = Read-EtatDebut -Chemin $dernier.FullName -Max $script:EtatLigneMax
                 if ($null -ne $o) {
                     $c = ([System.Text.Encoding]::GetEncoding(28591).GetString([byte[]]$o) -split "`n")[0].TrimEnd("`r").Split([char]9)
-                    if (($c.Length -ge 4) -and ($c[0] -ceq 'H') -and ($c[1] -ceq 'rrlog') -and ($c[3] -match '\A[0-9]{1,6}(\.[0-9]{1,6}){1,3}\z')) { $version = $c[3] }
+                    if (($c.Length -ge 4) -and ($c[0] -ceq 'H') -and ($c[1] -ceq 'rrlog') -and ($c[3] -match $script:EtatVersionForme)) {
+                        $res.Version = $c[3]
+                        if ($c.Length -ge 11) { $res.Instant = ConvertTo-EtatDate -Texte $c[8]; $res.Lancement = ($c[10] -ceq '1') }
+                    }
                 }
             }
         }
     }
-    catch { $version = '' }
-    $script:EtatNoyaux[$Instance] = $version
-    return $version
+    catch { $res = [pscustomobject]@{ Version = ''; Instant = $null; Lancement = $false } }
+    $script:EtatNoyaux[$Instance] = $res
+    return $res
+}
+
+function Get-EtatNoyau {
+    param([string]$Instance)
+    # la version du noyau du dernier .rrlog de l'instance ; '' a defaut
+    return (Get-EtatDernierLog -Instance $Instance).Version
 }
 
 function Get-EtatCause {
@@ -288,6 +302,80 @@ function Get-EtatCause {
     }
     catch { Write-EtatUneFois 'cause' ('cause illisible : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name) }
     return 'sans-fichier'
+}
+
+# ------------------------------------------------------------------ la version de l'agent, instance par instance (1.11.0)
+function Read-EtatApi {
+    param([string]$Instance)
+    # etat\api.txt, que le noyau (1.10.0 et au-dela) ecrit a son chargement : RRAPI, 1, instant, version, ..., fin ; $null s'il manque ou ne se lit pas
+    try {
+        if (Test-EtatChemin -Instance $Instance) { return $null }
+        $o = Read-EtatDebut -Chemin ([System.IO.Path]::Combine($Instance, 'Logs', 'ReadyRoom', 'etat', 'api.txt')) -Max $script:EtatLigneMax
+        if ($null -eq $o) { return $null }
+        $c = (((New-Object System.Text.UTF8Encoding($false)).GetString([byte[]]$o)) -split "`n")[0].TrimEnd("`r").Split([char]9)
+        if (($c.Length -lt 5) -or ($c[0] -cne 'RRAPI') -or ($c[1] -cne '1') -or ($c[$c.Length - 1] -cne 'fin') -or ($c[3] -notmatch $script:EtatVersionForme)) { return $null }
+        return [pscustomobject]@{ Version = $c[3]; Instant = (ConvertTo-EtatDate -Texte $c[2]); Lancement = $true }
+    }
+    catch { return $null }
+}
+
+function Read-EtatPose {
+    param([string]$Instance)
+    # le noyau pose dans l'instance : { Version ; Instant de la pose ($null s'il ne se sait pas) } ; $null s'il ne se lit pas. Rien a travers un lien ou une jonction.
+    try {
+        foreach ($chemin in @(@('Scripts', 'Hooks', 'readyroom_agent.lua'), @('Scripts', 'ReadyRoom', 'readyroom_agent_noyau.lua'), @('Scripts', 'ReadyRoom', 'readyroom_agent_reglages.lua'))) {
+            $p = $Instance
+            if (Test-EtatLien -Chemin $p) { return $null }
+            foreach ($s in $chemin) {
+                $p = [System.IO.Path]::Combine($p, $s)
+                if (Test-EtatLien -Chemin $p) { return $null }
+            }
+        }
+        $a = Get-AgentInstance -Instance ([pscustomobject]@{ Chemin = $Instance })
+        if (($null -eq $a.Version) -or ($a.Version -notmatch $script:EtatVersionForme)) { return $null }
+        $fichier = $a.Hook          # l'agent d'un seul fichier (1.0.0) ; sinon le noyau
+        if ($null -ne $a.Chargeur) { $fichier = $a.Noyau }
+        $instant = $null
+        $fi = New-Object System.IO.FileInfo($fichier)
+        if ($fi.Exists) {
+            # la plus tardive des deux dates : un fichier copie a la main garde la date d'ecriture de l'original
+            $instant = $fi.LastWriteTimeUtc
+            if ($fi.CreationTimeUtc -gt $instant) { $instant = $fi.CreationTimeUtc }
+        }
+        return [pscustomobject]@{ Version = $a.Version; Instant = $instant }
+    }
+    catch { return $null }
+}
+
+function Get-EtatVersions {
+    param([string]$Instance, [string]$Etat, [string]$Verrou, [DateTime]$Maintenant)
+    # { Service : le noyau qui tourne ; Pose : le noyau pose ; Attend : mission, demarrage, echec }, $null quand DCS est arrete (Service) ou qu'on ne sait pas
+    $res = [pscustomobject]@{ Service = $null; Pose = $null; Attend = $null }
+    try {
+        $pose = Read-EtatPose -Instance $Instance
+        if ($null -ne $pose) { $res.Pose = $pose.Version }
+        if ($Etat -ceq 'dcs-arrete') {
+            if ($null -ne $pose) { $res.Attend = 'demarrage' }
+            return $res
+        }
+        if (($Etat -ceq 'inconnu') -and ($Verrou -cne 'tenu')) { return $res }          # on ne sait pas si DCS tourne
+        $limite = $Maintenant.AddSeconds($script:EtatFuturS)
+        $sources = @(foreach ($s in @((Read-EtatApi -Instance $Instance), (Get-EtatDernierLog -Instance $Instance))) {
+                if (($null -ne $s) -and ($s.Version.Length -gt 0) -and ($null -ne $s.Instant) -and ($s.Instant -le $limite)) { $s }
+            })
+        $recente = $null
+        foreach ($s in $sources) { if (($null -eq $recente) -or ($s.Instant -gt $recente.Instant)) { $recente = $s } }
+        if ($null -eq $recente) { return $res }
+        $res.Service = $recente.Version
+        if (($null -eq $pose) -or ($res.Service -ceq $pose.Version)) { return $res }
+        $res.Attend = 'mission'
+        foreach ($s in $sources) {
+            # " echec " : une mission (ou DCS) a charge l'ancien noyau apres la pose ; jamais sur un doute
+            if ($s.Lancement -and ($s.Version -ceq $res.Service) -and ($null -ne $pose.Instant) -and (($s.Instant - $pose.Instant).TotalSeconds -gt $script:EtatMargePoseS)) { $res.Attend = 'echec' }
+        }
+    }
+    catch { Write-EtatUneFois 'version' ('version illisible : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name) }
+    return $res
 }
 
 # ------------------------------------------------------------------ le nom du serveur
@@ -321,7 +409,8 @@ function Limit-EtatTexte {
 # ------------------------------------------------------------------ le releve et le JSON
 function Get-EtatReleve {
     param($Cfg)
-    # toutes les instances ou l'agent est installe, arretees comprises ; rend des { Cle ; Nom ; Etat ; Depuis ; Mission ; Joueurs ; Cause ('' hors inconnu) }
+    # toutes les instances ou l'agent est installe, arretees comprises ; rend des { Cle ; Nom ; Etat ; Depuis ; Mission ; Joueurs ; Cause ('' hors inconnu) ;
+    # AgentService ; AgentPose ; AgentAttend ($null : voir Get-EtatVersions) }
     $res = New-Object System.Collections.ArrayList
     foreach ($i in @(Get-InstancesAvecAgent -Racine (Get-RacineSavedGames -Cfg $Cfg) -DossierEnregistrements $Cfg.Dossier)) {
         if ($i.Nom.Length -gt $script:EtatCleMax) {
@@ -348,7 +437,19 @@ function Get-EtatReleve {
         }
         $cause = ''
         if ($e.Etat -ceq 'inconnu') { $cause = Get-EtatCause -Instance $i.Chemin -Verrou $verrou -Ligne $ligne -Maintenant ([DateTime]::UtcNow) }
-        $null = $res.Add([pscustomobject]@{ Cle = $i.Nom; Nom = (Get-EtatNom -Instance $i.Chemin); Etat = $e.Etat; Depuis = $e.Depuis; Mission = $mission; Joueurs = $e.Joueurs; Cause = $cause })
+        $ligneReleve = [pscustomobject]@{ Cle = $i.Nom; Nom = (Get-EtatNom -Instance $i.Chemin); Etat = $e.Etat; Depuis = $e.Depuis; Mission = $mission; Joueurs = $e.Joueurs; Cause = $cause; AgentService = $null; AgentPose = $null; AgentAttend = $null }
+        $v = Get-EtatVersions -Instance $i.Chemin -Etat $e.Etat -Verrou $verrou -Maintenant ([DateTime]::UtcNow)
+        $ligneReleve.AgentService = $v.Service
+        $ligneReleve.AgentPose = $v.Pose
+        $ligneReleve.AgentAttend = $v.Attend
+        # la case " Piloter le serveur " cochee (1.11.0) : pilotable, vrai quand le hook qui sait piloter a donne signe de vie depuis 30 s au plus
+        $case = $Cfg.PSObject.Properties['PilotageServeur']
+        if (($null -ne $case) -and $case.Value) {
+            $pret = $false
+            if ($null -ne (Get-Command -Name 'Test-PilPilotable' -CommandType Function -ErrorAction SilentlyContinue)) { $pret = [bool](Test-PilPilotable -Instance $i.Chemin) }
+            $ligneReleve | Add-Member -NotePropertyName 'Pilotable' -NotePropertyValue $pret
+        }
+        $null = $res.Add($ligneReleve)
     }
     return @($res.ToArray())
 }
@@ -378,6 +479,14 @@ function ConvertTo-EtatInstancesJson {
             $cause = ''          # la cle n'existe que pour un etat inconnu ; elle fait partie de la signature
             $pc = $i.PSObject.Properties['Cause']
             if (($i.Etat -ceq 'inconnu') -and ($null -ne $pc) -and ([string]$pc.Value).Length -gt 0) { $cause = ',"cause":' + (ConvertTo-EtatJsonTexte $pc.Value) }
+            $pp = $i.PSObject.Properties['Pilotable']          # la cle n'existe que case cochee ; elle fait partie de la signature
+            if ($null -ne $pp) { $cause += ',"pilotable":' + ([string][bool]$pp.Value).ToLowerInvariant() }
+            foreach ($k in @(@('agent_service', 'AgentService'), @('agent_pose', 'AgentPose'), @('agent_attend', 'AgentAttend'))) {          # toujours la ; dans la signature
+                $pv = $i.PSObject.Properties[$k[1]]
+                $val = $null
+                if ($null -ne $pv) { $val = $pv.Value }
+                $cause += ',"' + $k[0] + '":' + (ConvertTo-EtatJsonTexte $val)
+            }
             '{"cle":' + (ConvertTo-EtatJsonTexte $i.Cle) + ',"nom":' + (ConvertTo-EtatJsonTexte $i.Nom) + ',"etat":' + (ConvertTo-EtatJsonTexte $i.Etat) +
             ',"depuis":' + (ConvertTo-EtatJsonTexte $i.Depuis) + ',"mission":' + (ConvertTo-EtatJsonTexte $i.Mission) + ',"joueurs":' + $joueurs + $cause + '}'
         })

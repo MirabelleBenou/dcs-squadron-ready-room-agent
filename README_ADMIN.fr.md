@@ -182,20 +182,21 @@ Ce chapitre vaut dès que le script d'envoi du §7 est installé. **Lire est per
 
 **Ce qui part de base**
 - les **enregistrements** terminés (§7) ;
-- l'**état** de chaque instance DCS où l'agent est installé : le nom de son dossier, le nom du serveur (lu dans `Config\serverSettings.lua`), l'état (en cours, en pause, sans mission, DCS arrêté ou inconnu) et, s'il est inconnu, pourquoi, depuis quand, le nom de la mission, le **nombre de joueurs** et l'heure du relevé ;
+- l'**état** de chaque instance DCS où l'agent est installé : le nom de son dossier, le nom du serveur (lu dans `Config\serverSettings.lua`), l'état (en cours, en pause, sans mission, DCS arrêté ou inconnu) et, s'il est inconnu, pourquoi, depuis quand, le nom de la mission, le **nombre de joueurs** et l'heure du relevé ; avec lui (à partir de la 1.11.0), pour chaque instance, la version de l'agent qui tourne, celle qui est posée dans l'instance et, si elles diffèrent ou si DCS est arrêté, ce que la version posée attend (la prochaine mission, le prochain démarrage de DCS, ou un chargement qui a échoué) ;
 - la **version** de l'agent, avec vos deux réglages de mise à jour (§8) ;
 - pour chaque commande de la Ready Room, son résultat : un statut, un court détail et la version ;
-- **seulement quand on le demande**, un rapport de diagnostic (ci-dessous).
+- **seulement quand on le demande**, un rapport de diagnostic (ci-dessous) ;
+- **case de pilotage du serveur cochée seulement** (ci-dessous), la liste des missions de chaque instance : leurs noms, jamais leurs chemins.
 
 **Les enregistrements contiennent le nom et l'identifiant DCS (UCID) des joueurs.** L'état du serveur et les résultats des commandes, eux, ne portent jamais : noms des joueurs, UCID, adresses, mots de passe, chemins. Le jeton ne sert qu'à l'authentification.
 
-**Les quatre commandes, et elles seules.** La Ready Room peut demander : envoyer les enregistrements maintenant (`rrlog`), consulter la mise à jour (`agent-maj`, avec vos réglages : elle n'installe rien que vous n'autorisiez déjà), donner la version (`agent-version`), envoyer un rapport de diagnostic (`diagnostic`, à partir de la 1.10.0). Toute autre demande est refusée.
+**Quatre commandes, et elles seules, tant que la case de pilotage du serveur est décochée.** La Ready Room peut demander : envoyer les enregistrements maintenant (`rrlog`), consulter la mise à jour (`agent-maj`, avec vos réglages : elle n'installe rien que vous n'autorisiez déjà), donner la version (`agent-version`), envoyer un rapport de diagnostic (`diagnostic`, à partir de la 1.10.0). Toute autre demande est refusée. La case décrite à la fin de ce chapitre ajoute les commandes de mission. À partir de la 1.11.0, une demande d'envoi des enregistrements, de consultation de la mise à jour ou de diagnostic qui arrive trop tard dans un passage est gardée pour le suivant, une à trois minutes plus tard, au lieu d'être refusée ; le script note son identifiant, son type et son heure d'arrivée dans `readyroom_envoi.ordres`, à côté de lui (30 au plus, abandonnées après 15 minutes).
 
 **La tâche reste en marche presque en continu.** Après sa passe, le script attend les commandes (un `GET` d'attente vers votre Ready Room, jamais un port ouvert chez vous) jusqu'à 4 min 30 s après son départ, puis la tâche de 5 minutes reprend. L'envoi à l'arrêt de Windows et « Lancer une passe » de l'assistant reprennent la main en quelques secondes quand le script attend une commande : ils posent à côté du script le petit fichier `readyroom_envoi.ceder`, et le canal se ferme. Pendant une passe ou une commande, l'extinction et l'assistant attendent 15 s au plus, puis renoncent. Pour l'état, le script crée `<instance>\Logs\ReadyRoom\etat\` (jamais à travers un lien ou une jonction) ; le hook, sans accès au réseau, y écrit `etat.txt`. Après une mise à jour, une instance peut dire « inconnu » jusqu'à sa mission suivante.
 
 **Le rapport de diagnostic** (à partir de la 1.10.0). Un texte en lecture seule, en anglais, pour dépanner un serveur d'accès difficile. Il ne quitte le serveur que si on le demande : par la commande `diagnostic` (`"ordres": false` la coupe), ou par **Enregistrer le diagnostic** dans l'assistant, qui ajoute le rapport à son fichier puis demande s'il faut aussi l'envoyer (**Non** est présélectionné ; seul le rapport part, pas le reste du fichier ; `"ordres": false` ne concerne pas l'assistant). Il part avec votre jeton, 256 Kio au plus (les plus vieilles lignes de journal sont coupées d'abord).
 
-- **Ce qu'il contient :** les versions (paquet, script d'envoi, Windows, PowerShell) ; vos réglages d'envoi sans le jeton ; la tâche planifiée ; les 300 dernières lignes de `readyroom_envoi.log` ; et, pour chaque instance où l'agent est installé : son état et sa cause, `etat.txt`, `erreur.txt`, `api.txt`, si DCS tient `dcs.log` et quand il a été écrit, les lignes de `dcs.log` écrites par l'agent (les 20 premières et les 80 dernières), les 40 fichiers les plus récents de `Logs\ReadyRoom` (nom, taille, date) et la version de l'agent du dernier enregistrement.
+- **Ce qu'il contient :** les versions (paquet, script d'envoi, Windows, PowerShell) ; vos réglages d'envoi sans le jeton ; la tâche planifiée ; les 300 dernières lignes de `readyroom_envoi.log` ; et, pour chaque instance où l'agent est installé : son état et sa cause, `etat.txt`, `erreur.txt`, `api.txt`, si DCS tient `dcs.log` et quand il a été écrit, les lignes de `dcs.log` écrites par l'agent (les 20 premières et les 80 dernières), les 40 fichiers les plus récents de `Logs\ReadyRoom` (nom, taille, date), la version de l'agent du dernier enregistrement et, à partir de la 1.11.0, les versions de l'agent (qui tourne, posée, attendue).
 - **Ce qu'il ne contient jamais :** le reste de `dcs.log`, le contenu d'un enregistrement (hors cette version de l'agent), le jeton, les mots de passe, les UCID, les adresses IP, les noms de compte ou de machine. Un filtre les remplace par `[masque]` sur le texte fini ; si le filtre échoue, le rapport n'est ni envoyé ni écrit. Les noms de mission et d'instance peuvent y figurer.
 
 **Un état inconnu dit pourquoi** (à partir de la 1.10.0) :
@@ -209,13 +210,27 @@ Ce chapitre vaut dès que le script d'envoi du §7 est installé. **Lire est per
 | `illisible` | `dcs.log` ne se lit pas |
 | `sans-fichier` | DCS tourne, aucun état n'a été écrit, et il n'y a rien de plus à dire |
 
-**`erreur.txt` et `api.txt`** (à partir de la 1.10.0), dans `Logs\ReadyRoom\etat\`. Quand l'agent dans DCS n'arrive pas à écrire l'état, il écrit pourquoi dans `erreur.txt` (une ligne : heure, version de l'agent, étape, message), réessaie chaque minute, et retire le fichier dès qu'il y arrive. À chaque début de mission, il écrit aussi `api.txt`, une ligne qui dit quelles fonctions serveur de DCS existent chez vous ; il n'en appelle aucune pour cela.
+**`erreur.txt` et `api.txt`** (à partir de la 1.10.0), dans `Logs\ReadyRoom\etat\`. Quand l'agent dans DCS n'arrive pas à écrire l'état, il écrit pourquoi dans `erreur.txt` (une ligne : heure, version de l'agent, étape, message), réessaie chaque minute, et retire le fichier dès qu'il y arrive. À chaque début de mission, il écrit aussi `api.txt`, une ligne qui dit quelles fonctions serveur de DCS existent chez vous, et ce qu'y rendent une écriture, une fermeture et un renommage réussis (essayés sur un fichier à lui, retiré aussitôt) ; il n'appelle aucune fonction serveur pour cela.
 
 **Couper.** Dans `readyroom_envoi.json` : `"ordres": false` pour les commandes, `"etat": false` pour l'état (le dossier `etat` est alors retiré à la passe suivante). Une clé absente vaut `true` ; une valeur qui n'est ni `true` ni `false` vaut `false`. Un choix déjà écrit est gardé, et l'assistant n'y touche pas. Les enregistrements et la mise à jour gardent leurs propres réglages (§7, §8).
 
-**La case « Piloter le serveur depuis la Ready Room »** (assistant, décochée ; clé `pilotage_serveur`, `false` par défaut). **Elle ne fait encore rien :** l'agent dit seulement à la Ready Room si elle est cochée. Avec les prochaines versions, elle couvrira, et rien d'autre :
-- les missions : charger, mettre en pause, reprendre, arrêter, déposer ;
-- DCS : démarrer, arrêter, relancer.
+**La case « Piloter le serveur depuis la Ready Room »** (assistant, décochée ; clé `pilotage_serveur`, `false` par défaut). **Cochée, elle laisse la Ready Room agir sur les missions** (à partir de la 1.11.0). Une case déjà cochée depuis la 1.9.0 prend effet avec cette version. Elle permet, et rien d'autre :
+- charger une mission de la liste du serveur ;
+- relancer la mission en cours ;
+- la mettre en pause et la reprendre ;
+- l'arrêter.
+
+DCS lui-même (démarrer, arrêter) et le dépôt de missions arriveront avec des versions suivantes.
+
+**Les joueurs sont prévenus.** Quand des joueurs sont connectés, la Ready Room peut demander un préavis de 1 ou 5 minutes : il s'affiche au chat et à l'écran, puis de nouveau 1 minute et 10 secondes avant la fin. La commande peut être annulée jusque-là, et s'exécute tout de suite si le dernier joueur part.
+
+**Garde-fous.** Seule une mission de la liste du serveur peut être chargée. Une commande est refusée si la mission n'est plus celle vue dans la Ready Room. Une commande que DCS ne prend pas en 15 secondes est abandonnée, jamais jouée plus tard. `serverSettings.lua` est lu, jamais écrit.
+
+**Ce qui part en plus, case cochée seulement :** les noms des missions de la liste (100 au plus), jamais leurs chemins, et laquelle tourne ; le résultat de chaque commande de mission ; et, avec l'état, si l'instance peut être pilotée à l'instant.
+
+**Comment ça marche.** Le script crée `<instance>\Logs\ReadyRoom\commande\` (jamais à travers un lien ou une jonction). L'agent dans DCS, sans accès au réseau, y lit l'ordre et y écrit le résultat ; sans ce dossier, il ne fait rien de tout cela. Une instance se pilote à partir de sa première mission jouée avec le nouvel agent. Les commandes de mission arrivent par le canal de commandes : avec `"ordres": false`, aucune n'arrive.
+
+**Couper.** Décochez la case (ou mettez `"pilotage_serveur": false`). Tant que le script attend les commandes, cela prend effet en quelques instants ; sinon quand il regarde de nouveau, au plus tard à sa passe suivante (dans les 5 minutes, ou tout de suite avec **Lancer une passe** dans l'assistant). Un ordre pas encore joué, même annoncé aux joueurs, est alors refusé ; d'ici là, il peut encore s'exécuter. Un chargement de mission déjà lancé n'est pas défait. Le dossier `commande` est retiré une fois que les résultats de ce qui a été joué sont arrivés à votre Ready Room (15 minutes au plus) ; d'ici là, rien de ce qu'il contient ne peut être joué. Avec `"ordres": false`, il est retiré tout de suite. La désinstallation retire aussi le dossier.
 
 N'hésitez pas à signaler au projet ce qui vous gêne, par l'un de ces trois canaux (les mêmes liens figurent au pied de la fenêtre de l'assistant) :
 

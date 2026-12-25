@@ -1175,14 +1175,17 @@ with open(m.monde["psscripts"], "wb") as f:
 m.ecrire_monde()
 m.hook_en_place()
 m.tache()
+gardes = os.path.join(m.paquet, "envoi", "readyroom_envoi.ordres")          # les ordres gardés (1.11.0) partent avec la tâche
+with open(gardes, "w") as f:
+    f.write("o1\trrlog\t2026-12-24T10:00:00Z\n")
 s2, d2 = m.op([{"op": "desinstaller", "instance": "DCS.server", "tache": True, "agent": True, "config": True, "enregistrements": True}],
-              supprimables=[re.escape(hookrel)] + [re.escape(x) for x in agentrel] + [re.escape(cfgrel), re.escape(rrdir) + r"/rr_[ab]\.rrlog(\.(envoye|sansjoueur|refuse))?"])
+              supprimables=[re.escape(hookrel)] + [re.escape(x) for x in agentrel] + [re.escape(cfgrel), re.escape(rel(gardes, m.racine)), re.escape(rrdir) + r"/rr_[ab]\.rrlog(\.(envoye|sansjoueur|refuse))?"])
 r2 = s2["sorties"][0]["r"] if s2["ok"] else {"Lignes": []}
 reste = sorted(os.listdir(os.path.join(inst, "Logs", "ReadyRoom")))
 intacts = all(sha256_fichier(os.path.join(m.paquet, "envoi", f)) == h for f, h in scripts.items())
-ok2 = (s2["ok"] and not os.path.exists(hook) and not os.path.exists(cfgp) and reste == ["notes.txt"] and intacts
+ok2 = (s2["ok"] and not os.path.exists(hook) and not os.path.exists(cfgp) and not os.path.exists(gardes) and reste == ["notes.txt"] and intacts
        and any("gpedit.msc" in l for l in r2["Lignes"]) and len([a for a in m.appels() if a["f"] == "Unregister-ScheduledTask"]) == 2)
-ajoute("désinstaller", "cases par défaut ; puis les quatre cochées : tâche retirée par -Desinstaller, chargeur, noyau et dossier de l'agent retirés, réglages sauvegardés à l'identique dans corbeille\\ du paquet, configuration et .rrlog intacts ; puis configuration et .rrlog supprimés, rien d'autre",
+ajoute("désinstaller", "cases par défaut ; puis les quatre cochées : tâche retirée par -Desinstaller, chargeur, noyau et dossier de l'agent retirés, réglages sauvegardés à l'identique dans corbeille\\ du paquet, configuration et .rrlog intacts ; puis configuration et .rrlog supprimés, les ordres gardés avec la tâche, rien d'autre",
        f"défaut : {len(unreg)} retrait(s) de la tâche par -Desinstaller, agent retiré et réglages sauvegardés {hook_retire1}, configuration intacte {cfg_intacte1}, .rrlog et marqueurs intacts {rr_intacts1} ; "
        f"quatre cochées : 2e retrait de la tâche {len([a for a in m.appels() if a['f'] == 'Unregister-ScheduledTask']) == 2}, configuration retirée {not os.path.exists(cfgp)}, dossier des enregistrements après : {reste}, "
        f"scripts d'envoi intacts : {intacts}, rappel gpedit.msc : {any('gpedit.msc' in l for l in r2['Lignes'])}",
@@ -2414,8 +2417,8 @@ ajoute("réglages visibles : la liste du mode sous pilotage (V5)", "case « Mise
 
 # ---- 1.9.0 (B1, B3) : la case « Piloter le serveur depuis la Ready Room », décochée au départ, écrite comme maj_pilotage
 TEXTE_PS = {"fr": "Piloter le serveur depuis la Ready Room", "en": "Control the server from the Ready Room"}
-AIDE_PS = {"fr": "Missions : charger, pause, reprise, arr\u00eat, d\u00e9p\u00f4t. DCS : d\u00e9marrer, arr\u00eater, relancer. Ces fonctions arriveront avec les prochaines versions.",
-           "en": "Missions: load, pause, resume, stop, upload. DCS: start, stop, restart. These functions will come with the next versions."}
+AIDE_PS = {"fr": "Missions : charger, relancer, pause, reprise, arr\u00eat. Un pr\u00e9avis s'affiche aux joueurs. DCS (d\u00e9marrer, arr\u00eater) et le d\u00e9p\u00f4t de missions arriveront avec les prochaines versions.",
+           "en": "Missions: load, restart, pause, resume, stop. Players see a notice. DCS (start, stop) and mission uploads will come with the next versions."}
 LIGNE_PS = {"fr": ("Pilotage du serveur : oui", "Pilotage du serveur : non"), "en": ("Server control: yes", "Server control: no")}
 cas = []
 for lg in ("fr", "en"):

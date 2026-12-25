@@ -1,4 +1,4 @@
--- Usage : lua5.1 run_banc.lua <readyroom_agent.lua> <dossier_de_sortie> <profil>
+-- Usage : lua5.1 run_banc.lua <readyroom_agent.lua> <dossier_de_sortie> <profil> [muet]
 -- Profils (v1.2.0 : decor | decor_evenements | decor_max | decor_sans_object | decor_parties | decor_parties_max | cfg_decor | land_ref | sans_land | land_erreur | renait | renait_parties) (v1.1.0 : decoupe_ref | decoupe | decoupe_zero | decoupe_evenements_ref | decoupe_evenements | vide | vide_retour | sans_joueur | cfg_decoupe | cfg_vide) : ref | pont_direct | pont_muet | evenements | eteint | panne_unite | panne_collecteur | deux_missions | tampon | paquets | cfg_air_m | cfg_air_cap | cfg_garde
 --   ref               pont decale, comme DCS 2.9.30
 --   pont_direct       a_do_script rend les valeurs du chunk telles quelles (DCS 2.9.13)
@@ -25,6 +25,7 @@ local scenario = dofile(dir .. "/scenario.lua")
 
 local agent, outdir, profil = arg[1], arg[2], arg[3] or "ref"
 assert(agent and outdir, "usage : run_banc.lua <agent.lua> <sortie> <profil>")
+sim.muet_tout = arg[4] == "muet"          -- v1.11.0 : write, close, os.rename et os.remove ne rendent rien
 
 local cfg, missions = {}, {}
 local avant_chargeur = nil

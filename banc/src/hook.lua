@@ -2,7 +2,7 @@
 -- ============================================================================
 -- Noyau (environnement GUI du serveur) : ecrit sur disque, mesure, note les joueurs.
 -- ============================================================================
-local RR_VERSION = "1.10.0"
+local RR_VERSION = "1.11.0"
 local RR_FORMAT = "6"                -- version du format .rrlog
 local RELEVE_MAX_LIGNES = 1000       -- lignes rendues par appel de relève au plus
 local RELEVE_MAX_APPELS = 4          -- appels par relève, tant que le tampon de la mission n'est pas vide
@@ -713,6 +713,27 @@ local function etat_api()
     for _, n in ipairs({ "missionlist_get", "missionlist_run", "load_mission", "stop_game", "start_server", "send_chat" }) do
       dit("net." .. n, function() return tables.net[n] end)
     end
+    -- ce que rendent ici une ecriture, une fermeture et un renommage reussis (rien, vrai, autre), sur un fichier d'essai retire aussitot
+    local function rendu(...)
+      if select("#", ...) == 0 then return "rien" end
+      if (...) == true then return "vrai" end
+      return "autre"
+    end
+    local essai = etat_dossier() .. SEP .. "api.essai"
+    local vu = { "autre", "autre", "autre" }
+    pcall(os.remove, essai)
+    pcall(function()
+      local e = io.open(essai .. ".tmp", "wb")
+      if not e then return end
+      vu[1] = rendu(e:write("x"))
+      vu[2] = rendu(e:close())
+      vu[3] = rendu(os.rename(essai .. ".tmp", essai))
+    end)
+    pcall(os.remove, essai)
+    pcall(os.remove, essai .. ".tmp")
+    cols[#cols + 1] = "io.write=" .. vu[1]
+    cols[#cols + 1] = "io.close=" .. vu[2]
+    cols[#cols + 1] = "os.rename=" .. vu[3]
     cols[#cols + 1] = "fin"
     local f = io.open(etat_dossier() .. SEP .. "api.txt", "wb")
     if not f then return end
@@ -721,22 +742,642 @@ local function etat_api()
   end)
 end
 
+-- ---------------------------------------------------------------- le pilotage des missions (1.11.0)
+-- Logs\ReadyRoom\commande\ : l'interrupteur. Le dossier est cree, vide et retire par la tache d'envoi (case "Piloter le serveur") ;
+-- absent, aucune fonction de pilotage n'est appelee. Une ligne par fichier, champs separes par des tabulations, "fin" au bout ;
+-- ecriture en deux temps (.tmp puis renommage). La prise d'un ordre est un renommage : la tache retire l'ordre par le meme geste,
+-- un seul des deux gagne. Independant de l'enregistreur S et de l'ecriture de l'etat ; une lecture par seconde reelle au plus.
+-- Dans DCS un geste reussi (write, close, os.rename, os.remove) peut ne rien rendre : un renommage se juge a son effet (P.renommer).
+--   ordre.txt     (tache)  RRORDRE 1 id type instant mission attendue attendue_depuis preavis_s annule texte fin
+--   annule.txt    (tache)  RRANNULE 1 id id_annule instant fin
+--   ferme.txt     (tache)  RRFERME 1 instant fin : la case est decochee, le dossier attend des resultats ; plus rien ne se joue
+--   pris.txt      (hook)   RRPRIS 1 id type etape instant fin_preavis puis : reels, visee, attendue, texte... fin
+--   resultat.txt  (hook)   RRRESULTAT 1 id statut detail fin ; une ligne par resultat, ajoutee a celles que la tache n'a pas lues
+--   missions.txt  (hook)   RRMISSIONS 1 en_cours tronquee fin, puis une ligne "id nom fin" par mission
+--   vie.txt       (hook)   RRVIE 1 instant version fin
+-- L'ordre en cours vit dans pris.txt, jamais seulement en memoire : le noyau est relu a chaque mission.
+local P = { lu = nil, vie = nil, liste = nil, id = nil, panne = false, muette = false, inerte = false }
+
+P.ORDRE_MAX_S = 15        -- un ordre.txt plus vieux est efface sans etre joue
+P.GARDE_S = 300           -- au chargement du noyau, un pris.txt "chargement" ou "rendre" plus jeune est garde
+P.VIE_S = 10
+P.ARRET_MAX_S = 60        -- net.stop_game sans fin de mission
+P.TEXTE_MAX = 200
+P.LISTE_MAX = 100
+P.CHAMPS = { "id", "type", "etape", "instant", "fin_le", "fin_rt", "etape_rt", "visee", "visee_nom", "attendue", "depuis",
+             "preavis", "dit60", "dit10", "statut", "detail", "annuleur", "texte" }
+
+function P.dossier()
+  return lfs.writedir() .. "Logs" .. SEP .. "ReadyRoom" .. SEP .. "commande"
+end
+
+function P.chemin(nom)
+  return P.dossier() .. SEP .. nom
+end
+
+function P.dossier_la()
+  local ok, v = pcall(function() return lfs.attributes(P.dossier(), "mode") == "directory" end)
+  return ok and v == true
+end
+
+function P.actif()
+  return type(os.rename) == "function" and P.dossier_la()
+end
+
+-- K2 : Sim si la table existe et porte la fonction, DCS a defaut ; net tel quel
+function P.fonction(nom)
+  if type(Sim) == "table" and type(Sim[nom]) == "function" then return Sim[nom] end
+  if type(DCS) == "table" and type(DCS[nom]) == "function" then return DCS[nom] end
+  return nil
+end
+
+function P.net(nom)
+  if type(net) == "table" and type(net[nom]) == "function" then return net[nom] end
+  return nil
+end
+
+-- secondes depuis 1970 d'un instant "AAAA-MM-JJTHH:MM:SSZ" (calendrier civil, sans fuseau) ; nil s'il est hors forme
+function P.secondes(s)
+  local y, m, d, h, mi, sec = tostring(s):match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)Z$")
+  if not y then return nil end
+  y, m, d = tonumber(y), tonumber(m), tonumber(d)
+  if m <= 2 then y, m = y - 1, m + 12 end
+  local jours = 365 * y + math.floor(y / 4) - math.floor(y / 100) + math.floor(y / 400) + math.floor((153 * (m - 3) + 2) / 5) + d - 719469
+  return jours * 86400 + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(sec)
+end
+
+-- ---------------------------------------------------------------- les fichiers
+function P.existe(nom)
+  local f = io.open(P.chemin(nom), "rb")
+  if not f then return false end
+  f:close()
+  return true
+end
+
+function P.lire(nom)
+  local f = io.open(P.chemin(nom), "rb")
+  if not f then return nil end
+  local t = f:read("*a")
+  f:close()
+  return t
+end
+
+function P.present(chemin)
+  return lfs.attributes(chemin, "mode") ~= nil
+end
+
+-- la case est decochee et le dossier attend encore des resultats : rien ne s'y joue plus, sans relire aucun reglage
+function P.ferme()
+  return P.present(P.chemin("ferme.txt"))
+end
+
+-- le seul renommage du pilotage. Dans DCS un renommage reussi peut ne rien rendre : il se juge a son effet. La destination
+-- est videe d'abord (sous Windows, rename ne remplace pas) : presente apres, c'est que ce geste l'y a mise. Une destination
+-- qui ne se vide pas : rien n'est tente. Vrai seulement si le geste est gagne.
+function P.renommer(source, dest)
+  pcall(os.remove, dest)
+  if P.present(dest) then return false end
+  pcall(os.rename, source, dest)
+  return P.present(dest)
+end
+
+-- ecriture en deux temps. Rend ecrit (la destination est la et le .tmp est parti), puis pose (le .tmp est parti : le
+-- renommage a eu lieu, meme si la tache a deja repris la destination ; rien d'ancien ne doit alors etre remis).
+function P.ecrire(nom, texte)
+  local dest = P.chemin(nom)
+  local tmp = dest .. ".tmp"
+  local f = io.open(tmp, "wb")
+  if not f then return false end
+  local okw = pcall(function() etat_verifie(f:write(texte)) end)
+  local okc = pcall(function() etat_verifie(f:close()) end)
+  if not (okw and okc) then
+    os.remove(tmp)
+    return false, false
+  end
+  local la = P.renommer(tmp, dest)
+  local pose = not P.present(tmp)
+  if not pose then os.remove(tmp) end
+  return la and pose, pose
+end
+
+function P.retirer(nom)
+  pcall(os.remove, P.chemin(nom))
+end
+
+-- les champs d'une ligne "TAG 1 ... fin" ; nil si elle est hors forme
+function P.champs(texte, tag, n)
+  if not texte then return nil end
+  local l = texte:gsub("[\r\n]+$", "")
+  local c = split(l, "\t")
+  if #c ~= n or c[1] ~= tag or c[2] ~= "1" or c[n] ~= "fin" then return nil end
+  return c
+end
+
+function P.ligne_pris(p)
+  local c = { "RRPRIS", "1" }
+  for _, k in ipairs(P.CHAMPS) do c[#c + 1] = clean(p[k]) end
+  c[#c + 1] = "fin"
+  return row(c) .. "\n"
+end
+
+function P.lire_pris()
+  local c = P.champs(P.lire("pris.txt"), "RRPRIS", #P.CHAMPS + 3)
+  if not c then return nil end
+  local p = {}
+  for i, k in ipairs(P.CHAMPS) do p[k] = c[i + 2] end
+  return p
+end
+
+-- change l'etape de pris.txt : il est d'abord pris par renommage (la tache le retire par le meme geste).
+-- true ; "absent" (la tache l'a retire : ne rien faire) ; false (a reessayer, ou ecriture impossible et pris.txt perdu)
+function P.remplacer(p)
+  if not P.renommer(P.chemin("pris.txt"), P.chemin("pris.tenu")) then
+    if P.existe("pris.txt") then return false end
+    return "absent"
+  end
+  local ecrit, pose = P.ecrire("pris.txt", P.ligne_pris(p))
+  if not ecrit then
+    if pose then P.retirer("pris.tenu") return "absent" end
+    P.renommer(P.chemin("pris.tenu"), P.chemin("pris.txt"))
+    return false
+  end
+  -- case decochee, la tache retire aussi pris.tenu : qui le renomme le premier gagne
+  if not P.renommer(P.chemin("pris.tenu"), P.chemin("pris.vu")) then
+    P.retirer("pris.txt")
+    return "absent"
+  end
+  P.retirer("pris.vu")
+  return true
+end
+
+-- ajoute des resultats { id, statut, detail } a ceux que la tache n'a pas encore lus
+function P.resultats(liste)
+  local lignes = {}
+  for _, r in ipairs(liste) do
+    lignes[#lignes + 1] = row({ "RRRESULTAT", "1", r[1], r[2], r[3], "fin" }) .. "\n"
+  end
+  local avant = ""
+  local pris = P.renommer(P.chemin("resultat.txt"), P.chemin("resultat.ancien"))
+  if pris then avant = P.lire("resultat.ancien") or ""
+  elseif P.existe("resultat.txt") then return false end          -- ni pris par ici, ni par la tache : a reessayer
+  local ecrit, pose = P.ecrire("resultat.txt", avant .. concat(lignes))
+  if ecrit then
+    P.retirer("resultat.ancien")
+    return true
+  end
+  if pris and not pose then P.renommer(P.chemin("resultat.ancien"), P.chemin("resultat.txt")) end
+  return false
+end
+
+-- rend le resultat d'un ordre deja a l'etape "rendre", puis retire pris.txt
+function P.rendre(p)
+  local l = { { p.id, p.statut, p.detail } }
+  if p.annuleur ~= "" then l[#l + 1] = { p.annuleur, "fait", "annulé" } end
+  if not P.resultats(l) then return false end
+  P.retirer("pris.txt")
+  return true
+end
+
+-- conclut l'ordre pris : l'etape "rendre" d'abord (jamais rejoue ensuite), le resultat apres
+function P.conclure(p, statut, detail, annuleur)
+  p.etape, p.statut, p.detail, p.annuleur, p.instant = "rendre", statut, detail, annuleur or "", utc()
+  local r = P.remplacer(p)
+  if r ~= true then return r == "absent" end
+  P.rendre(p)
+  return true
+end
+
+-- ---------------------------------------------------------------- les missions
+-- 16 chiffres hexadecimaux sur le chemin en minuscules (deux empreintes polynomiales : Lua 5.1 n'a pas d'operateurs de bits)
+function P.empreinte(chemin)
+  local s = tostring(chemin):gsub("/", "\\"):lower()
+  local a, b = 5381, 52711
+  for i = 1, #s do
+    local o = s:byte(i)
+    a = (a * 131 + o) % 4294967291
+    b = (b * 137 + o) % 4294967279
+  end
+  return fmt("%04x%04x%04x%04x", math.floor(a / 65536), a % 65536, math.floor(b / 65536), b % 65536)
+end
+
+function P.nom_mission(chemin)
+  local n = tostring(chemin):match("[^/\\]*$") or ""
+  n = n:gsub("%.[Mm][Ii][Zz]$", "")
+  return coupe(clean(n), 100)
+end
+
+-- la liste du serveur DCS, relue a l'instant : { chemin, ... } ; nil si la fonction manque ou ne rend pas de liste
+function P.liste_dcs()
+  local get = P.net("missionlist_get")
+  if not get then return nil end
+  local t = get()
+  if type(t) ~= "table" then return nil end
+  local l = type(t.missionList) == "table" and t.missionList or t
+  local r = {}
+  for _, f in ipairs(l) do
+    if type(f) == "string" then r[#r + 1] = f end
+  end
+  return r, tonumber(t.current)
+end
+
+-- le fichier de la mission en cours, ou nil
+function P.fichier()
+  local f = P.fonction("getMissionFilename")
+  if not f then return nil end
+  local ok, v = pcall(f)
+  if ok and type(v) == "string" and v ~= "" then return v end
+  return nil
+end
+
+function P.lisible(chemin)
+  local f = io.open(chemin, "rb")
+  if not f then return false end
+  f:close()
+  return true
+end
+
+function P.ecrire_vie()
+  return (P.ecrire("vie.txt", row({ "RRVIE", "1", utc(), RR_VERSION, "fin" }) .. "\n"))
+end
+
+function P.ecrire_missions()
+  local l = P.liste_dcs()
+  if not l then return end
+  local cours = ""
+  if E.mission then
+    local f = P.fichier()
+    if f then cours = P.empreinte(f) end
+  end
+  local t = { row({ "RRMISSIONS", "1", cours, #l > P.LISTE_MAX and "1" or "0", "fin" }) }
+  for i = 1, math.min(#l, P.LISTE_MAX) do
+    t[#t + 1] = row({ P.empreinte(l[i]), P.nom_mission(l[i]), "fin" })
+  end
+  local texte = concat(t, "\n") .. "\n"
+  if texte ~= P.liste or not P.existe("missions.txt") then
+    if not P.ecrire("missions.txt", texte) then return false end
+    P.liste = texte
+  end
+end
+
+-- ---------------------------------------------------------------- le preavis
+-- K9 : le texte est une donnee. Chaque octet part en \ddd dans le code envoye au pont.
+function P.annoncer(p, reste)
+  local msg = coupe(clean(p.texte), P.TEXTE_MAX)
+  if msg ~= "" then msg = msg .. " " end
+  msg = msg .. fmt("%d:%02d", math.floor(reste / 60), reste % 60)
+  local chat = P.net("send_chat")
+  if chat then pcall(chat, msg, true) end
+  pcall(function()
+    local octets = msg:gsub(".", function(c) return fmt("\\%03d", c:byte()) end)
+    bridge("trigger.action.outText(\"" .. octets .. "\", 10)\nreturn \"#T\", 0")
+  end)
+end
+
+-- ---------------------------------------------------------------- agir
+-- K3 : la mission en cours est celle que l'ecran montrait (ce que porte etat.txt), nom et depuis (a 2 s pres)
+function P.meme_mission(attendue, depuis)
+  local nom = E.mission and etat_mission() or ""
+  if nom ~= attendue then return false end
+  if depuis ~= "" then
+    local a, b = P.secondes(depuis), P.secondes(E.depuis)
+    if not a or not b or math.abs(a - b) > 2 then return false end
+  end
+  return true
+end
+
+local ABSENTE = "commande absente de cette version de DCS"
+local FERME = "refusé sur le serveur"
+
+-- ce que fera l'ordre, verifie a l'instant : { etape, faire, visee, visee_nom } ou nil, statut, detail
+function P.viser(genre, mission)
+  local changee = "la mission a changé"
+  if genre == "mission-charger" then
+    if not P.net("missionlist_get") then return nil, "echec", ABSENTE end
+    local l = P.liste_dcs() or {}
+    local fichier, index
+    for i, f in ipairs(l) do
+      if P.empreinte(f) == mission then fichier, index = f, i; break end
+    end
+    if not fichier or not P.lisible(fichier) then return nil, "refuse", "mission introuvable" end
+    local v = { etape = "chargement", visee = mission, visee_nom = P.nom_mission(fichier) }
+    if E.mission then
+      local cours = P.fichier()
+      if cours and P.empreinte(cours) == mission then
+        local charger = P.net("load_mission")
+        if not charger then return nil, "echec", ABSENTE end
+        v.faire = function() return charger(fichier) end
+      else
+        local lancer = P.net("missionlist_run")
+        if not lancer then return nil, "echec", ABSENTE end
+        v.faire = function() return lancer(index) end
+      end
+      return v
+    end
+    -- mission arretee : les reglages du serveur relus, l'index de depart change en memoire seulement ; serverSettings.lua n'est jamais ecrit
+    local demarrer = P.net("start_server")
+    if not demarrer then return nil, "echec", ABSENTE end
+    local env = {}
+    local f = loadfile(lfs.writedir() .. "Config" .. SEP .. "serverSettings.lua")
+    if f then
+      setfenv(f, env)
+      if not pcall(f) then env = {} end
+    end
+    local cfg = env.cfg
+    if type(cfg) ~= "table" or type(cfg.missionList) ~= "table" then return nil, "echec", "chargement refusé par DCS" end
+    for i, m in ipairs(cfg.missionList) do
+      if type(m) == "string" and P.empreinte(m) == mission then
+        cfg.listStartIndex = i
+        v.faire = function() return demarrer(cfg) end
+        return v
+      end
+    end
+    return nil, "refuse", "mission introuvable"
+  end
+  if not E.mission then return nil, "refuse", changee end
+  if genre == "mission-relancer" then
+    local charger = P.net("load_mission")
+    if not charger or not P.fonction("getMissionFilename") then return nil, "echec", ABSENTE end
+    local fichier = P.fichier()
+    if not fichier or not P.lisible(fichier) then return nil, "refuse", "mission introuvable" end
+    return { etape = "chargement", visee = P.empreinte(fichier), visee_nom = etat_mission(), faire = function() return charger(fichier) end }
+  end
+  if genre == "mission-pause" or genre == "mission-reprendre" then
+    local poser = P.fonction("setPause")
+    if not poser or not P.fonction("getPause") then return nil, "echec", ABSENTE end
+    local v = genre == "mission-pause"
+    return { etape = "pause", visee = "", visee_nom = "", faire = function() poser(v) end }
+  end
+  if genre == "mission-arreter" then
+    local arreter = P.net("stop_game")
+    if not arreter then return nil, "echec", ABSENTE end
+    return { etape = "arret", visee = "", visee_nom = "", faire = function() arreter() end }
+  end
+  return nil, "refuse", ABSENTE
+end
+
+-- la fin du preavis (ou l'ordre sans preavis) : tout est verifie de nouveau, l'etape est ecrite AVANT le geste
+function P.agir(p)
+  if P.ferme() then P.conclure(p, "refuse", FERME) return end
+  if not P.meme_mission(p.attendue, p.depuis) then P.conclure(p, "refuse", "la mission a changé") return end
+  local v, statut, detail = P.viser(p.type, p.visee)
+  if not v then P.conclure(p, statut, detail) return end
+  p.etape, p.etape_rt, p.instant = v.etape, fmt("%.3f", reel()), utc()
+  p.visee, p.visee_nom = v.visee, v.visee_nom
+  if P.remplacer(p) ~= true then return end
+  local ok, r = pcall(v.faire)
+  if ok and r ~= false then return end       -- apres le geste, plus rien n'est ecrit : la mission a pu changer pendant lui
+  logw("pilotage : " .. p.type .. " en echec : " .. clean(tostring(r)))
+  local q = P.lire_pris()
+  if q and q.id == p.id then
+    P.conclure(q, "echec", p.etape == "chargement" and "chargement refusé par DCS" or "DCS n'a pas répondu")
+  end
+end
+
+function P.suivre(p, rt)
+  local t = tonumber(p.etape_rt) or rt
+  if p.etape == "preavis" then
+    if P.ferme() then P.conclure(p, "refuse", FERME) return end
+    if not P.meme_mission(p.attendue, p.depuis) then P.conclure(p, "refuse", "la mission a changé") return end
+    local reste = (tonumber(p.fin_rt) or rt) - rt
+    if reste <= 0 or etat_joueurs() == 0 then P.agir(p) return end
+    local total = tonumber(p.preavis) or 0
+    if reste <= 10 and total > 10 and p.dit10 == "" then
+      p.dit10, p.dit60 = "1", "1"
+      if P.remplacer(p) == true then P.annoncer(p, 10) end
+    elseif reste <= 60 and total > 60 and p.dit60 == "" then
+      p.dit60 = "1"
+      if P.remplacer(p) == true then P.annoncer(p, 60) end
+    end
+  elseif p.etape == "pause" then
+    if rt - t < 1 then return end
+    local ok, v = lit_pause()
+    local voulu = p.type == "mission-pause"
+    if ok and (v == true) == voulu then
+      P.conclure(p, "fait", voulu and "en pause" or "reprise")
+    else
+      P.conclure(p, "echec", "DCS n'a pas répondu")
+    end
+  elseif p.etape == "arret" then
+    if rt - t >= P.ARRET_MAX_S then P.conclure(p, "echec", "DCS n'a pas répondu") end
+  elseif p.etape == "rendre" then
+    P.rendre(p)
+  end
+  -- "chargement" : seul onSimulationStart conclut (la tache rend "chargement trop long")
+end
+
+-- K10 : l'annulation, lue a chaque seconde
+function P.annulation()
+  local c = P.champs(P.lire("annule.txt"), "RRANNULE", 6)
+  if not c then return end
+  local id, cible = c[3], c[4]
+  P.id = id
+  local p = P.lire_pris()
+  local fait
+  if p and p.id == cible and p.etape == "preavis" then
+    fait = P.conclure(p, "refuse", "annulé", id)
+  else
+    fait = P.resultats({ { id, "refuse", "rien à annuler" } })
+  end
+  if fait then P.retirer("annule.txt") end
+  P.id = nil
+  if not fait then return cible end      -- annulation pas encore rendue : l'ordre vise ne bouge pas
+end
+
+function P.prendre(rt)
+  local c = P.champs(P.lire("ordre.txt"), "RRORDRE", 12)
+  if not c then return end
+  local emis = P.secondes(c[5])
+  if not emis or P.secondes(utc()) - emis > P.ORDRE_MAX_S then P.retirer("ordre.txt") return end
+  if P.existe("pris.txt") then return end
+  if not P.renommer(P.chemin("ordre.txt"), P.chemin("prise.txt")) then return end      -- la tache l'a retire
+  c = P.champs(P.lire("prise.txt"), "RRORDRE", 12)
+  if not c then P.retirer("prise.txt") return end
+  local p = { id = c[3], type = c[4], etape = "preavis", instant = utc(), fin_le = "", fin_rt = "", etape_rt = fmt("%.3f", rt),
+              visee = c[6], visee_nom = "", attendue = c[7], depuis = c[8], preavis = c[9], dit60 = "", dit10 = "",
+              statut = "", detail = "", annuleur = "", texte = coupe(c[11], P.TEXTE_MAX) }
+  P.id = p.id
+  local v, statut, detail
+  if not P.meme_mission(p.attendue, p.depuis) then statut, detail = "refuse", "la mission a changé"
+  else v, statut, detail = P.viser(p.type, p.visee) end
+  if not v then
+    P.resultats({ { p.id, statut, detail } })
+    P.retirer("prise.txt")
+    P.id = nil
+    return
+  end
+  p.visee, p.visee_nom = v.visee, v.visee_nom
+  local s = tonumber(p.preavis) or 0
+  local avec = s > 0 and etat_joueurs() ~= 0
+  if avec then
+    p.fin_rt, p.fin_le = fmt("%.3f", rt + s), os.date("!%Y-%m-%dT%H:%M:%SZ", os.time() + s)
+  end
+  local ecrit, pose = P.ecrire("pris.txt", P.ligne_pris(p))
+  if not ecrit then
+    if not pose then P.resultats({ { p.id, "echec", "DCS n'a pas répondu" } }) end      -- pose puis repris : la tache le tient
+    P.retirer("prise.txt")
+    P.id = nil
+    return
+  end
+  P.retirer("prise.txt")
+  if avec then P.annoncer(p, s) else P.agir(p) end
+  P.id = nil
+end
+
+-- une erreur : l'ordre en cours rend "echec", une ligne a dcs.log, jamais plus
+function P.sur(fn, ...)
+  local ok, err = pcall(fn, ...)
+  if ok then return end
+  pcall(function()
+    local p = P.lire_pris()
+    local id = P.id or (p and p.id)
+    P.id = nil
+    if not id then return end
+    P.retirer("prise.txt")
+    if p and p.id == id then P.retirer("pris.txt") end
+    P.resultats({ { id, "echec", "DCS n'a pas répondu" } })
+  end)
+  if not P.panne then
+    P.panne = true
+    logw("pilotage en erreur : " .. coupe(clean(tostring(err)), 200))
+  end
+end
+
+-- vie.txt et missions.txt echouent seuls : ni ordre, ni preavis, ni chargement ne sont touches ; une ligne a dcs.log, une fois
+function P.annonces()
+  for _, ecrire in ipairs({ P.ecrire_vie, P.ecrire_missions }) do
+    local ok, r = pcall(ecrire)
+    if (not ok or r == false) and not P.muette then
+      P.muette = true
+      pcall(function() logw("pilotage : vie.txt ou missions.txt non ecrit" .. (ok and "" or " : " .. coupe(clean(tostring(r)), 200))) end)
+    end
+  end
+end
+
+function P.publier(rt)
+  if P.vie and rt >= P.vie and rt - P.vie < P.VIE_S then return end
+  P.vie = rt
+  P.annonces()
+end
+
+-- dossier ferme (case decochee) : ni prise, ni annulation ; un preavis est refuse, ce qui est lance se conclut et se rend
+function P.ordres(rt)
+  local ferme = P.ferme()
+  local tenu
+  if not ferme then tenu = P.annulation() end
+  local p = P.lire_pris()
+  if p and p.id ~= tenu then
+    P.id = p.id
+    P.suivre(p, rt)
+    P.id = nil
+  end
+  if not ferme then P.prendre(rt) end
+end
+
+function P.image()
+  local rt = reel()
+  if P.lu and rt >= P.lu and rt - P.lu < 1 then return end
+  P.lu = rt
+  if not P.actif() then
+    P.vie, P.liste = nil, nil
+    if type(os.rename) ~= "function" and not P.inerte and P.dossier_la() then
+      P.inerte = true
+      logw("pilotage inerte : os.rename absent de cette version de DCS")
+    end
+    return
+  end
+  if P.ferme() then P.vie, P.liste = nil, nil else P.publier(rt) end
+  P.sur(P.ordres, rt)
+end
+
+-- K6 : un demarrage de mission conclut un chargement
+function P.demarrage()
+  if not P.actif() then return end
+  P.sur(function()
+    local p = P.lire_pris()
+    if not p then return end
+    P.id = p.id
+    if p.etape == "chargement" then
+      local f = P.fichier()
+      local bonne
+      if f then bonne = P.empreinte(f) == p.visee else bonne = etat_mission() == p.visee_nom end
+      if bonne then
+        P.conclure(p, "fait", p.type == "mission-relancer" and "mission relancée" or "mission chargée")
+      else
+        P.conclure(p, "echec", "chargement refusé par DCS")
+      end
+    elseif p.etape == "preavis" then
+      P.conclure(p, "refuse", "la mission a changé")
+    elseif p.etape == "rendre" then
+      P.rendre(p)
+    else
+      P.conclure(p, "echec", "DCS n'a pas répondu")
+    end
+    P.id = nil
+  end)
+  P.vie = nil
+end
+
+function P.arret()
+  if not P.actif() then return end
+  P.sur(function()
+    local p = P.lire_pris()
+    if not p then return end
+    P.id = p.id
+    if p.etape == "preavis" then
+      P.conclure(p, "refuse", "la mission a changé")
+    elseif p.etape == "arret" then
+      P.conclure(p, "fait", "mission arrêtée")
+    end
+    P.id = nil
+  end)
+  if not P.ferme() then P.annonces() end
+end
+
+-- K7 : au chargement du noyau au demarrage de DCS (aucune mission vue), un ordre trouve est efface sans etre joue.
+-- Le noyau n'ecrit aucune globale : "aucune mission vue" se demande a DCS (ni nom ni fichier de mission). Relu au debut d'une
+-- mission, le noyau en voit une, et pris.txt reste. Un chargement en cours peut ne montrer ni l'un ni l'autre : un pris.txt
+-- recent a l'etape "chargement" ou "rendre" reste (ces etapes ne rejouent rien).
+function P.mission_vue()
+  for _, n in ipairs({ "getMissionName", "getMissionFilename" }) do
+    local f = P.fonction(n)
+    if f then
+      local ok, v = pcall(f)
+      if ok and type(v) == "string" and v ~= "" then return true end
+    end
+  end
+  return false
+end
+
+function P.au_chargement()
+  if not P.actif() or P.mission_vue() then return end
+  local p, garde = P.lire_pris(), false
+  if p and (p.etape == "chargement" or p.etape == "rendre") then
+    local t = P.secondes(p.instant)
+    garde = t ~= nil and P.secondes(utc()) - t < P.GARDE_S
+  end
+  for _, n in ipairs({ "ordre.txt", "prise.txt", "pris.tenu", "annule.txt" }) do P.retirer(n) end
+  if not garde then P.retirer("pris.txt") end
+end
+
 -- ---------------------------------------------------------------- rappels DCS
 local agent = {}
 
 function agent.onSimulationStart()
   etat_bascule(true)
   guarded("start", start_mission)
+  P.demarrage()
 end
 
 function agent.onSimulationFrame()
   etat_image()
+  P.image()
   if not S or S.off then return end
   guarded("frame", frame)
 end
 
 function agent.onSimulationStop()
   etat_bascule(false)
+  P.arret()
   guarded("stop", stop_mission)
 end
 
@@ -753,6 +1394,7 @@ function agent.onPlayerDisconnect(id)
 end
 
 etat_api()
+pcall(P.au_chargement)
 etat_bascule(false)     -- au chargement : DCS demarre sans mission (au debut d'une mission, onSimulationStart l'ecrase aussitot)
 
 -- Le noyau n'enregistre rien lui-meme : il rend sa version et sa table de rappels au chargeur.

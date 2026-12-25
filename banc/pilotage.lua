@@ -1,0 +1,567 @@
+-- Banc du pilotage des missions, cote hook (1.11.0) : le vrai chargeur et le noyau assemble, avec des doublures de Sim, DCS et net.
+-- Usage : lua5.1 pilotage.lua <readyroom_agent.lua> <dossier_de_sortie>
+-- Toute la suite est rejouee une seconde fois (troisieme argument "muet") avec write, close, os.rename et os.remove qui ne rendent rien.
+-- Code de sortie : 1 s'il reste au moins un ecart. Le temps est simule (10 images par seconde) : os.date et os.time du hook suivent lui.
+local agent, racine, muet = arg[1], arg[2], arg[3] == "muet"
+assert(agent and racine, "usage : pilotage.lua <agent.lua> <sortie>")
+local noyau_src = (agent:match("^(.*)/[^/]*$") or ".") .. "/readyroom_agent_noyau.lua"
+
+local dir_banc = (arg[0] or ""):match("^(.*)/[^/]*$") or "."
+package.path = dir_banc .. "/?.lua;" .. package.path
+local M = require("pilotage_monde")(noyau_src, racine, muet)
+local BASE, TAB, lire, ecrire, champs, iso, monde = M.BASE, M.TAB, M.lire, M.ecrire, M.champs, M.iso, M.monde
+local M1, M2, M3 = "Alpha.miz", "Bravo Été.miz", "Charlie.miz"
+local nb_ok, nb_ko = 0, 0
+
+local function porte(nom, ok, mesure)
+  if ok then nb_ok = nb_ok + 1 else nb_ko = nb_ko + 1 end
+  if muet then nom = "[muet] " .. nom end
+  print(string.format("| %s | %s | %s |", nom, ok and "OK" or "ECART", tostring(mesure or "")))
+end
+
+-- ------------------------------------------------------------------ chaque ordre
+do
+  local w = monde()
+  w.ordre({ id = "c1", type = "mission-charger", mission = w.id(w.liste[2]) })
+  w.passer(3)
+  porte("charger une autre mission", w.dit() == "c1 fait mission chargée" and w.appels.missionlist_run == 1 and w.cours == w.liste[2] and w.gestes() == 1 and not w.existe("pris.txt") and not w.existe("ordre.txt"), w.dit())
+end
+do
+  local w = monde()
+  w.ordre({ id = "c2", type = "mission-charger", mission = w.id(w.liste[1]) })
+  w.passer(3)
+  porte("charger la mission en cours : load_mission", w.dit() == "c2 fait mission chargée" and w.appels.load_mission == 1 and w.gestes() == 1, w.dit())
+end
+do
+  local w = monde()
+  w.arreter()
+  w.passer(3)
+  w.ordre({ id = "c3", type = "mission-charger", mission = w.id(w.liste[3]) })
+  w.passer(3)
+  porte("charger, mission arretee : start_server", w.dit() == "c3 fait mission chargée" and w.appels.start_server == 1 and w.demarrage_cfg.listStartIndex == 3
+    and w.cours == w.liste[3] and w.gestes() == 1, w.dit())
+  porte("serverSettings.lua jamais ecrit", lire(w.dir .. "/Config/serverSettings.lua") == w.reglages)
+end
+do
+  local w = monde()
+  w.ordre({ id = "r1", type = "mission-relancer" })
+  w.passer(3)
+  porte("relancer", w.dit() == "r1 fait mission relancée" and w.appels.load_mission == 1 and w.cours == w.liste[1], w.dit())
+end
+do
+  local w = monde()
+  w.ordre({ id = "p1", type = "mission-pause" })
+  w.passer(1.05)
+  local avant = w.dit()
+  w.passer(2)
+  local a = w.dit()
+  w.ordre({ id = "p2", type = "mission-reprendre" })
+  w.passer(3)
+  porte("pause puis reprise, relue 1 s plus tard", avant == "" and a == "p1 fait en pause" and w.dit() == "p1 fait en pause ; p2 fait reprise" and w.pause == false, w.dit())
+end
+do
+  local w = monde()
+  w.ordre({ id = "s1", type = "mission-arreter" })
+  w.passer(3)
+  porte("arreter", w.dit() == "s1 fait mission arrêtée" and w.appels.stop_game == 1 and w.cours == nil and not w.existe("pris.txt"), w.dit())
+end
+
+-- ------------------------------------------------------------------ chaque refus
+local function refus(nom, preparer, ordre, attendu)
+  local w = monde()
+  preparer(w)
+  local avant = w.gestes()
+  ordre.id = "x"
+  w.ordre(ordre)
+  w.passer(3)
+  porte(nom, w.dit() == "x " .. attendu and w.gestes() == avant and not w.existe("pris.txt") and not w.existe("ordre.txt") and not w.existe("prise.txt"), w.dit())
+end
+local rien = function() end
+refus("refus : autre mission que celle attendue", rien, { type = "mission-relancer", attendue = "Une autre" }, "refuse la mission a changé")
+refus("refus : meme nom, depuis different", rien, { type = "mission-relancer", depuis = iso(-100) }, "refuse la mission a changé")
+refus("refus : aucune mission attendue et une tourne", rien, { type = "mission-pause", attendue = "", depuis = "" }, "refuse la mission a changé")
+refus("refus : relancer sans mission", function(w) w.arreter() w.passer(2) end, { type = "mission-relancer" }, "refuse la mission a changé")
+refus("refus : mission inconnue de la liste", rien, { type = "mission-charger", mission = "0123456789abcdef" }, "refuse mission introuvable")
+do
+  local w = monde()
+  os.remove(w.liste[2])
+  w.ordre({ id = "x", type = "mission-charger", mission = w.id(w.liste[2]) })
+  w.passer(3)
+  porte("refus : fichier absent du disque", w.dit() == "x refuse mission introuvable" and w.gestes() == 0, w.dit())
+end
+do
+  local w = monde()
+  w.ordre({ id = "d", type = "mission-pause", depuis = iso(2) })          -- a 2 s pres
+  w.passer(3)
+  porte("depuis a 2 s pres : accepte", w.dit() == "d fait en pause", w.dit())
+end
+
+-- ------------------------------------------------------------------ chaque echec
+for _, c in ipairs({ { "mission-pause", "DCS", "setPause" }, { "mission-reprendre", "DCS", "setPause" }, { "mission-relancer", "net", "load_mission" },
+                     { "mission-arreter", "net", "stop_game" }, { "mission-charger", "net", "missionlist_run" }, { "mission-charger", "net", "missionlist_get" } }) do
+  local w = monde()
+  w.HE[c[2]][c[3]] = nil
+  w.ordre({ id = "a", type = c[1], mission = w.id(w.liste[2]) })
+  w.passer(3)
+  porte("echec : " .. c[3] .. " absente (" .. c[1] .. ")", w.dit() == "a echec commande absente de cette version de DCS" and w.gestes() == 0, w.dit())
+end
+do
+  local w = monde()
+  w.arreter() w.passer(2)
+  w.HE.net.start_server = nil
+  w.ordre({ id = "a", type = "mission-charger", mission = w.id(w.liste[2]) })
+  w.passer(3)
+  porte("echec : start_server absente", w.dit() == "a echec commande absente de cette version de DCS", w.dit())
+end
+do
+  local w = monde()
+  w.autre = w.liste[3]
+  w.ordre({ id = "e", type = "mission-charger", mission = w.id(w.liste[2]) })
+  w.passer(3)
+  porte("echec : une autre mission demarre", w.dit() == "e echec chargement refusé par DCS", w.dit())
+end
+do
+  local w = monde()
+  w.load_faux = true
+  w.ordre({ id = "e", type = "mission-relancer" })
+  w.passer(3)
+  porte("echec : load_mission rend false", w.dit() == "e echec chargement refusé par DCS" and not w.existe("pris.txt"), w.dit())
+end
+do
+  local w = monde()
+  w.pause_tetue = true
+  w.ordre({ id = "e", type = "mission-pause" })
+  w.passer(3)
+  porte("echec : la pause ne tient pas", w.dit() == "e echec DCS n'a pas répondu", w.dit())
+end
+do
+  local w = monde()
+  w.stop_sourd = true
+  w.ordre({ id = "e", type = "mission-arreter" })
+  w.passer(58)
+  local avant = w.dit()
+  w.passer(5)
+  porte("echec : stop_game sans fin de mission, 60 s", avant == "" and w.dit() == "e echec DCS n'a pas répondu" and w.appels.stop_game == 1, w.dit())
+end
+do
+  local w = monde()
+  w.HE.DCS.setPause = function() error("en panne") end
+  w.ordre({ id = "e", type = "mission-pause" })
+  w.passer(3)
+  local l = w.erreurs()
+  porte("echec : une fonction leve une erreur, une ligne a dcs.log", w.dit() == "e echec DCS n'a pas répondu" and l == 1 and not w.existe("pris.txt"), w.dit() .. " ; lignes " .. l)
+end
+do
+  local w = monde()
+  w.HE.net.missionlist_get = function() error("liste en panne") end
+  w.ordre({ id = "e", type = "mission-charger", mission = "0123456789abcdef" })
+  w.passer(45)
+  local l = w.erreurs()
+  porte("echec : erreur pendant la prise (K1), une ligne a dcs.log (et une pour missions.txt, qui lit la meme liste), rien de plus", w.dit() == "e echec DCS n'a pas répondu" and l == 2 and not w.existe("prise.txt") and not w.existe("pris.txt"), w.dit() .. " ; lignes " .. l)
+end
+do
+  local w = monde()
+  w.chargement_perdu = true
+  w.ordre({ id = "e", type = "mission-relancer" })
+  w.passer(330)
+  porte("chargement sans demarrage : le hook ne conclut ni ne rejoue", w.dit() == "" and w.appels.load_mission == 1 and w.existe("pris.txt"), w.dit())
+end
+
+-- ------------------------------------------------------------------ le preavis
+local function temps(l)
+  local r = {}
+  for _, e in ipairs(l) do r[#r + 1] = e.m end
+  return table.concat(r, " / ")
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  local t0 = w.t
+  w.ordre({ id = "v", type = "mission-relancer", preavis = 300, texte = "Relance" })
+  w.passer(295)
+  local avant = w.gestes()
+  w.passer(10)
+  local e = w.ecran
+  porte("preavis de 5 min : au depart, a 1 min, a 10 s, chat et ecran", avant == 0 and w.dit() == "v fait mission relancée" and temps(e) == "Relance 5:00 / Relance 1:00 / Relance 0:10"
+    and temps(w.chat) == temps(e) and e[2].t - t0 >= 239 and e[2].t - t0 <= 242 and e[3].t - t0 >= 289 and e[3].t - t0 <= 292 and w.appels.load_mission == 1, temps(e))
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.ordre({ id = "v", type = "mission-pause", preavis = 60, texte = "Pause" })
+  w.passer(30)
+  local pris = w.existe("pris.txt") and w.gestes() == 0
+  w.passer(35)
+  porte("preavis de 1 min : 1:00 une seule fois puis 0:10", pris and temps(w.ecran) == "Pause 1:00 / Pause 0:10" and w.dit() == "v fait en pause", temps(w.ecran))
+end
+do
+  local w = monde()
+  w.ordre({ id = "v", type = "mission-relancer", preavis = 300, texte = "Relance" })
+  w.passer(3)
+  porte("aucun joueur : on agit tout de suite, rien d'affiche", w.dit() == "v fait mission relancée" and #w.chat == 0, w.dit())
+end
+do
+  local w = monde()
+  w.joueurs = { 2, 3 }
+  w.ordre({ id = "v", type = "mission-relancer", preavis = 300 })
+  w.passer(20)
+  local avant = w.gestes()
+  w.joueurs = {}
+  w.passer(4)
+  porte("preavis vide de ses joueurs : on agit", avant == 0 and w.dit() == "v fait mission relancée", w.dit())
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.ordre({ id = "v", type = "mission-relancer", preavis = 60 })
+  w.passer(20)
+  w.annuler("z", "v")
+  w.passer(90)
+  porte("preavis annule : les deux resultats, rien de joue", w.dit() == "v refuse annulé ; z fait annulé" and w.gestes() == 0 and not w.existe("pris.txt") and not w.existe("annule.txt"), w.dit())
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.ordre({ id = "v", type = "mission-relancer", preavis = 60 })
+  w.passer(20)
+  w.annuler("z", "un-autre")
+  w.passer(3)
+  local a = w.dit()
+  w.passer(45)
+  porte("annuler un autre ordre : rien a annuler, le preavis continue", a == "z refuse rien à annuler" and w.dit() == "z refuse rien à annuler ; v fait mission relancée", w.dit())
+end
+do
+  local w = monde()
+  w.annuler("z", "v")
+  w.passer(3)
+  porte("annuler hors preavis", w.dit() == "z refuse rien à annuler", w.dit())
+  w.chargement_perdu = true
+  w.ordre({ id = "v", type = "mission-relancer" })
+  w.passer(3)
+  w.annuler("y", "v")
+  w.passer(3)
+  porte("annuler pendant le chargement : rien a annuler", w.dit() == "z refuse rien à annuler ; y refuse rien à annuler" and w.existe("pris.txt"), w.dit())
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.ordre({ id = "v", type = "mission-relancer", preavis = 60 })
+  w.passer(20)
+  w.cb.onSimulationStop()
+  w.demarrer(w.liste[3])
+  w.passer(90)
+  porte("preavis interrompu par un changement de mission", w.dit() == "v refuse la mission a changé" and w.gestes() == 0, w.dit())
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.ordre({ id = "v", type = "mission-pause", preavis = 60 })
+  w.passer(20)
+  w.arreter()
+  w.passer(90)
+  porte("preavis interrompu par un arret de mission", w.dit() == "v refuse la mission a changé" and w.gestes() == 0, w.dit())
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.ordre({ id = "v", type = "mission-pause", preavis = 60 })
+  w.passer(20)
+  w.pause = true                                -- une mission en pause : le preavis court (temps reel)
+  w.passer(45)
+  porte("le preavis court pendant une pause", w.dit() == "v fait en pause", w.dit())
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.pont_refuse = true
+  w.ordre({ id = "v", type = "mission-pause", preavis = 60, texte = "Pont" })
+  w.passer(65)
+  porte("pont refuse : le chat suffit, l'ordre continue", w.dit() == "v fait en pause" and #w.ecran == 0 and temps(w.chat) == "Pont 1:00 / Pont 0:10", temps(w.chat))
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  local piege = "\"guillemets\" ]====] \\ \\065 été \"..os.exit()..\" ]] [["
+  w.ordre({ id = "v", type = "mission-pause", preavis = 60, texte = piege })
+  w.passer(3)
+  porte("texte hostile : affiche tel quel, rien d'execute", w.ecran[1] and w.ecran[1].m == piege .. " 1:00" and w.chat[1].m == piege .. " 1:00" and w.execute == 0, w.ecran[1] and w.ecran[1].m)
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.ordre({ id = "v", type = "mission-pause", preavis = 60, texte = string.rep("é", 300) })
+  w.passer(3)
+  porte("texte coupe a 200 caracteres", w.ecran[1] and w.ecran[1].m == string.rep("é", 200) .. " 1:00", w.ecran[1] and #w.ecran[1].m)
+end
+
+-- ------------------------------------------------------------------ jamais deux fois, jamais apres un refus
+do
+  local w = monde()
+  w.passer(30)
+  local depuis = w.depuis
+  w.ordre({ id = "r1", type = "mission-relancer" })
+  w.passer(6)
+  w.ordre({ id = "r2", type = "mission-relancer", depuis = depuis })
+  w.passer(3)
+  porte("deux « Relancer » : le second refuse", w.dit() == "r1 fait mission relancée ; r2 refuse la mission a changé" and w.appels.load_mission == 1, w.dit())
+end
+do
+  local w = monde()
+  w.ordre({ id = "o", type = "mission-relancer", emis = iso(w.t - 16) })
+  w.passer(3)
+  porte("ordre de plus de 15 s : efface, jamais joue", w.dit() == "" and w.gestes() == 0 and not w.existe("ordre.txt"), w.dit())
+  w.ordre({ id = "p", type = "mission-pause", emis = iso(w.t - 13) })
+  w.passer(3)
+  porte("ordre de 14 s au plus : joue", w.dit() == "p fait en pause", w.dit())
+end
+do
+  local w = monde({ mission = false, avant = function(x)
+    ecrire(x.cmd .. "/ordre.txt", table.concat({ "RRORDRE", "1", "o", "mission-relancer", iso(0), "", "", "", "0", "", "", "fin" }, TAB) .. "\n")
+    ecrire(x.cmd .. "/pris.txt", "RRPRIS" .. TAB .. "reste d'une session\n")
+  end })
+  local efface = not w.existe("ordre.txt") and not w.existe("pris.txt")
+  w.demarrer(w.liste[1])
+  w.passer(3)
+  porte("ordre trouve au demarrage de DCS : efface, jamais joue", efface and w.dit() == "" and w.gestes() == 0, w.dit())
+end
+do
+  local w = monde()
+  w.retenir = true                                -- le chargement n'arrive pas encore
+  w.ordre({ id = "n", type = "mission-charger", mission = w.id(w.liste[2]) })
+  w.passer(3)
+  local pris = w.existe("pris.txt") and w.dit() == ""
+  local neuf = assert(lire(noyau_src)):gsub('local RR_VERSION = "[%d%.]+"', 'local RR_VERSION = "9.9.9"', 1)
+  ecrire(w.dir .. "/Scripts/ReadyRoom/readyroom_agent_noyau.lua", neuf)          -- le noyau relu est un autre : tout vient de pris.txt
+  w.retenir = false
+  w.passer(12)
+  local v = champs((lire(w.cmd .. "/vie.txt") or ""):gsub("\n$", ""))
+  porte("noyau relu pendant un chargement : conclu par pris.txt", pris and w.dit() == "n fait mission chargée" and v[4] == "9.9.9" and w.appels.missionlist_run == 1, w.dit())
+end
+do
+  local w = monde()
+  w.ordre({ id = "a", type = "mission-pause" })
+  os.rename(w.cmd .. "/ordre.txt", w.cmd .. "/ordre.retire")          -- la tache le retire avant le hook
+  w.passer(3)
+  porte("ordre retire avant la prise : jamais joue", w.dit() == "" and w.gestes() == 0, w.dit())
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.ordre({ id = "a", type = "mission-pause", preavis = 60 })
+  w.passer(20)
+  os.rename(w.cmd .. "/pris.txt", w.cmd .. "/pris.retire")            -- la tache le retire pendant le preavis
+  w.passer(60)
+  porte("pris.txt retire pendant le preavis : jamais joue", w.dit() == "" and w.gestes() == 0, w.dit())
+end
+do
+  local w = monde()
+  w.chargement_perdu = true
+  w.ordre({ id = "a", type = "mission-relancer" })
+  w.passer(3)
+  w.ordre({ id = "b", type = "mission-pause" })
+  w.passer(3)
+  porte("un ordre en cours : le suivant n'est pas pris", w.existe("ordre.txt") and w.gestes() == 1, w.dit())
+  w.passer(15)
+  porte("puis efface a 15 s", not w.existe("ordre.txt") and w.gestes() == 1, w.dit())
+end
+
+-- ------------------------------------------------------------------ vie, liste, interrupteur
+do
+  local w = monde()
+  local function vie() return champs((lire(w.cmd .. "/vie.txt") or ""):gsub("\n$", "")) end
+  local a = vie()
+  w.passer(11)
+  local b = vie()
+  w.arreter()
+  w.passer(25)
+  local c = vie()
+  porte("vie.txt : reecrit toutes les 10 s, mission ou non", a[1] == "RRVIE" and a[4]:match("^1%.11%.%d+$") and a[5] == "fin" and b[3] > a[3] and c[3] >= iso(w.t - 10), c[3])
+end
+do
+  local w = monde()
+  local t = lire(w.cmd .. "/missions.txt")
+  local l = {}
+  for x in t:gmatch("[^\n]+") do l[#l + 1] = champs(x) end
+  porte("missions.txt : en cours, puis id et nom, sans chemin", l[1][1] == "RRMISSIONS" and l[1][3] == w.id(w.liste[1]) and l[1][4] == "0" and #l == 4 and l[3][1] == w.id(w.liste[2])
+    and l[3][1]:match("^%x+$") and #l[3][1] == 16 and l[3][2] == "Bravo Été" and not t:find("/", 1, true), t:gsub("\n", " | "))
+  w.liste[#w.liste] = nil
+  w.passer(11)
+  local n = select(2, lire(w.cmd .. "/missions.txt"):gsub("\n", ""))
+  w.arreter()
+  w.passer(2)
+  porte("missions.txt : suit la liste ; sans mission, en cours vide", n == 3 and champs(lire(w.cmd .. "/missions.txt"):match("[^\n]+"))[3] == "", n)
+end
+do
+  local noms = {}
+  for i = 1, 105 do noms[i] = string.format("m%03d.miz", i) end
+  local w = monde({ missions = noms })
+  local t = lire(w.cmd .. "/missions.txt")
+  porte("missions.txt : 100 au plus, tronquee", select(2, t:gsub("\n", "")) == 101 and champs(t:match("[^\n]+"))[4] == "1")
+end
+do
+  local w = monde({ dossier = false })
+  w.joueurs = { 2 }
+  w.passer(30)
+  w.arreter()
+  w.passer(5)
+  w.demarrer(w.liste[2])
+  w.passer(5)
+  local n = 0
+  for _, k in ipairs({ "missionlist_get", "missionlist_run", "load_mission", "stop_game", "start_server", "setPause", "getMissionFilename", "send_chat", "dostring_in" }) do n = n + (w.appels[k] or 0) end
+  porte("dossier absent : aucun appel de pilotage, aucun fichier", n == 0 and lire(w.cmd .. "/vie.txt") == nil and w.HE.lfs.attributes(w.cmd) == nil and w.erreurs() == 0, "appels " .. n)
+end
+do
+  local sim_appels = 0
+  local w = monde({ avant = function(x)
+    x.HE.Sim = { setPause = function(v) sim_appels = sim_appels + 1 x.pause = v end }
+  end })
+  w.ordre({ id = "a", type = "mission-pause" })
+  w.passer(3)
+  porte("Sim d'abord, DCS a defaut (K2)", w.dit() == "a fait en pause" and sim_appels == 1 and not w.appels.setPause, w.dit())
+end
+do
+  local w = monde({ avant = function(x) x.HE.os.rename = false end })
+  w.passer(20)
+  porte("os.rename absent : rien, pilotage inerte, une ligne a dcs.log", lire(w.cmd .. "/vie.txt") == nil and w.gestes() == 0 and w.erreurs() == 1, "lignes " .. w.erreurs())
+end
+
+-- ------------------------------------------------------------------ vie.txt et missions.txt echouent seuls
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.ordre({ id = "v", type = "mission-relancer", preavis = 60 })
+  w.passer(5)
+  local liste = w.HE.net.missionlist_get
+  w.HE.net.missionlist_get = function() error("liste en panne") end
+  w.passer(40)
+  local pendant = w.dit() == "" and w.existe("pris.txt")
+  w.HE.net.missionlist_get = liste
+  w.passer(20)
+  porte("missions.txt en erreur pendant un preavis : l'ordre continue, une ligne a dcs.log", pendant and w.dit() == "v fait mission relancée" and w.erreurs() == 1, w.dit() .. " ; lignes " .. w.erreurs())
+end
+do
+  local w = monde()
+  os.execute("rm -f '" .. w.cmd .. "/vie.txt'; mkdir '" .. w.cmd .. "/vie.txt.tmp'")
+  w.joueurs = { 2 }
+  w.ordre({ id = "v", type = "mission-pause", preavis = 60 })
+  w.passer(65)
+  porte("vie.txt impossible a ecrire : l'ordre passe, une ligne a dcs.log", w.dit() == "v fait en pause" and w.erreurs() == 1, w.dit() .. " ; lignes " .. w.erreurs())
+end
+
+-- ------------------------------------------------------------------ un chargement de noyau sans mission visible (K6, K7)
+local function pris(id, genre, etape, age, visee, statut, detail)
+  return table.concat({ "RRPRIS", "1", id, genre, etape, iso(-age), "", "", "0", visee or "", "Alpha", "Alpha", "", "0", "", "", statut or "", detail or "", "", "", "fin" }, TAB) .. "\n"
+end
+local function au_chargement(contenu)
+  local w = monde({ mission = false, avant = function(x) ecrire(x.cmd .. "/pris.txt", contenu(x)) end })
+  local garde = w.existe("pris.txt")
+  w.demarrer(w.liste[1])
+  w.passer(3)
+  return w, garde
+end
+do
+  local w, garde = au_chargement(function(x) return pris("g", "mission-charger", "chargement", 200, x.id(x.liste[1])) end)
+  porte("noyau relu sans nom ni fichier de mission : un chargement de moins de 5 min reste et se conclut", garde and w.dit() == "g fait mission chargée" and w.gestes() == 0, w.dit())
+  w, garde = au_chargement(function() return pris("h", "mission-pause", "rendre", 200, "", "refuse", "annulé") end)
+  porte("de meme un resultat a rendre de moins de 5 min", garde and w.dit() == "h refuse annulé" and w.gestes() == 0, w.dit())
+  w, garde = au_chargement(function(x) return pris("i", "mission-charger", "chargement", 301, x.id(x.liste[1])) end)
+  porte("au-dela de 5 min : efface", not garde and w.dit() == "" and w.gestes() == 0, w.dit())
+  w, garde = au_chargement(function() return pris("j", "mission-pause", "preavis", 5) end)
+  porte("un preavis, meme recent, est efface", not garde and w.dit() == "" and w.gestes() == 0, w.dit())
+end
+
+-- ------------------------------------------------------------------ le dossier ferme (ferme.txt : case decochee)
+local function fermer(w) ecrire(w.cmd .. "/ferme.txt", "RRFERME" .. TAB .. "1" .. TAB .. iso(w.t) .. TAB .. "fin\n") end
+do
+  local w = monde()
+  fermer(w)
+  w.ordre({ id = "f", type = "mission-pause" })
+  w.annuler("z", "f")
+  w.passer(5)
+  porte("dossier ferme : un ordre n'est ni pris ni joue, une annulation n'est pas traitee", w.dit() == "" and w.gestes() == 0 and w.existe("ordre.txt") and w.existe("annule.txt"), w.dit())
+  os.remove(w.cmd .. "/ferme.txt")
+  os.remove(w.cmd .. "/annule.txt")
+  w.passer(3)
+  porte("dossier rouvert : les ordres repassent", w.dit() == "f fait en pause", w.dit())
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.ordre({ id = "f", type = "mission-relancer", preavis = 60 })
+  w.passer(20)
+  fermer(w)
+  w.passer(90)
+  porte("dossier ferme pendant un preavis : refuse, rien de joue", w.dit() == "f refuse refusé sur le serveur" and w.gestes() == 0 and not w.existe("pris.txt"), w.dit())
+end
+do
+  local w = monde()
+  w.retenir = true
+  w.ordre({ id = "f", type = "mission-charger", mission = w.id(w.liste[2]) })
+  w.passer(3)
+  fermer(w)
+  w.passer(3)
+  w.retenir = false
+  w.passer(3)
+  porte("dossier ferme pendant un chargement : il va au bout et se rend", w.dit() == "f fait mission chargée" and w.gestes() == 1, w.dit())
+end
+
+-- ------------------------------------------------------------------ le renommage se juge a son effet : un geste perdu n'est jamais lu gagne
+-- avant(a, b) : juste avant le renommage du hook ; apres(a, b) : juste apres. La tache passe par os.rename, hors du monde du hook.
+local function course(w, avant, apres)
+  local vrai = w.HE.os.rename
+  w.HE.os.rename = function(a, b)
+    if avant then avant(a, b) end
+    local r, e = vrai(a, b)
+    if apres then apres(a, b) end
+    return r, e
+  end
+end
+local function fin(p, n) return p:sub(-#n - 1) == "/" .. n end
+do
+  local w = monde()
+  course(w, function(a) if fin(a, "ordre.txt") then os.rename(a, a .. ".retire") end end)
+  w.ordre({ id = "k", type = "mission-pause" })
+  w.passer(3)
+  porte("la tache retire ordre.txt entre la lecture et la prise : jamais joue", w.dit() == "" and w.gestes() == 0, w.dit())
+end
+do
+  local w = monde()
+  ecrire(w.cmd .. "/prise.txt", table.concat({ "RRORDRE", "1", "vieux", "mission-pause", iso(w.t), "", "Alpha", "", "0", "", "", "fin" }, TAB) .. "\n")
+  local retire = w.HE.os.remove
+  w.HE.os.remove = function(p) if fin(p, "prise.txt") then return nil, "refuse" end return retire(p) end
+  w.ordre({ id = "k", type = "mission-pause" })
+  w.passer(3)
+  porte("prise.txt qui ne se vide pas : rien n'est pris, le vieux n'est pas joue", w.dit() == "" and w.gestes() == 0 and w.existe("ordre.txt"), w.dit())
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.ordre({ id = "k", type = "mission-pause", preavis = 120 })
+  w.passer(20)
+  course(w, nil, function(a, b) if fin(b, "pris.txt") then os.rename(b, b .. ".retire") end end)
+  w.passer(130)
+  porte("la tache reprend pris.txt aussitot reecrit (rappel du preavis) : l'ancien n'est pas remis, rien de joue", w.dit() == "" and w.gestes() == 0 and not w.existe("pris.txt") and not w.existe("pris.tenu"), w.dit())
+end
+do
+  local w = monde()
+  w.joueurs = { 2 }
+  w.ordre({ id = "k", type = "mission-pause", preavis = 30 })
+  w.passer(10)
+  course(w, nil, function(a, b) if fin(b, "pris.tenu") then os.rename(b, b .. ".retire") end end)
+  w.passer(40)
+  porte("la tache retire pris.tenu pendant le changement d'etape : rien de joue", w.dit() == "" and w.gestes() == 0 and not w.existe("pris.txt"), w.dit())
+end
+do
+  local w = monde()
+  course(w, nil, function(a, b) if fin(b, "pris.txt") then os.rename(b, b .. ".retire") end end)
+  w.ordre({ id = "k", type = "mission-pause" })
+  w.passer(3)
+  porte("la tache retire pris.txt des sa pose : rien de joue, aucun resultat du hook", w.dit() == "" and w.gestes() == 0 and not w.existe("prise.txt"), w.dit())
+end
+
+print(string.format("\n%d porte(s) OK, %d ecart(s).", nb_ok, nb_ko))
+if muet then os.exit(nb_ko == 0 and 0 or 1) end
+print("\nLa meme suite, ecritures, fermetures, renommages et retraits muets :")
+io.stdout:flush()
+local rc = os.execute(string.format("'%s' '%s' '%s' '%s' muet", arg[-1] or "lua5.1", arg[0], agent, racine .. "/muet"))
+os.exit((nb_ko == 0 and rc == 0) and 0 or 1)

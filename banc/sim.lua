@@ -303,6 +303,15 @@ M.cb = nil
 -- reel rendrait chaque run different du precedent : on la fige pour que deux runs identiques ecrivent des lignes
 -- identiques (porte « pont direct »). Les dates reelles (os.date) restent reelles.
 HE.os = setmetatable({ clock = function() return 0 end }, { __index = os })
+-- v1.11.0 : M.muet_tout : comme dans DCS, un write, un close, un os.rename ou un os.remove reussi ne rend rien (l'effet a lieu)
+for _, nom in ipairs({ "rename", "remove" }) do
+  local vrai = os[nom]
+  HE.os[nom] = function(...)
+    local r, e, c = vrai(...)
+    if r and M.muet_tout then return end
+    return r, e, c
+  end
+end
 
 HE.DCS = {
   getRealTime = function() return cur.real end,            -- temps reel = temps de mission, sauf pendant une pause (o.pause = { de, a } en temps reel)
@@ -377,6 +386,15 @@ M.etat_ecritures = {}
 -- l'etat, chacune sur une fenetre { de, a } de temps reel de la mission : ouverture_erreur, ecriture_erreur, fermeture_erreur,
 -- erreur_refusee (erreur.txt ne s'ouvre pas non plus) ; M.muet : write et close ne rendent rien
 M.etat_tentatives, M.erreur_ecritures, M.muet = {}, {}, false
+M.muet_tout = false
+-- la poignee d'un fichier ouvert en ecriture quand write et close ne rendent rien ; une erreur injectee reste rendue
+local function muette(f, ecriture, fermeture)
+  return {
+    write = function(_, ...) if ecriture then return ecriture() end f:write(...) end,
+    flush = function() f:flush() end,
+    close = function() if fermeture then f:close() return fermeture() end f:close() end,
+  }
+end
 M.sim_lues, M.appels_interdits = 0, 0
 HE.io = setmetatable({ open = function(p, mode)
   local etat = mode == "wb" and p:find("etat.txt", 1, true) ~= nil
@@ -389,17 +407,24 @@ HE.io = setmetatable({ open = function(p, mode)
   local f, e = io.open(p, mode)
   if not f then return f, e end
   if erreur then M.erreur_ecritures[#M.erreur_ecritures + 1] = quand end
-  if not etat then return f, e end
-  M.etat_ecritures[#M.etat_ecritures + 1] = quand
-  if M.muet then
-    return { write = function(_, s) f:write(s) end, close = function() f:close() end }
+  local muet = M.muet_tout and mode ~= nil and mode:find("w") ~= nil
+  if not etat then
+    if muet then return muette(f) end
+    return f, e
   end
+  M.etat_ecritures[#M.etat_ecritures + 1] = quand
+  local function plein() return nil, o.message or "No space left on device (doublure)", 28 end
+  local function casse() return nil, o.message or "Input/output error (doublure)", 5 end
+  if M.muet then return muette(f) end
   if dans_fenetre(o.ecriture_erreur) then
-    return { write = function() return nil, o.message or "No space left on device (doublure)", 28 end, close = function() return f:close() end }
+    if muet then return muette(f, plein) end
+    return { write = plein, close = function() return f:close() end }
   end
   if dans_fenetre(o.fermeture_erreur) then
-    return { write = function(_, s) return f:write(s) end, close = function() f:close() return nil, o.message or "Input/output error (doublure)", 5 end }
+    if muet then return muette(f, nil, casse) end
+    return { write = function(_, s) return f:write(s) end, close = function() f:close() return casse() end }
   end
+  if muet then return muette(f) end
   return f, e
 end }, { __index = io })
 

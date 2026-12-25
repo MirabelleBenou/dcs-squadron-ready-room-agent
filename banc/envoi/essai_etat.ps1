@@ -6,7 +6,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 # les fonctions du script d'envoi et du module de la mise a jour dont le module se sert
-foreach ($paire in @(@('readyroom_envoi.ps1', @('Get-ErreurInterne', 'Test-ViolationPartage', 'Test-LienOuJonction')), @('readyroom_maj.ps1', @('Test-EtatLien')))) {
+foreach ($paire in @(@('readyroom_envoi.ps1', @('Get-ErreurInterne', 'Test-ViolationPartage', 'Test-LienOuJonction')), @('readyroom_maj.ps1', @('Test-EtatLien', 'Get-AgentInstance', 'Get-CheminHook', 'Get-CheminNoyau', 'Get-CheminReglages', 'Get-VersionChargeur', 'Get-VersionHook', 'Get-ModeHook', 'Read-TexteLatin1', 'Read-OctetsPartages')))) {
     $jetons = $null; $erreurs = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Racine ('envoi/' + $paire[0])), [ref]$jetons, [ref]$erreurs)
     foreach ($nom in $paire[1]) {
@@ -100,7 +100,7 @@ $w.Dispose()
 
 # ---- le JSON
 $j = ConvertTo-EtatInstancesJson -Releve @([pscustomobject]@{ Cle = 'DCS.a'; Nom = ('a"b\c' + [char]0xE9); Etat = 'inconnu'; Depuis = $null; Mission = $null; Joueurs = $null })
-Note-Cas 'json' 'forme' $j ('[{"cle":"DCS.a","nom":"a\"b\\c' + [char]0xE9 + '","etat":"inconnu","depuis":null,"mission":null,"joueurs":null}]')
+Note-Cas 'json' 'forme' $j ('[{"cle":"DCS.a","nom":"a\"b\\c' + [char]0xE9 + '","etat":"inconnu","depuis":null,"mission":null,"joueurs":null,"agent_service":null,"agent_pose":null,"agent_attend":null}]')
 Note-Cas 'json' 'vide' (ConvertTo-EtatInstancesJson -Releve @()) '[]'
 Note-Cas 'json' 'substitution non coupee' (Limit-EtatTexte -Texte (('x' * 99) + [char]0xD83D + [char]0xDE00)).Length 99
 
@@ -158,10 +158,10 @@ foreach ($mod in @(@(0, 'RRETAT'), @(1, '2'), @(2, 'hier'), @(4, 'autre'), @(6, 
 Note-Cas 'cause' 'erreur coupee' (Cause (Instance-Cause -Erreur ($bonneE[0..5] -join "`t"))) 'sans-fichier'
 Note-Cas 'cause' 'mission-arretee vieille' (Cause (Instance-Cause) 'tenu' (Ligne 'mission-arretee' 500)) 'sans-fichier'
 Note-Cas 'cause' 'en cours de 120 s' (Cause (Instance-Cause) 'tenu' (Ligne 'en-cours' 120)) 'sans-fichier'
-Note-Cas 'cause' 'noyau 1.8.0' (Cause (Instance-Cause -Fichiers @(, @('rr_a.rrlog', '1.8.0', 1)))) 'sans-fichier'
+Note-Cas 'cause' 'noyau 1.9.0' (Cause (Instance-Cause -Fichiers @(, @('rr_a.rrlog', '1.9.0', 1)))) 'attend-mission'
 Note-Cas 'cause' 'noyau 1.10.0, compare en version' (Cause (Instance-Cause -Fichiers @(, @('rr_a.rrlog', '1.10.0', 1)))) 'sans-fichier'
-Note-Cas 'cause' 'le dernier ecrit est recent' (Cause (Instance-Cause -Fichiers @(@('rr_z.rrlog', '1.7.1', 500), @('rr_a.rrlog', '1.9.0', 10)))) 'sans-fichier'
-Note-Cas 'cause' 'le dernier ecrit est ancien' (Cause (Instance-Cause -Fichiers @(@('rr_a.rrlog', '1.9.0', 500), @('rr_z.rrlog', '1.0.0', 10)))) 'attend-mission'
+Note-Cas 'cause' 'le dernier ecrit est recent' (Cause (Instance-Cause -Fichiers @(@('rr_z.rrlog', '1.7.1', 500), @('rr_a.rrlog', '1.10.0', 10)))) 'sans-fichier'
+Note-Cas 'cause' 'le dernier ecrit est ancien' (Cause (Instance-Cause -Fichiers @(@('rr_a.rrlog', '1.10.0', 500), @('rr_z.rrlog', '1.0.0', 10)))) 'attend-mission'
 Note-Cas 'cause' 'sans ligne H' (Cause (Instance-Cause -Fichiers @(, @('rr_a.rrlog', "X`ty", 1)))) 'sans-fichier'
 Note-Cas 'cause' 'H hors forme' (Cause (Instance-Cause -Fichiers @(, @('rr_a.rrlog', "H`trrlog`t6`tabc`tM", 1)))) 'sans-fichier'
 $inst = Instance-Cause -Fichiers $vieux
@@ -172,7 +172,73 @@ Note-Cas 'cause' 'le .rrlog est lu une fois par passage' ($a1 + ' ' + (Get-EtatN
 $jc = ConvertTo-EtatInstancesJson -Releve @(
     [pscustomobject]@{ Cle = 'a'; Nom = $null; Etat = 'inconnu'; Depuis = $null; Mission = $null; Joueurs = $null; Cause = 'fige' },
     [pscustomobject]@{ Cle = 'b'; Nom = $null; Etat = 'en-cours'; Depuis = $null; Mission = $null; Joueurs = $null; Cause = 'fige' })
-Note-Cas 'cause' 'la cle seulement pour inconnu' $jc '[{"cle":"a","nom":null,"etat":"inconnu","depuis":null,"mission":null,"joueurs":null,"cause":"fige"},{"cle":"b","nom":null,"etat":"en-cours","depuis":null,"mission":null,"joueurs":null}]'
+Note-Cas 'cause' 'la cle seulement pour inconnu' $jc '[{"cle":"a","nom":null,"etat":"inconnu","depuis":null,"mission":null,"joueurs":null,"cause":"fige","agent_service":null,"agent_pose":null,"agent_attend":null},{"cle":"b","nom":null,"etat":"en-cours","depuis":null,"mission":null,"joueurs":null,"agent_service":null,"agent_pose":null,"agent_attend":null}]'
+$script:EtatRelectureMs = 100
+
+# ---- la version de l'agent, instance par instance (1.11.0)
+$script:EtatRelectureMs = 1
+$t0 = $now          # la pose du noyau 1.10.0
+function Instance-Version {
+    # une instance neuve : le chargeur et le noyau poses ($Pose ; '' : sans noyau), api.txt ($Api : version, age en s apres la pose, ou un texte), le .rrlog ($Log : version, age apres la pose, partie)
+    param([string]$Pose = '1.10.0', $Api = $null, $Log = $null, [string]$ApiTexte = '')
+    $script:n++
+    $i = Join-Path $Dossier ('version' + $script:n)
+    $h = [System.IO.Path]::Combine($i, 'Scripts', 'Hooks')
+    $s = [System.IO.Path]::Combine($i, 'Scripts', 'ReadyRoom')
+    $rr = [System.IO.Path]::Combine($i, 'Logs', 'ReadyRoom')
+    foreach ($d in $h, $s, (Join-Path $rr 'etat')) { $null = [System.IO.Directory]::CreateDirectory($d) }
+    [System.IO.File]::WriteAllText((Join-Path $h 'readyroom_agent.lua'), "local RR_CHARGEUR = `"1`"`n", $u)
+    if ($Pose.Length -gt 0) {
+        $noyau = Join-Path $s 'readyroom_agent_noyau.lua'
+        [System.IO.File]::WriteAllText($noyau, "local RR_VERSION = `"$Pose`"`n", $u)
+        [System.IO.File]::SetLastWriteTimeUtc($noyau, $t0)
+    }
+    if ($null -ne $Api) { [System.IO.File]::WriteAllText((Join-Path $rr 'etat/api.txt'), (@('RRAPI', '1', (Format-EtatDate -Date $t0.AddSeconds($Api[1])), $Api[0], 'Sim=1', 'fin') -join "`t") + "`n", $u) }
+    if ($ApiTexte.Length -gt 0) { [System.IO.File]::WriteAllText((Join-Path $rr 'etat/api.txt'), $ApiTexte, $u) }
+    if ($null -ne $Log) {
+        $l = @('H', 'rrlog', '6', $Log[0], 'M', 'C', '1985-06-15', '0', (Format-EtatDate -Date $t0.AddSeconds($Log[1])), 'r', [string]$Log[2]) -join "`t"
+        [System.IO.File]::WriteAllText((Join-Path $rr 'rr_a.rrlog'), $l + "`n", $u)
+    }
+    return $i
+}
+function Versions {
+    param($I, [string]$Etat = 'en-cours', [string]$V = 'tenu', [double]$A = 3600)
+    $script:EtatNoyaux = @{}
+    $r = Get-EtatVersions -Instance $I -Etat $Etat -Verrou $V -Maintenant $t0.AddSeconds($A)
+    return (@($r.Service, $r.Pose, $r.Attend) | ForEach-Object { if ($null -eq $_) { '-' } else { [string]$_ } }) -join ' '
+}
+foreach ($v in '1.9.0', '1.7.1', '1.6.0', '1.4.2') {
+    Note-Cas 'versions' ($v + ' en service, 1.10.0 posee') (Versions (Instance-Version -Log @($v, -600, 1))) ($v + ' 1.10.0 mission')
+}
+Note-Cas 'versions' '1.10.0 posee et en service' (Versions (Instance-Version -Api @('1.10.0', 60) -Log @('1.9.0', -600, 1))) '1.10.0 1.10.0 -'
+foreach ($e in 'en-pause', 'mission-arretee') { Note-Cas 'versions' $e (Versions (Instance-Version -Log @('1.9.0', -600, 1)) $e) '1.9.0 1.10.0 mission' }
+Note-Cas 'versions' 'DCS arrete' (Versions (Instance-Version -Api @('1.9.0', -600) -Log @('1.9.0', -600, 1)) 'dcs-arrete' 'libre') '- 1.10.0 demarrage'
+Note-Cas 'versions' 'DCS arrete, a jour' (Versions (Instance-Version -Api @('1.10.0', 60)) 'dcs-arrete' 'libre') '- 1.10.0 demarrage'
+Note-Cas 'versions' 'DCS arrete, noyau illisible' (Versions (Instance-Version -Pose '') 'dcs-arrete' 'libre') '- - -'
+Note-Cas 'versions' 'inconnu, DCS tourne' (Versions (Instance-Version -Log @('1.9.0', -600, 1)) 'inconnu' 'tenu') '1.9.0 1.10.0 mission'
+Note-Cas 'versions' 'on ne sait pas si DCS tourne' (Versions (Instance-Version -Log @('1.9.0', -600, 1)) 'inconnu' 'illisible') '- 1.10.0 -'
+Note-Cas 'versions' 'aucune source' (Versions (Instance-Version)) '- 1.10.0 -'
+Note-Cas 'versions' 'noyau illisible' (Versions (Instance-Version -Pose '' -Log @('1.9.0', -600, 1))) '1.9.0 - -'
+Note-Cas 'versions' 'echec : la mission a commence 61 s apres la pose' (Versions (Instance-Version -Log @('1.9.0', 61, 1))) '1.9.0 1.10.0 echec'
+Note-Cas 'versions' 'a 60 s : mission' (Versions (Instance-Version -Log @('1.9.0', 60, 1))) '1.9.0 1.10.0 mission'
+Note-Cas 'versions' 'echec par api.txt' (Versions (Instance-Version -Api @('1.9.0', 300))) '1.9.0 1.10.0 echec'
+Note-Cas 'versions' 'une partie coupee apres la pose : pas un debut de mission' (Versions (Instance-Version -Log @('1.9.0', 300, 2))) '1.9.0 1.10.0 mission'
+Note-Cas 'versions' 'api.txt plus recent que le .rrlog' (Versions (Instance-Version -Api @('1.10.0', 400) -Log @('1.9.0', 300, 1))) '1.10.0 1.10.0 -'
+Note-Cas 'versions' 'le .rrlog plus recent que api.txt' (Versions (Instance-Version -Api @('1.10.0', -900) -Log @('1.9.0', -600, 1))) '1.9.0 1.10.0 mission'
+Note-Cas 'versions' 'api.txt illisible : le .rrlog' (Versions (Instance-Version -ApiTexte "RRAPI`t1`tx" -Log @('1.9.0', -600, 1))) '1.9.0 1.10.0 mission'
+Note-Cas 'versions' '.rrlog illisible : api.txt' (Versions (Instance-Version -Api @('1.10.0', 60) -Log @('abc', -600, 1))) '1.10.0 1.10.0 -'
+Note-Cas 'versions' 'une source du futur est ignoree' (Versions (Instance-Version -Api @('1.9.0', 7200) -Log @('1.10.0', 60, 1))) '1.10.0 1.10.0 -'
+$vraie = ${function:Read-EtatPose}
+function Read-EtatPose { param([string]$Instance) return [pscustomobject]@{ Version = '1.10.0'; Instant = $null } }
+Note-Cas 'versions' 'instant de la pose inconnu : mission' (Versions (Instance-Version -Log @('1.9.0', 300, 1))) '1.9.0 1.10.0 mission'
+${function:Read-EtatPose} = $vraie
+$iv = Instance-Version -Log @('1.9.0', -600, 1)
+$s = [System.IO.Path]::Combine($iv, 'Scripts', 'ReadyRoom')
+Move-Item -LiteralPath $s -Destination ($s + '.vrai')
+$null = New-Item -ItemType SymbolicLink -Path $s -Target ($s + '.vrai')
+Note-Cas 'versions' 'noyau derriere un lien : pas lu' (Versions $iv) '1.9.0 - -'
+$jv = ConvertTo-EtatInstancesJson -Releve @([pscustomobject]@{ Cle = 'a'; Nom = $null; Etat = 'en-cours'; Depuis = $null; Mission = $null; Joueurs = $null; AgentService = '1.9.0'; AgentPose = '1.10.0'; AgentAttend = 'mission' })
+Note-Cas 'versions' 'les trois cles' $jv '[{"cle":"a","nom":null,"etat":"en-cours","depuis":null,"mission":null,"joueurs":null,"agent_service":"1.9.0","agent_pose":"1.10.0","agent_attend":"mission"}]'
 $script:EtatRelectureMs = 100
 
 # ---- le nom : rien du calque ne reste

@@ -1,4 +1,4 @@
-﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.10.0 -- 24 décembre 2026
+﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.11.0 -- 24 décembre 2026
 # Deux tables de memes cles : fr et en. Charge par '.' (dot-source). Fichier en UTF-8 avec BOM (accents).
 # Les libelles de la fenetre (titre ... case_envoi) sont ceux du cadrage, au mot pres ; les autres sont courts, au vouvoiement.
 
@@ -54,7 +54,7 @@ function Get-TablesTextes {
         maj_mode_automatique = "automatique"
         maj_case_pilotage = "Mises à jour décidées par la Ready Room"
         pilotage_serveur_case = "Piloter le serveur depuis la Ready Room"
-        pilotage_serveur_aide = "Missions : charger, pause, reprise, arrêt, dépôt. DCS : démarrer, arrêter, relancer. Ces fonctions arriveront avec les prochaines versions."
+        pilotage_serveur_aide = "Missions : charger, relancer, pause, reprise, arrêt. Un préavis s'affiche aux joueurs. DCS (démarrer, arrêter) et le dépôt de missions arriveront avec les prochaines versions."
         mettre_a_jour = "Mettre à jour"
         revenir = "Revenir à la version précédente"
         oui = "oui"
@@ -489,7 +489,7 @@ function Get-TablesTextes {
         maj_mode_automatique = "automatic"
         maj_case_pilotage = "Updates decided by the Ready Room"
         pilotage_serveur_case = "Control the server from the Ready Room"
-        pilotage_serveur_aide = "Missions: load, pause, resume, stop, upload. DCS: start, stop, restart. These functions will come with the next versions."
+        pilotage_serveur_aide = "Missions: load, restart, pause, resume, stop. Players see a notice. DCS (start, stop) and mission uploads will come with the next versions."
         mettre_a_jour = "Update"
         revenir = "Go back to the previous version"
         oui = "yes"

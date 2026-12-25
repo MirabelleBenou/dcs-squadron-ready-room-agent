@@ -1481,15 +1481,19 @@ API_NOMS = ["Sim", "DCS"] + [t + "." + n for t in ("Sim", "DCS") for n in ("getP
            ["net." + n for n in ("missionlist_get", "missionlist_run", "load_mission", "stop_game", "start_server", "send_chat")]
 
 
-def api(profil, quand="1:10.5"):
-    """La ligne de etat\\api.txt a cet instant -> (version, {nom: "0"|"1"}) ; None si elle manque ou n'a pas la forme."""
+API_RENDUS = ["io.write", "io.close", "os.rename"]          # 1.11.0 : ce que rend un geste reussi sur un fichier d'essai
+
+
+def api(profil, quand="1:10.5", rendus="vrai"):
+    """La ligne de etat\\api.txt a cet instant -> (version, {nom: "0"|"1"}) ; None si elle manque ou n'a pas la forme, ou si les
+    trois rendus ne valent pas celui attendu."""
     c = trace(profil, "api_trace.txt").get(quand) or []
-    if len(c) != 5 + len(API_NOMS) or c[0] != "RRAPI" or c[1] != "1" or c[-1] != "fin" or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", c[2]):
+    if len(c) != 5 + len(API_NOMS) + len(API_RENDUS) or c[0] != "RRAPI" or c[1] != "1" or c[-1] != "fin" or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", c[2]):
         return None
     paires = [x.split("=") for x in c[4:-1]]
-    if [x[0] for x in paires] != API_NOMS:
+    if [x[0] for x in paires] != API_NOMS + API_RENDUS or [x[1] for x in paires[len(API_NOMS):]] != [rendus] * len(API_RENDUS):
         return None
-    return c[3], dict(paires)
+    return c[3], dict(paires[:len(API_NOMS)])
 
 
 ATT_PAUSE = {"1:19.5": ("en-cours", "0", MISSION), "1:121.5": ("en-pause", "0", MISSION), "1:149.5": ("en-pause", "0", MISSION), "1:151.5": ("en-cours", "0", MISSION)}
@@ -1521,6 +1525,31 @@ for p_ in ("etat_sans_dossier", "etat_sans_dossier_absent"):
 ajoute("etat : api.txt, les fonctions nommees sans etre appelees (addendum 1)", "une ligne RRAPI, 1, instant, version, nom=1 ou nom=0 pour chaque fonction, fin ; sans le dossier etat, pas de fichier ; aucune fonction appelee",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} ; ecarts : {[(c[0], c[2]) for c in cas if not c[1]] or 'aucun'} ; appels interdits {resultats('etat_sim_dcs').get('appels_interdits')}",
        all(c[1] for c in cas) and resultats("etat_sim_dcs").get("appels_interdits") == "0")
+
+# v1.11.0 : toute la suite de l'etat rejouee avec write, close, os.rename et os.remove muets
+PROFILS_ETAT = [p for p in PROFILS if p == "etat" or p.startswith("etat_")]
+
+
+def vu(dossier):
+    """Ce qu'un run a laisse : lignes d'etat, erreurs, dcs.log de l'etat, ouvertures, restes du dossier etat."""
+    d = os.path.join("muet", dossier[5:]) if dossier.startswith("muet:") else dossier
+    etat = os.path.join(racine, d, "Logs", "ReadyRoom", "etat")
+    return (sorted((k, champs(v)) for k, v in trace(d).items()), sorted((k, erreur(v)) for k, v in trace(d, "erreur_trace.txt").items()),
+            lignes_etat_log(d), ecritures(d), sorted(os.listdir(etat)) if os.path.isdir(etat) else None)
+
+
+ecarts_m, sans = [], []
+for p_ in PROFILS_ETAT:
+    if not os.path.isdir(os.path.join(racine, "muet", p_)):
+        sans.append(p_)
+        continue
+    if vu(p_) != vu("muet:" + p_):
+        ecarts_m.append(p_)
+    m_ = os.path.join("muet", p_)
+    if any(trace(m_, "api_trace.txt").values()) and api(m_, rendus="rien") is None:
+        ecarts_m.append(p_ + " (api.txt)")
+ajoute("etat : la suite rejouee, ecritures, fermetures, renommages et retraits muets (N3)", "memes etats, memes erreur.txt, memes lignes a dcs.log, memes ouvertures, memes fichiers ; api.txt dit « rien » aux trois essais, aucun fichier d'essai ne reste",
+       f"{len(PROFILS_ETAT) - len(sans)}/{len(PROFILS_ETAT)} profils ; ecarts {ecarts_m or 'aucun'} ; absents {sans or 'aucun'}", not ecarts_m and not sans)
 
 # ------------------------------------------------------------ sortie
 sortie = ["| porte | attendu | mesure | verdict |", "|---|---|---|---|"]

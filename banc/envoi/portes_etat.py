@@ -274,6 +274,7 @@ for nom_c, attendu_c in (("table", "D3, chaque ligne et ses bornes d'âge (30 s,
                          ("bornes", "E6 : POST ramené à ce qui laisse 20 s au GET (265 s), aucun POST de moins de 3 s ni après 265 s ; en-tête seul si rien n'a changé ; 10 s au plus"),
                          ("json", "le JSON des instances : accents tels quels, guillemets et barres échappés, null"),
                          ("cause", "1.10.0 : chaque cause d'un état inconnu, la priorité entre deux, les âges de erreur.txt (180 s, 181 s, futur de 60 et 61 s), lignes hors forme, noyau comparé en version, dernier .rrlog par date d'écriture, lu une fois par passage ; la clé « cause » seulement pour inconnu"),
+                         ("versions", "1.11.0 : les quatre noyaux anciens en service sous un noyau posé plus récent, à jour, DCS arrêté, états inconnus, aucune source, « echec » à 60 et 61 s de la pose (jamais sur une partie coupée ni sur un instant de pose inconnu), la plus récente des deux sources, source illisible ou du futur ignorée, noyau derrière un lien"),
                          ("noms", "D4 : nom lu par la fonction du calque dans une portée à part : aucune variable ni fonction du calque ne reste")):
     d = (U or {}).get(nom_c)
     ajoute("etat : " + nom_c, attendu_c, "essai en échec" if d is None else (f"{d['total']} cas ; écarts : {d['ecarts'] or 'aucun'}"), d is not None and d["total"] > 0 and not d["ecarts"])
@@ -317,7 +318,7 @@ corps = P[0]["json"] if P else {"instances": []}
 I = instances_de(corps)
 ordre_r = [r["chemin"] for r in s.recus if r["methode"] == "POST"]
 ok = (m.rc == 0 and len(P) == 1 and ordre_r == [ROUTE_ETAT, ROUTE] and sorted(corps) == ["format", "instances", "releve_le", "version"] and corps["format"] == 1 and corps["version"] == INSTALLEE
-      and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", corps.get("releve_le", "")) and list(I) == list(SIX) and all(sorted(i) == ["cle", "depuis", "etat", "joueurs", "mission", "nom"] for i in I.values()))
+      and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", corps.get("releve_le", "")) and list(I) == list(SIX) and all(sorted(i) == ["agent_attend", "agent_pose", "agent_service", "cle", "depuis", "etat", "joueurs", "mission", "nom"] for i in I.values()))
 ajoute("etat : le POST du départ (E1, E3)", "un POST sur /api/agent/etat avant l'envoi des .rrlog ; format 1, version de maj.json, releve_le ISO UTC, les six instances", f"rc {m.rc} ; {ordre_r} ; clés {sorted(corps)} ; {list(I)}", ok)
 att = {"DCS.server1": ("en-cours", "2026-12-23T10:00:00Z", "Ope Nord", 3), "DCS.server2": ("en-cours", "2026-12-23T10:00:00Z", "Ope Sud", 0),
        "DCS.server4": ("en-pause", "2026-12-23T10:00:00Z", "Ope Est", 2)}
@@ -614,6 +615,58 @@ ajoute("etat : la cause entre dans la signature (1.10.0)", "seule la cause chang
        f"{causes} ; {entetes_etat(s)}", causes == ["sans-fichier", "erreur-hook"] and entetes_etat(s)[-1] == "etat-2")
 s.arreter()
 
+# ================================================================== la version de l'agent, instance par instance (1.11.0)
+POSE = NOUVELLE[len("RRA-V"):]
+
+
+def noyau_pose(m, inst, age_s=0):
+    p_ = m.chemin(inst, "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua")
+    ecrire(p_, lire(os.path.join(RACINE, "readyroom_agent_noyau.lua")))
+    t_ = time.time() - age_s
+    os.utime(p_, (t_, t_))
+
+
+def enregistrement(m, inst, noyau, age_s):
+    ecrire(m.chemin(inst, "Logs", "ReadyRoom", "rr_20261223-100000_A.rrlog"), ("H\trrlog\t6\t%s\tM\tC\t1985-06-15\t0\t%s\tr\t1\nF\tx\t1\tfin\t\t\n" % (noyau, iso(-age_s))).encode())
+
+
+def api(m, inst, noyau, age_s=0):
+    ecrire(m.chemin(inst, "Logs", "ReadyRoom", "etat", "api.txt"), ("\t".join(["RRAPI", "1", iso(-age_s), noyau, "Sim=1", "fin"]) + "\n").encode())
+
+
+def versions_de(i):
+    return (i.get("agent_service", "absente"), i.get("agent_pose", "absente"), i.get("agent_attend", "absente"))
+
+
+s = serveur()
+m = Monde(s, {"DCS.ancien": dict(etat=ligne_etat(), verrou="tenu"), "DCS.arret": dict(verrou="libre"), "DCS.jour": dict(etat=ligne_etat(), verrou="tenu"),
+              "DCS.echec": dict(etat=ligne_etat(), verrou="tenu"), "DCS.rien": dict(etat=ligne_etat(), verrou="tenu")})
+for k in ("DCS.ancien", "DCS.arret", "DCS.jour"):
+    noyau_pose(m, k)
+    enregistrement(m, k, "1.9.0", 3600)
+api(m, "DCS.jour", POSE)
+noyau_pose(m, "DCS.echec", age_s=600)
+enregistrement(m, "DCS.echec", "1.9.0", 300)
+m.lancer()
+I = instances_de(posts(s)[0]["json"]) if posts(s) else {}
+vu = {k: versions_de(v) for k, v in I.items()}
+ajoute("etat : la version de l'agent, instance par instance (1.11.0)", "trois clés par instance, case « Piloter le serveur » non cochée : noyau ancien en service (mission), DCS arrêté (demarrage), à jour (null), mission commencée après la pose avec l'ancien noyau (echec), ni noyau posé ni source (null)",
+       vu, m.rc == 0 and vu == {"DCS.ancien": ("1.9.0", POSE, "mission"), "DCS.arret": (None, POSE, "demarrage"), "DCS.jour": (POSE, POSE, None), "DCS.echec": ("1.9.0", POSE, "echec"), "DCS.rien": (None, None, None)}
+       and all("pilotable" not in i for i in I.values()))
+s.arreter()
+
+
+def nouveau_chargement(m):
+    noyau_pose(m, "DCS.a", age_s=600)
+    api(m, "DCS.a", POSE)
+
+
+s, m = canal(instances={"DCS.a": dict(etat=ligne_etat("en-cours", joueurs=1), verrou="tenu")}, pendant=nouveau_chargement)
+vu = [versions_de(p_["json"]["instances"][0]) for p_ in posts(s)]
+ajoute("etat : les versions entrent dans la signature (1.11.0)", "le noyau posé puis chargé pendant le canal : un POST de plus, puis son id dans l'en-tête",
+       f"{vu} ; {entetes_etat(s)}", vu == [(None, None, None), (POSE, POSE, None)] and entetes_etat(s)[-1] == "etat-2")
+s.arreter()
+
 # ================================================================== A3 : module absent, cassé, calque absent
 for nom_c, mod in (("absent", False), ("cassé à l'analyse", b"}}}\n"), ("en erreur à l'appel", lire(MODULE).replace(b"    $res = New-Object System.Collections.ArrayList\n    foreach ($i in", b"    throw 'x'\n    $res = New-Object System.Collections.ArrayList\n    foreach ($i in"))):
     s = serveur()
@@ -738,7 +791,7 @@ R.log("DCS.b", [DIAG_TETE + "[READYROOM] tenu"])
 os.remove(R.journal) if os.path.exists(R.journal) else None
 ecrire(R.journal, ("\n".join("2026-12-24T10:00:00Z\tperiodique\t-\t" + c_ for c_ in charge) + "\n").encode("utf-8"))
 ecrire(R.chemin("DCS.a", "Logs", "ReadyRoom", "etat", "etat.txt"), ligne_etat("en-pause", mission="Mission du banc").encode())
-ecrire(R.chemin("DCS.a", "Logs", "ReadyRoom", "etat", "api.txt"), b"RRAPI\t1\t2026-12-24T10:00:00Z\t1.10.0\tSim=1\tDCS=1\tfin\n")
+ecrire(R.chemin("DCS.a", "Logs", "ReadyRoom", "etat", "api.txt"), b"RRAPI\t1\t2026-12-01T10:00:00Z\t1.10.0\tSim=1\tDCS=1\tfin\n")
 ecrire(R.chemin("DCS.b", "Logs", "ReadyRoom", "etat", "erreur.txt"), erreur_hook(etape="ouverture", message=R.profil + "/x refuse de 203.0.113.45").encode())
 ecrire(R.chemin("DCS.a", "Logs", "ReadyRoom", "rr_20261224-090000_M.rrlog"), b"H\trrlog\t6\t1.9.0\tM\nJ\t1\tx\tconnexion\t2\tPILOTENOM\t" + DIAG_UCID.encode() + b"\t2\t\n")
 verrou_b = open(R.chemin("DCS.b", "Logs", "dcs.log"), "ab")
@@ -759,12 +812,13 @@ journal_a = S.get("### [READYROOM] lines of dcs.log of DCS.a", [])
 fichiers_a = S.get("### Files in Logs\\ReadyRoom of DCS.a (40 most recent)", [])
 tache_ = S.get("## Scheduled task", [])
 manque = [x for x, ok_ in (
-    ("versions", "package: " + NOUVELLE in S.get("## Versions", []) and any(l.startswith("upload script: v1.10.0") for l in S.get("## Versions", [])) and any(l.startswith("PowerShell: ") for l in S.get("## Versions", []))),
+    ("versions", "package: " + NOUVELLE in S.get("## Versions", []) and any(l.startswith("upload script: v1.11.0") for l in S.get("## Versions", [])) and any(l.startswith("PowerShell: ") for l in S.get("## Versions", []))),
     ("réglages", "token set: yes" in S.get("## Agent settings (readyroom_envoi.json)", []) and not any(l.startswith("jeton") for l in S.get("## Agent settings (readyroom_envoi.json)", []))),
     ("tâche", "state: Ready" in tache_ and "runs as the account that built this report: no" in tache_ and "last result: 267009" in tache_ and "last run (UTC): 2026-12-24T08:00:00Z" in tache_ and "next run (UTC): -" in tache_),
     ("journal", len(S.get("## Upload log (readyroom_envoi.log, last 300 lines)", [])) == len(charge)),
     ("instances", "found: 3" in S.get("## Instances with the agent", [])),
-    ("a : état", "state: en-pause" in a_ and "mission: Mission du banc" in a_ and "players: 3" in a_ and any(l.startswith("dcs.log: free, last write ") for l in a_) and "agent: core 1.10.0, loader 1, mode complet" in a_),
+    ("a : état", "state: en-pause" in a_ and "mission: Mission du banc" in a_ and "players: 3" in a_ and any(l.startswith("dcs.log: free, last write ") for l in a_) and "agent: core " + NOUVELLE[5:] + ", loader 1, mode complet" in a_),
+    ("a : versions", "agent_pose: " + NOUVELLE[5:] in a_ and "agent_service: 1.10.0" in a_ and "agent_attend: mission" in a_),
     ("a : fichiers d'état", any(l.startswith("etat.txt: RRETAT | 1 | ") for l in a_) and "erreur.txt: absent" in a_ and any(l.startswith("api.txt: RRAPI | 1 | ") for l in a_) and "core version of the last recording: 1.9.0" in a_),
     ("a : fichiers", len(fichiers_a) == 1 and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ  \d+  rr_20261224-090000_M\.rrlog", fichiers_a[0]) is not None),
     ("a : lignes", len(journal_a) == len(charge) + len(TEMOINS)),

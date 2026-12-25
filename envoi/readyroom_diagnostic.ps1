@@ -1,11 +1,11 @@
 <#
-readyroom_diagnostic.ps1 -- v1.10.0 -- 24 decembre 2026
+readyroom_diagnostic.ps1 -- v1.11.0 -- 24 decembre 2026
 Le rapport de diagnostic de l'agent : un texte que la Ready Room demande (ordre "diagnostic") ou que l'assistant envoie et garde dans son fichier.
 Charge par '.' (dot-source) seulement quand il sert : par le canal d'ordres (readyroom_ordres.ps1) et par l'assistant. Ce fichier ne s'execute pas seul.
 Lecture seule : il n'ecrit rien, et n'a pas de code reseau (l'envoi passe par Invoke-OrdresRequete).
 
 Dedans : les versions, les reglages de l'envoi sans le jeton, la tache planifiee, la fin de readyroom_envoi.log et, pour chaque instance ou l'agent est installe,
-l'etat et sa cause, etat.txt, erreur.txt, api.txt, le verrou et la date de dcs.log, ses lignes de l'agent, les fichiers de Logs\ReadyRoom (nom, taille, date) et la
+l'etat et sa cause, les trois versions de l'agent (en service, posee, attendue), etat.txt, erreur.txt, api.txt, le verrou et la date de dcs.log, ses lignes de l'agent, les fichiers de Logs\ReadyRoom (nom, taille, date) et la
 version du noyau du dernier .rrlog. De dcs.log, seules les lignes ecrites par l'agent (date, heure, niveau, source READYROOM, [READYROOM) ; les autres
 lignes qui contiennent [READYROOM] sont comptees, jamais recopiees.
 Jamais : dcs.log entier, le contenu d'un .rrlog (hors la version de sa ligne H), un jeton, un mot de passe, un UCID, une adresse IP, un nom de compte ou de machine.
@@ -508,6 +508,12 @@ function Add-DiagInstance {
         if ($null -ne $e.Depuis) { Add-DiagLigne $b ('since: ' + $e.Depuis) }
         if ($null -ne $e.Mission) { Add-DiagLigne $b ('mission: ' + [regex]::Match([string]$e.Mission, '[^/\\]*\z').Value) }
         if ($null -ne $e.Joueurs) { Add-DiagLigne $b ('players: ' + $e.Joueurs) }
+        $versions = Get-EtatVersions -Instance $c -Etat $e.Etat -Verrou $verrou -Maintenant ([DateTime]::UtcNow)
+        foreach ($k in @(@('agent_service', $versions.Service), @('agent_pose', $versions.Pose), @('agent_attend', $versions.Attend))) {
+            $val = 'null'
+            if ($null -ne $k[1]) { $val = [string]$k[1] }
+            Add-DiagLigne $b ($k[0] + ': ' + $val)
+        }
         $mots = @{ 'tenu' = 'held by DCS'; 'libre' = 'free'; 'absent' = 'absent'; 'illisible' = 'unreadable' }
         $v = $mots[$verrou]
         if ($lienLog) { $v = 'link: not read' }

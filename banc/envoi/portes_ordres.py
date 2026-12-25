@@ -210,6 +210,15 @@ class Monde:
         os.utime(p, (t, t))
         return p
 
+    def chemin_gardes(self):
+        return os.path.join(self.dir_envoi, "readyroom_envoi.ordres")
+
+    def gardes(self):
+        """[(identifiant, type)] du fichier des ordres gardes ; None s'il n'y en a pas."""
+        if not os.path.exists(self.chemin_gardes()):
+            return None
+        return [tuple(l.split("\t")[:2]) for l in lire(self.chemin_gardes(), "r").splitlines() if l]
+
     def marqueurs(self):
         return sorted(n for n in os.listdir(self.rr) if re.search(r"\.rrlog\.(envoye|sansjoueur|refuse)$", n))
 
@@ -348,7 +357,13 @@ interdit_txt = re.compile(r"Invoke-Expression|\biex\b|Invoke-WebRequest|Invoke-R
                           r"\$env:|GetEnvironmentVariable|\[ScriptBlock\]::Create|\.InvokeScript|Add-Type\s+-TypeDefinition|-Credential|ServerCertificateValidationCallback|"
                           r"ServerCertificateCustomValidationCallback|Set-Content|Add-Content|Out-File|New-Item|Copy-Item|Move-Item|\.Delete\(|WriteAll|File\]::(Create|Open|Move|Copy|Replace)|FileStream|"
                           r"Write-Host|Write-Output|Write-Error")
-trouve = [mm.group(0) for mm in interdit_txt.finditer(TXT_ORD)]
+# 1.11.0 : la seule ecriture du module est le fichier des ordres gardes, entre ces deux lignes ; partout ailleurs, aucune
+_debut_g, _fin_g = TXT_ORD.index("les ordres gardes : la seule ecriture du module"), TXT_ORD.index("fin de l'ecriture")
+BLOC_GARDES, HORS_GARDES = TXT_ORD[_debut_g:_fin_g], TXT_ORD[:_debut_g] + TXT_ORD[_fin_g:]
+ECRITURES_GARDES = {"WriteAll", ".Delete(", "File]::Move"}
+trouve = [mm.group(0) for mm in interdit_txt.finditer(HORS_GARDES)] + [mm.group(0) for mm in interdit_txt.finditer(BLOC_GARDES) if mm.group(0) not in ECRITURES_GARDES]
+if BLOC_GARDES.count("readyroom_envoi.ordres") != 1 or "Combine($PSScriptRoot, 'readyroom_envoi.ordres')" not in BLOC_GARDES:
+    trouve.append("chemin des ordres gardes")
 nb_send_ord = TXT_ORD.count(".SendAsync(")
 nb_send_env = TXT_ENV.count(".SendAsync(")
 charge = TXT_ENV.count(". (Join-Path $script:DossierScript 'readyroom_ordres.ps1')")
@@ -356,7 +371,7 @@ corps_etape = A_ENV["textes"].get("Invoke-EtapeOrdres", "")
 garde_etape = ("-not $Cfg.Ordres" in corps_etape) and ("-ne 'periodique'" in corps_etape) and corps_etape.index("-not $Cfg.Ordres") < corps_etape.index("readyroom_ordres.ps1")
 appel_apres_maj = re.search(r"Invoke-EtapeMaj -Cfg \$cfg\s+Invoke-EtapeOrdres -Cfg \$cfg\s+\}", TXT_ENV) is not None
 ok = not hors and not trouve and nb_send_ord == 1 and nb_send_env == 1 and charge == 1 and garde_etape and appel_apres_maj
-ajoute("ordres : interdits et chargement", "aucune commande hors liste blanche (ses fonctions, Get-ErreurInterne, Invoke-Passe, Invoke-MajSurPasse, Get-RacineSavedGames, Get-DiagRapport du module du diagnostic (1.10.0), Join-Path pour le charger, et quatre commandes de base) ; ni Invoke-Expression, ni téléchargement, ni élévation, ni écriture de fichier (le module n'écrit rien sur le disque) ; un seul appel réseau (SendAsync) dans le module et un seul dans le script d'envoi ; le script ne charge le module que par un point-source, dans Invoke-EtapeOrdres, après le test de la case et du mode périodique, et l'appelle dans le passage périodique après Invoke-EtapeMaj",
+ajoute("ordres : interdits et chargement", "aucune commande hors liste blanche (ses fonctions, Get-ErreurInterne, Invoke-Passe, Invoke-MajSurPasse, Get-RacineSavedGames, Get-DiagRapport du module du diagnostic (1.10.0), Join-Path pour le charger, et quatre commandes de base) ; ni Invoke-Expression, ni téléchargement, ni élévation ; aucune écriture de fichier hors du bloc des ordres gardés (1.11.0), qui n'écrit que readyroom_envoi.ordres ; un seul appel réseau (SendAsync) dans le module et un seul dans le script d'envoi ; le script ne charge le module que par un point-source, dans Invoke-EtapeOrdres, après le test de la case et du mode périodique, et l'appelle dans le passage périodique après Invoke-EtapeMaj",
        f"commandes hors liste : {hors or 'aucune'} ; motifs interdits : {trouve or 'aucun'} ; SendAsync : module {nb_send_ord}, envoi {nb_send_env} ; points-sources : {charge} ; chargé après le test de la case et du mode : {garde_etape} ; appelé après la mise à jour : {appel_apres_maj}", ok)
 
 # les vraies valeurs : par lecture du module (le banc ne joue que des temps ramenes a quelques secondes)
@@ -842,15 +857,15 @@ s.arreter()
 
 # ---- une reponse qui arrive apres la fin du canal (270 s, ici 8 s) : ses ordres ne demarrent pas, une ligne
 s = serveur()
-s.poser_ordres({"retard": ECHELLE["FinS"] + 1.0, "ordres": [ordre(1), ordre(2)]})
+s.poser_ordres({"retard": ECHELLE["FinS"] + 1.0, "ordres": [ordre(1), ordre(2, "type-inconnu")]})
 m = Monde(s, constantes={"DelaiGetS": 14, "ReseauFinS": 20, "PostFinS": 25})
 m.appel_recent()
 r = m.lancer()
 lo = m.lignes_ordres()
 res_ = s.resultats()
-ok = (r.rc == 0 and [i_ for (i_, j_) in res_] == ["ordre-1", "ordre-2"] and all(j_["statut"] == "refuse" and j_["detail"] == "canal ferme" for (i_, j_) in res_)
+ok = (r.rc == 0 and [i_ for (i_, j_) in res_] == ["ordre-2"] and res_[0][1]["statut"] == "refuse" and res_[0][1]["detail"] == "canal ferme" and m.gardes() == [("ordre-1", "agent-version")]
       and any(l.startswith("ordres non traites") for l in lo) and len(gets(s)) == 1 and lo[-1].endswith("(duree)"))
-ajoute("ordres : le canal se ferme à la limite, même sur une réponse tardive (C2)", "un GET qui n'obtient sa réponse (deux ordres) qu'après 270 s (ici 8 s) : aucun de ces ordres ne démarre (une ligne le dit) : chacun reçoit son POST « refuse », « canal ferme » ; pas de nouvel appel, fermeture « duree »",
+ajoute("ordres : le canal se ferme à la limite, même sur une réponse tardive (C2)", "un GET qui n'obtient sa réponse (deux ordres) qu'après 270 s (ici 8 s) : aucun de ces ordres ne démarre (une ligne le dit) : agent-version est gardé sans POST (1.11.0), un type qui ne se garde pas reçoit « refuse », « canal ferme » ; pas de nouvel appel, fermeture « duree »",
        f"rc {r.rc} ; résultats {s.resultats()} ; GET {len(gets(s))} ; lignes {lo}", ok)
 s.arreter()
 
@@ -859,14 +874,21 @@ s.arreter()
 # ---- X1 : rrlog et agent-maj ne sont pas lances apres leur limite (200 s et 150 s ; ici 4 s et 3 s)
 s = serveur()
 s.poser_ordres({"retard": ECHELLE["RrlogMaxS"] + 0.6, "ordres": [ordre(1, "rrlog"), ordre(2, "agent-version"), ordre(3, "agent-maj")]}, {"statut": 404})
+s.regler_version(json=reponse_version(None, None))
 m = Monde(s, constantes={"DelaiGetS": 7, "ReseauFinS": 12})
 m.appel_recent()
 r = passe_avec_fichiers(m, s, [lambda: m.rrlog("rr_20261219-110000_A.rrlog", age_s=5 * MIN)])
-tard = {"statut": "refuse", "detail": "trop tard dans ce passage : redemander", "version": INSTALLEE}
-ok = (r.rc == 0 and un_resultat(s, 1) == tard and un_resultat(s, 3) == tard and un_resultat(s, 2) == {"statut": "fait", "detail": "a-jour", "version": INSTALLEE}
-      and not s.requetes("GET", "/api/agent/version") and m.marqueurs() == [] and sum(1 for x in m.lignes_journal() if x[3] == "passe : debut") == 1)
-ajoute("ordres : rrlog et agent-maj ne sont pas lancés trop tard (X1)", "un ordre rrlog reçu après 200 s du départ (ici 4 s) et un ordre agent-maj reçu après 150 s (ici 3 s) : « refuse », « trop tard dans ce passage : redemander », rien n'est exécuté (aucune passe de plus, aucun appel de la version, le .rrlog posé pendant l'attente reste) ; agent-version, lui, n'a pas de borne de plus",
-       f"rc {r.rc} ; résultats {s.resultats()} ; appels de la version {len(s.requetes('GET', '/api/agent/version'))} ; marqueurs {m.marqueurs()}", ok)
+avant_ = (s.resultats(), m.gardes(), len(s.requetes("GET", "/api/agent/version")), m.marqueurs(), sum(1 for x in m.lignes_journal() if x[3] == "passe : debut"))
+lo1 = m.lignes_ordres()
+s.poser_ordres({"statut": 404})
+r2 = m.lancer()
+r3 = m.lancer()
+ok = (r.rc == 0 and r2.rc == 0 and r3.rc == 0 and [i_ for i_, j_ in avant_[0]] == ["ordre-2"] and avant_[1] == [("ordre-1", "rrlog"), ("ordre-3", "agent-maj")] and avant_[2] == 0
+      and avant_[3] == [] and avant_[4] == 1 and "ordre ordre-1 rrlog : garde pour le passage suivant" in lo1 and "ordre ordre-3 agent-maj : garde pour le passage suivant" in lo1
+      and [i_ for i_, j_ in s.resultats()] == ["ordre-2", "ordre-1", "ordre-3"] and un_resultat(s, 1)["statut"] == "fait" and un_resultat(s, 3) == {"statut": "fait", "detail": "a-jour", "version": INSTALLEE}
+      and len(s.requetes("GET", "/api/agent/version")) == 2 and m.gardes() is None and "ordre ordre-1 rrlog : fait" in m.lignes_ordres())
+ajoute("ordres : rrlog et agent-maj reçus trop tard sont gardés, puis joués une fois (T1, T4, T9)", "rrlog reçu après 200 s (ici 4 s) et agent-maj après 150 s (ici 3 s) : aucun POST, rien n'est exécuté, les deux sont dans readyroom_envoi.ordres ; agent-version est rendu ; au passage suivant chacun est joué et rendu une fois, avant le premier GET ; un passage de plus n'en rejoue aucun",
+       f"avant {avant_[1]} ; résultats {s.resultats()} ; appels de la version {len(s.requetes('GET', '/api/agent/version'))} ; fichier {m.gardes()}", ok)
 s.arreter()
 
 # ---- X1 : un rrlog lance vers 190 s (ici 3 s) avec un serveur lent : aucun envoi ne commence apres 225 s (ici 5 s), le delai de l'envoi est ramene a 285 s (ici 9 s), le passage rend la main avant 300 s
@@ -1088,13 +1110,15 @@ for valeur in (None, True):
     m.appel_recent()
     r = m.lancer()
     entetes = [{k: v for k, v in g["entetes"].items() if k != "Host"} for g in gets(s)]
-    vus.append({"rc": r.rc, "appels": [(x["methode"], x["chemin"]) for x in s.recus], "resultats": s.resultats(), "journal": [(x[2], x[3]) for x in m.lignes_journal()],
+    types_ = [e.pop("X-RR-Agent-Ordres", None) for e in entetes]
+    vus.append({"types": types_, "rc": r.rc, "appels": [(x["methode"], x["chemin"]) for x in s.recus], "resultats": s.resultats(), "journal": [(x[2], x[3]) for x in m.lignes_journal()],
                 "annonce": [e.pop("X-RR-Agent-Pilotage-Serveur", None) for e in entetes], "entetes": entetes, "marqueurs": m.marqueurs()})
     s.arreter()
 a_, b_ = vus
 differences = [k for k in ("rc", "appels", "resultats", "journal", "entetes", "marqueurs") if a_[k] != b_[k]]
 ok = a_["rc"] == 0 and not differences and set(a_["annonce"]) == {"0"} and set(b_["annonce"]) == {"1"} and len(a_["annonce"]) >= 2
-ajoute("pilotage serveur : annoncé seulement (1.9.0, A3)", "la clé à true ne change que l'en-tête X-RR-Agent-Pilotage-Serveur du GET (0 sans la clé, 1 avec) : mêmes appels, mêmes résultats, même journal, mêmes autres en-têtes, même code de sortie",
+ok = ok and set(a_["types"]) == {"rrlog,agent-maj,agent-version,diagnostic"} and set(b_["types"]) == {"rrlog,agent-maj,agent-version,diagnostic,mission-charger,mission-relancer,mission-pause,mission-reprendre,mission-arreter,mission-annuler"}
+ajoute("pilotage serveur : sans ordre de mission (1.9.0, A3 ; 1.11.0, L1)", "la clé à true ne change que les en-têtes X-RR-Agent-Pilotage-Serveur (0 sans la clé, 1 avec) et X-RR-Agent-Ordres (les six types de mission en plus) du GET : mêmes appels, mêmes résultats, même journal, mêmes autres en-têtes, même code de sortie",
        f"en-têtes {a_['annonce']} puis {b_['annonce']} ; différences {differences or 'aucune'}", ok)
 
 # ================================================================== céder la main (1.9.0, C1 à C4)
@@ -1226,7 +1250,7 @@ s.arreter()
 
 # canal fermé par « duree », puis le signal : les refus suivants ont aussi le délai court (ici 6 s le POST, 3 s avec le signal)
 s = serveur()
-s.poser_ordres({"retard": 1.0, "ordres": [ordre(1, "rrlog"), ordre(2), ordre(3), ordre(4)]})
+s.poser_ordres({"retard": 1.0, "ordres": [ordre(1, "rrlog"), ordre(2, "type-inconnu"), ordre(3, "type-inconnu"), ordre(4, "type-inconnu")]})
 s.regler_ordres(statut=204, retard=25)
 s.regler_ordres_post(apres=1, retard=40)
 m = Monde(s, constantes=dict(LONG, FinS=6, ReseauFinS=40, RrlogMaxS=30, RrlogEnvoiS=40, DelaiPostS=6))
@@ -1423,10 +1447,14 @@ s = serveur()
 m = monde_diag(s, constantes={"DiagnosticMaxS": 1})
 s.poser_ordres({"retard": 1.5, "ordres": [ordre(1, "diagnostic")]}, {"statut": 404})
 r = m.lancer()
+avant_ = (len(s.rapports()), s.resultats(), m.gardes())
+s.poser_ordres({"statut": 404})
+r2 = m.lancer()
+r3 = m.lancer()
 j1 = un_resultat(s, 1)
-ok = r.rc == 0 and not s.rapports() and j1 == {"statut": "refuse", "detail": "trop tard dans ce passage : redemander", "version": INSTALLEE}
-ajoute("ordres : diagnostic pas lancé trop tard (1.10.0)", "reçu après la borne (200 s en vrai, 1 s ici) : « refuse », « trop tard dans ce passage : redemander », aucun envoi",
-       f"rc {r.rc} ; POST {len(s.rapports())} ; {j1}", ok)
+ok = (r.rc == 0 and r2.rc == 0 and r3.rc == 0 and avant_ == (0, [], [("ordre-1", "diagnostic")]) and len(s.rapports()) == 1 and j1 and j1["statut"] == "fait" and len(s.resultats()) == 1 and m.gardes() is None)
+ajoute("ordres : diagnostic reçu trop tard, gardé puis envoyé (T1)", "reçu après la borne (200 s en vrai, 1 s ici) : aucun envoi, aucun POST, gardé ; au passage suivant le rapport part une fois, « fait »",
+       f"avant {avant_} ; rapports {len(s.rapports())} ; {j1} ; fichier {m.gardes()}", ok)
 s.arreter()
 
 s = serveur()
@@ -1466,6 +1494,164 @@ for nom_c in ("fabrication", "POST retenu"):
     s.arreter()
 ajoute("céder : un diagnostic en cours cède la main (addendum 2)", "signal pendant la fabrication ou pendant un POST retenu : rapport abandonné, « echec », « rapport non envoyé », une ligne au journal ; l'extinction a le verrou en moins de 5 s (sa passe comprise) et envoie son enregistrement",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas conformes ; {[(c[0], c[2]) for c in cas]}", all(c[1] for c in cas))
+
+
+# ================================================================== les ordres arrives trop tard (1.11.0, T1 a T9)
+ESSAI_GARDES = r"""
+param([string]$Envoi, [string]$Dossier, [string]$Cas)
+$ErrorActionPreference = 'Stop'
+# le vrai module, ses vraies constantes (150, 200, 270 s), une horloge doublee et des doublures de ce qu'il appelle
+[System.IO.File]::Copy((Join-Path $Envoi 'readyroom_ordres.ps1'), (Join-Path $Dossier 'readyroom_ordres.ps1'), $true)
+function Get-ErreurInterne { param($Ex) return $Ex }
+function Get-RacineSavedGames { param($Cfg) return 'x' }
+function Invoke-Passe { param($Cfg) $script:joues += 'rrlog'; if ($script:coupe) { [Environment]::Exit(9) } }
+$script:MajDispo = $true
+function Invoke-MajSurPasse {
+    param($Cfg, $Paquet, $ApresEnvoi)
+    $script:joues += 'agent-maj'; $script:appel++
+    if ($script:installe) { [System.IO.File]::WriteAllText((Join-Path $Paquet 'maj.json'), '{"version":"RRA-V9.0.1"}'); $script:etatMaj = 'installee' }
+}
+. (Join-Path $Dossier 'readyroom_ordres.ps1')
+function Get-OrdresDernierAppel { param($Paquet) return [string]$script:appel }
+function Get-OrdresEtatMaj { param($Paquet) return $script:etatMaj }
+function Invoke-OrdreDiagnostic { param($Cfg, $Paquet, $Id) $script:joues += 'diagnostic'; return [pscustomobject]@{ Statut = 'fait'; Detail = 'r'; Installee = $false } }
+function Invoke-OrdresRequete { param($Methode, $Adresse, $Cfg, $Version, $Json, $DelaiS) $script:postes += (($Adresse -replace '.*/', '') + ' ' + $Json); return [pscustomobject]@{ Code = 200; Octets = $null; Erreur = '' } }
+$script:OrdresJournal = { param($t) $script:journal += $t }
+function Au { param([double]$S) $script:Debut = [pscustomobject]@{ Elapsed = [pscustomobject]@{ TotalSeconds = $S } } }
+function Remise { $script:joues = @(); $script:postes = @(); $script:journal = @(); $script:appel = 0; $script:etatMaj = 'a-jour'; $script:installe = $false; $script:coupe = $false
+    $script:OrdresIds = @{}; $script:OrdresTraites = 0; Clear-OrdresGardes; [System.IO.File]::WriteAllText((Join-Path $Dossier 'maj.json'), '{"version":"RRA-V9.0.0"}'); [System.IO.File]::WriteAllText((Join-Path $Dossier 'maj.json.marque'), 'x') }
+function Fichier { if (-not [System.IO.File]::Exists((Get-OrdresGardeChemin))) { return $null }; return [System.IO.File]::ReadAllText((Get-OrdresGardeChemin)) }
+function Gardes { $t = Fichier; if ($null -eq $t) { return @() }; return @($t.Split([char]10) | Where-Object { $_ } | ForEach-Object { $c = $_.Split([char]9); $c[0] + ' ' + $c[1] }) }
+$cfg = [pscustomobject]@{ Adresse = 'https://x.exemple/api/agent/rrlog'; Jeton = 'j'; Dossier = 'd'; MajMode = 'prevenir'; MajPilotage = $false }
+$base = 'https://x.exemple/api/agent/ordres'
+function Recevoir { param([object[]]$Ordres) return Invoke-OrdresListe -Cfg $cfg -Paquet $Dossier -Base $base -Version 'RRA-V9.0.0' -Liste $Ordres }
+function Ordre { param($I, $T) return [pscustomobject]@{ id = $I; type = $T } }
+function Jouer { return Invoke-OrdresGardes -Cfg $cfg -Paquet $Dossier -Base $base }
+function Ligne { param($I, $T, [double]$Age) return ($I + "`t" + $T + "`t" + [DateTime]::UtcNow.AddSeconds(-$Age).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") + "`n") }
+$r = [ordered]@{}
+$ErrorActionPreference = 'Stop'
+
+if ($Cas -eq 'coupe') {          # le passage meurt pendant l'ordre : le fichier ne le porte deja plus
+    $script:joues = @(); $script:postes = @(); $script:journal = @(); $script:appel = 0; $script:etatMaj = 'a-jour'; $script:installe = $false; $script:coupe = $true
+    [System.IO.File]::WriteAllText((Get-OrdresGardeChemin), (Ligne 'c1' 'rrlog' 5) + (Ligne 'c2' 'agent-version' 4))
+    Au 1; $null = Jouer
+    exit 0
+}
+if ($Cas -eq 'apres') { Remise 2>$null; exit 0 }
+if ($Cas -eq 'reprise') {
+    $script:joues = @(); $script:postes = @(); $script:journal = @(); $script:appel = 0; $script:etatMaj = 'a-jour'; $script:coupe = $false
+    $r.avant = @(Gardes); Au 1; $null = Jouer; $r.joues = @($script:joues); $r.postes = @($script:postes).Count; $r.apres = @(Gardes)
+    $r | ConvertTo-Json -Compress; exit 0
+}
+
+# T1 : chaque type a sa borne moins 1 s puis plus 1 s, puis joue une fois et une seule au passage suivant
+foreach ($c in @(@('rrlog', 200), @('agent-maj', 150), @('diagnostic', 200), @('agent-version', 270))) {
+    $t = $c[0]; $b = [double]$c[1]
+    Remise; Au ($b - 1); $null = Recevoir (Ordre 'a1' $t)
+    $avant = ('' + @($script:postes).Count + ' ' + @(Gardes).Count)
+    Remise; Au ($b + 1); $null = Recevoir (Ordre 'a2' $t)
+    $pendant = ('' + @($script:postes).Count + ' ' + ((Gardes) -join ',') + ' ' + @($script:joues).Count)
+    $ligne = @($script:journal | Where-Object { $_ -ceq ('ordre a2 ' + $t + ' : garde pour le passage suivant') }).Count
+    Au ($b + 1); $null = Jouer; $encore = @(Gardes).Count
+    Au 5; $script:OrdresIds = @{}; $null = Jouer; $null = Jouer
+    $r['t1 ' + $t] = @($avant, $pendant, $ligne, $encore, @($script:postes).Count, @(Gardes).Count, ((@($script:postes) -join ' ; ') -match '^a2 \{"statut":"fait"'))
+}
+# T2 : un ordre de mission recu a 205 s n'entre jamais dans le fichier
+Remise; Au 205; $null = Recevoir @((Ordre 'm1' 'mission-pause'), (Ordre 'x1' 'rrlog'))
+$r.t2 = @(((Gardes) -join ','), ((@($script:postes) -join ' ; ') -match '^m1 \{"statut":"refuse"'))
+Remise; Au 280; $null = Recevoir @((Ordre 'm2' 'mission-charger'))
+$r.t2b = @(@(Gardes).Count, @($script:postes).Count)
+# T3 : trois champs, 30 au plus, ecriture impossible
+Remise; Au 271; foreach ($lot in 0..3) { $l = @(1..8 | ForEach-Object { Ordre ('k' + ($lot * 8 + $_)) 'agent-version' }); $null = Recevoir $l }
+$r.t3 = @(@(Gardes).Count, ((Fichier).Split([char]10)[0].Split([char]9).Count), ((Fichier).Split([char]10)[0] -cmatch "^k1\tagent-version\t\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"), @($script:postes).Count)
+Remise; $null = [System.IO.Directory]::CreateDirectory((Get-OrdresGardeChemin) + '.tmp'); Au 205; $null = Recevoir (Ordre 'w1' 'rrlog'); Au 271; $null = Recevoir (Ordre 'w2' 'agent-version')
+$r.t3b = @(@(Gardes).Count, @($script:postes | Where-Object { $_ -match 'trop tard dans ce passage : redemander' }).Count, @($script:joues).Count)
+[System.IO.Directory]::Delete((Get-OrdresGardeChemin) + '.tmp')
+# T5 : 14 min joue, 16 min et date du futur refuses sans etre joues
+Remise; [System.IO.File]::WriteAllText((Get-OrdresGardeChemin), (Ligne 'p14' 'rrlog' 840) + (Ligne 'p16' 'rrlog' 960) + (Ligne 'pf' 'rrlog' -120))
+Au 1; $null = Jouer
+$r.t5 = @(@($script:joues).Count, @(Gardes).Count, @($script:postes | Where-Object { $_ -match '^p14 \{"statut":"fait"' }).Count, @($script:postes | Where-Object { $_ -match '^(p16|pf) \{"statut":"refuse","detail":"trop tard : redemander"' }).Count)
+# T6 : deja garde ou deja traite, pas deux fois ; fichier tronque, vide, trop gros, type ou identifiant hors forme
+Remise; Au 205; $null = Recevoir (Ordre 'd1' 'rrlog'); $null = Recevoir (Ordre 'd1' 'rrlog'); Au 5; $null = Recevoir (Ordre 'd1' 'rrlog')
+$r.t6 = @(@(Gardes).Count, @($script:postes).Count, @($script:joues).Count)
+$bon = Ligne 'b1' 'rrlog' 5
+$mauvais = [ordered]@{ tronque = $bon.Substring(0, 20); 'sans fin de ligne' = $bon.TrimEnd("`n"); gros = ($bon * 3000); type = (Ligne 'b1' 'mission-pause' 5); ident = (Ligne 'b 1' 'rrlog' 5); date = "b1`trrlog`thier`n"; champs = "b1`trrlog`n" }
+$r.t6b = [ordered]@{}
+foreach ($k in $mauvais.Keys) {
+    Remise; [System.IO.File]::WriteAllText((Get-OrdresGardeChemin), $mauvais[$k]); Au 1; $null = Jouer
+    $r.t6b[$k] = @(@($script:joues).Count, @($script:postes).Count, [bool]($null -eq (Fichier)), @($script:journal).Count)
+}
+Remise; [System.IO.File]::WriteAllText((Get-OrdresGardeChemin), ''); Au 1; $null = Jouer
+$r.vide = @(@($script:joues).Count, @($script:postes).Count, @($script:journal).Count)
+# T7 : un agent-maj garde qui installe ferme le canal, le suivant attend
+Remise; $script:installe = $true; [System.IO.File]::WriteAllText((Get-OrdresGardeChemin), (Ligne 'i1' 'agent-maj' 30) + (Ligne 'i2' 'rrlog' 20))
+Au 1; $raison = Jouer
+$r.t7 = @($raison, (@($script:joues) -join ','), ((Gardes) -join ','), @($script:postes).Count)
+$r | ConvertTo-Json -Depth 4 -Compress
+"""
+
+
+def essai_gardes(dossier, cas):
+    script = os.path.join(dossier, "essai.ps1")
+    ecrire(script, ESSAI_GARDES.encode("ascii"))
+    r = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", script, ENVOI, dossier, cas], capture_output=True, timeout=120)
+    try:
+        return r.returncode, json.loads(r.stdout.decode("utf-8").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return r.returncode, {"erreur": (r.stdout + r.stderr).decode("utf-8", "replace")[-900:]}
+
+
+dg = tempfile.mkdtemp(prefix="rrgardes_")
+TMPS.append(dg)
+rc_g, G = essai_gardes(dg, "tout")
+for nom_t, borne in (("rrlog", 200), ("agent-maj", 150), ("diagnostic", 200), ("agent-version", 270)):
+    v = G.get("t1 " + nom_t)
+    attendu_v = ["1 0", "0 a2 %s 0" % nom_t, 1, 1, 1, 0, True]
+    ajoute("ordres : %s à sa borne moins 1 s et plus 1 s (T1)" % nom_t, "à %d s : joué et rendu tout de suite ; à %d s : gardé, aucun POST, rien d'exécuté, la ligne du journal ; encore trop tard : il reste ; au passage suivant : rendu une fois et une seule" % (borne - 1, borne + 1),
+           v if v is not None else G, v == attendu_v)
+ok = G.get("t2") == ["x1 rrlog", True] and G.get("t2b") == [0, 1]
+ajoute("ordres : un ordre de mission tardif n'est jamais gardé (T2)", "à 205 s et après la fermeture du canal : refusé, jamais dans le fichier", f"{G.get('t2')} ; {G.get('t2b')}", ok)
+ok = G.get("t3") == [30, 3, True, 2] and G.get("t3b") == [0, 2, 0]
+ajoute("ordres : le fichier des ordres gardés (T3)", "identifiant, type, instant UTC et rien d'autre ; 30 au plus, les deux suivants refusés ; fichier non inscriptible : « trop tard dans ce passage : redemander », rien d'exécuté", f"{G.get('t3')} ; {G.get('t3b')}", ok)
+ok = G.get("t5") == [1, 0, 1, 2]
+ajoute("ordres : gardé 14 min, 16 min, daté du futur (T5)", "14 min : joué ; 16 min et futur : jamais joués, « refuse », « trop tard : redemander »", G.get("t5"), ok)
+ok = G.get("t6") == [1, 0, 0] and bool(G.get("t6b")) and all(v[:3] == [0, 0, True] and v[3] == 1 for v in G["t6b"].values()) and G.get("vide") == [0, 0, 0]
+ajoute("ordres : pas deux fois ; fichier tronqué, trop gros ou hors forme ignoré (T6)", "un identifiant gardé ne se garde ni ne se refuse deux fois ; tronqué, sans fin de ligne, plus de 64 Kio, type, identifiant, date ou champs hors forme : rien de joué, fichier effacé, une ligne ; vide : rien", f"{G.get('t6')} ; {G.get('t6b')} ; vide {G.get('vide')}", ok)
+ok = G.get("t7") == ["mise a jour installee", "agent-maj", "i2 rrlog", 1]
+ajoute("ordres : deux ordres gardés, l'agent-maj installe (T7)", "l'installation ferme le canal : le second reste gardé pour le nouveau code", G.get("t7"), ok)
+dg2 = tempfile.mkdtemp(prefix="rrgardes_")
+TMPS.append(dg2)
+rc_c, _ = essai_gardes(dg2, "coupe")
+_, V = essai_gardes(dg2, "reprise")
+ok = rc_c == 9 and V.get("avant") == ["c2 agent-version"] and V.get("joues") == [] and V.get("postes") == 1 and V.get("apres") == []
+ajoute("ordres : un passage coupé entre le retrait et la fin de l'ordre (T4)", "le passage meurt pendant l'ordre gardé : il n'est plus dans le fichier, il n'est pas rejoué ; le suivant l'est", f"rc {rc_c} ; {V}", ok)
+
+# de bout en bout : « ordres » false efface le fichier sans rien jouer ; une mise a jour installee par un ordre garde
+s = serveur()
+m = Monde(s, ordres=False)
+m.appel_recent()
+ecrire(m.chemin_gardes(), ("ordre-1\trrlog\t%s\n" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())).encode())
+m.rrlog("rr_20261219-110000_A.rrlog", age_s=60, finir=False)
+r = m.lancer()
+ajoute("ordres : « ordres » à false efface les ordres gardés (T7)", "le fichier est effacé, rien n'est joué, aucun GET ni POST", f"rc {r.rc} ; fichier {m.gardes()} ; GET {len(gets(s))} ; {s.resultats()}",
+       r.rc == 0 and m.gardes() is None and not gets(s) and not s.resultats())
+s.arreter()
+
+s = serveur()
+rel = Release(NOUVELLE, s.port)
+s.servir(rel.chemin, rel.zip)
+s.regler_version(json=reponse_version(NOUVELLE, rel.sha, "automatique"))
+s.poser_ordres({"statut": 404})
+m = Monde(s, cfg={"maj_mode": "automatique"})
+m.appel_recent()
+ecrire(m.chemin_gardes(), "".join("ordre-%d\t%s\t%s\n" % (i, t_, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())) for i, t_ in ((1, "agent-maj"), (2, "agent-version"))).encode())
+r = m.lancer()
+j1 = un_resultat(s, 1)
+ok = (r.rc == 0 and j1 == {"statut": "fait", "detail": "installee", "version": NOUVELLE} and m.installee() == NOUVELLE and m.gardes() == [("ordre-2", "agent-version")] and not gets(s)
+      and m.lignes_ordres()[-1] == "canal ferme : 1 appels, 1 ordres (mise a jour installee)")
+ajoute("ordres : un agent-maj gardé qui installe, de bout en bout (T7)", "joué avant le premier GET, il installe : « fait », « installee » ; aucun GET ; l'ordre suivant reste gardé ; l'archive n'a pas écrit le fichier",
+       f"rc {r.rc} ; {s.resultats()} ; fichier {m.gardes()} ; GET {len(gets(s))} ; {m.lignes_ordres()}", ok)
+s.arreter()
 
 
 # ================================================================== le secret (C6)

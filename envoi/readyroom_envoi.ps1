@@ -1,5 +1,5 @@
 <#
-readyroom_envoi.ps1 -- v1.10.0 -- 24 decembre 2026
+readyroom_envoi.ps1 -- v1.11.0 -- 24 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :
@@ -28,6 +28,9 @@ Version 1.9.0 : la case " Piloter le serveur depuis la Ready Room " (cle pilotag
 Le canal cede la main : une passe d'extinction qui trouve le verrou tenu pose readyroom_envoi.ceder et le reprend (15 s au plus) ; le canal qui voit ce signal
 se ferme. Le signal est efface par qui obtient le verrou.
 Version 1.10.0 : le canal sait envoyer un rapport de diagnostic en lecture seule (readyroom_diagnostic.ps1), et l'etat d'une instance inconnue dit sa cause.
+Version 1.11.0 : la case " Piloter le serveur depuis la Ready Room " agit sur les missions (charger, relancer, pause, reprise, arret, avec preavis) : tout cela est
+dans readyroom_pilotage.ps1, charge au passage periodique quand elle est cochee. Il cree alors <instance>\Logs\ReadyRoom\commande (l'interrupteur du hook),
+y ecrit les ordres et un suivi, et envoie la liste des missions (identifiants et noms de fichiers, jamais un chemin) ; case decochee, il vide et retire ce dossier.
 
 Usage : powershell.exe -NoProfile -ExecutionPolicy Bypass -File readyroom_envoi.ps1 [-Config <chemin>] [-Mode periodique|extinction]
 Codes de sortie : 0 passe faite (meme si des envois ont echoue, ou si une autre passe tient le verrou) ; 2 configuration refusee ;
@@ -59,6 +62,7 @@ $script:CalqueErreurChargement = ''
 $script:OrdresDispo = $false
 $script:OrdresErreurChargement = ''
 $script:EtatDispo = $false
+$script:PilDispo = $false               # le pilotage des missions (1.11.0), charge aussi case decochee, pour conclure un dossier garde
 $script:DernierePasse = $null           # les compteurs de la derniere passe (Invoke-Passe) : le detail de l'ordre rrlog
 $script:BorneCanalS = $null             # posee par l'ordre rrlog du canal (et seulement par lui) : aucun envoi de .rrlog ne commence au-dela, en s depuis $script:Debut
 $script:BorneCanalReseauS = $null       # idem : le delai d'un envoi est ramene au temps restant jusqu'a cet instant (au plus 60 s)
@@ -727,11 +731,33 @@ function Remove-EtatDossiers {
     catch { Write-Journal 'etat' ('erreur : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name) }
 }
 
+function Initialize-Pilotage {
+    param($Cfg)
+    # le pilotage des missions (version 1.11.0) : son code est a cote, dans readyroom_pilotage.ps1 ; il ne se charge que case cochee, ou quand un dossier
+    # commande d'une case decochee reste a retirer. Case decochee sans dossier : rien, pas une ligne. Rend le bloc qui le charge, ou $null.
+    if (-not $script:MajDispo) { return $null }
+    if (-not $Cfg.PilotageServeur) {
+        try {
+            $reste = $false
+            foreach ($i in @(Get-InstancesAvecAgent -Racine (Get-RacineSavedGames -Cfg $Cfg) -DossierEnregistrements $Cfg.Dossier)) {
+                if ([System.IO.Directory]::Exists([System.IO.Path]::Combine($i.Chemin, 'Logs', 'ReadyRoom', 'commande'))) { $reste = $true }
+            }
+            if (-not $reste) { return $null }
+        }
+        catch { return $null }
+    }
+    return (Join-Path $script:DossierScript 'readyroom_pilotage.ps1')
+}
+
 function Invoke-EtapeOrdres {
     param($Cfg)
     # le canal d'ordres, apres la mise a jour : jamais une erreur ici ne change le code de sortie, les marqueurs ni la mise a jour.
     # Cle ordres coupee ("ordres": false ou hors forme) ou mode extinction : rien, pas une ligne au journal, et le module n'est meme pas ouvert.
     try {
+        if ((-not $Cfg.Ordres) -and ($script:Mode -eq 'periodique')) {
+            # canal coupe : les ordres gardes pour un passage suivant (1.11.0) sont effaces sans etre joues
+            try { [System.IO.File]::Delete((Join-Path $script:DossierScript 'readyroom_envoi.ordres')) } catch { }
+        }
         if ((-not $Cfg.Ordres) -or ($script:Mode -ne 'periodique')) { return }
         # une mise a jour installee dans ce passage : le canal ne s'ouvre pas (le module du disque serait neuf, le script d'envoi en memoire l'ancien)
         if (($script:VersionDebutPasse.Length -gt 0) -and ((Get-VersionManifeste) -cne $script:VersionDebutPasse)) {
@@ -754,7 +780,13 @@ function Invoke-EtapeOrdres {
             return
         }
         if ($script:EtatDispo) { $script:OrdresAvantGet = { Invoke-EtatCanal } }
+        if ($script:PilDispo) {
+            $script:OrdresMission = { param($x, $id, $type, $recu) Invoke-PilOrdre -X $x -Id $id -Type $type -RecuS $recu }
+            $script:OrdresMissionConnu = { param($id) Test-PilConnu -Id $id }
+            $script:OrdresACote = { Invoke-PilSuivi }
+        }
         Invoke-Ordres -Cfg $Cfg -Paquet (Split-Path -Parent $script:DossierScript)
+        if ($script:PilDispo) { Invoke-PilSuivi }
         if ($script:EtatDispo) { Write-EtatBilan }
     }
     catch { Write-Journal 'ordres' ('erreur : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ', le canal se ferme') }
@@ -788,6 +820,7 @@ function Invoke-Envoi {
         Clear-Signal
         if ($cfg.Ordres -and ($script:Mode -eq 'periodique')) { $script:VersionDebutPasse = Get-VersionManifeste }
         if ($script:Mode -eq 'periodique') {
+            $pilotage = Initialize-Pilotage -Cfg $cfg
             if ($cfg.Etat) {
                 # l'etat du serveur (version 1.8.0) : son code est a cote, dans readyroom_etat.ps1 (qui charge le module du canal pour la requete) ; il ne se charge
                 # qu'ici (mode periodique, cle etat non coupee) et part avant la passe ; s'il ne se charge pas, le passage continue sans lui
@@ -797,9 +830,21 @@ function Invoke-Envoi {
                     $script:EtatDispo = $true
                 }
                 catch { Write-Journal 'etat' ('etat indisponible : readyroom_etat.ps1 ne se charge pas (' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ')') }
-                if ($script:EtatDispo) { Invoke-EtatDepart -Cfg $cfg -Paquet (Split-Path -Parent $script:DossierScript) }
             }
             else { Remove-EtatDossiers -Cfg $cfg }
+            if ($null -ne $pilotage) {
+                # charge apres l'etat (dont il se sert) et avant son premier envoi (qui porte pilotable)
+                try {
+                    . $pilotage
+                    $script:PilJournal = { param($t) Write-Journal 'pilotage' $t }
+                    $script:PilDispo = $true
+                    if ($cfg.PilotageServeur) { Invoke-PilDepart -Cfg $cfg -Paquet (Split-Path -Parent $script:DossierScript) -Config $Config }
+                    else { Invoke-PilExtinction -Cfg $cfg -Paquet (Split-Path -Parent $script:DossierScript) -Config $Config }
+                }
+                catch { Write-Journal 'pilotage' ('pilotage indisponible : readyroom_pilotage.ps1 ne se charge pas (' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ')') }
+            }
+            if ($cfg.Etat -and $script:EtatDispo) { Invoke-EtatDepart -Cfg $cfg -Paquet (Split-Path -Parent $script:DossierScript) }
+            if ($script:PilDispo) { Invoke-PilSuivi }
         }
         Invoke-Passe -Cfg $cfg
         if ($script:Mode -eq 'periodique') {

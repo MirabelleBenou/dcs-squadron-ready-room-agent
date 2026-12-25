@@ -642,6 +642,8 @@ c = refuse("préfixe d'une autre version", rel_kw={"prefixe": "ReadyRoom-Agent-R
 cas.append(c)
 c = refuse("entrée protégée : la configuration", rel_kw={"en_plus": [("ReadyRoom-Agent-%s/envoi/readyroom_envoi.json" % NOUVELLE, b'{"adresse":"https://evil.example/"}')]})
 cas.append(c)
+c = refuse("entrée protégée : les ordres gardés (1.11.0)", rel_kw={"en_plus": [("ReadyRoom-Agent-%s/envoi/readyroom_envoi.ordres" % NOUVELLE, b"x\trrlog\t2026-12-24T10:00:00Z\n")]})
+cas.append(c)
 c = refuse("entrée protégée : maj\\", rel_kw={"en_plus": [("ReadyRoom-Agent-%s/maj/etat.json" % NOUVELLE, b"{}")]})
 cas.append(c)
 c = refuse("lien symbolique dans l'archive")
@@ -956,6 +958,7 @@ VARIANTES = [
     ("cible : le chargeur pour le role chargeur mais hors racine", v_cible("/tmp/Scripts/Hooks/readyroom_agent.lua", role="chargeur")),
     ("paquet : rel ..", v_champ("rel", "../evil.txt", zone="paquet", rel="README.md")),
     ("paquet : la configuration", v_champ("rel", "envoi/readyroom_envoi.json", zone="paquet", rel="README.md")),
+    ("paquet : les ordres gardés", v_champ("rel", "envoi/readyroom_envoi.ordres", zone="paquet", rel="README.md")),
     ("paquet : maj\\", v_champ("rel", "maj/etat.json", zone="paquet", rel="README.md")),
     ("paquet : barre inverse", v_champ("rel", "envoi\\x.ps1", zone="paquet", rel="README.md")),
     ("paquet : rel vide", v_champ("rel", "", zone="paquet", rel="README.md")),

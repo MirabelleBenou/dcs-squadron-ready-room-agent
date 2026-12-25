@@ -182,20 +182,21 @@ This chapter applies as soon as the upload script of §7 is installed. **Reading
 
 **What is sent by default**
 - the finished **recordings** (§7);
-- the **state** of each DCS instance the agent is installed in: the name of its folder, the server's name (from `Config\serverSettings.lua`), the state (running, paused, no mission, DCS stopped or unknown) and, when it is unknown, why, since when, the mission's name, the **number of players** and the time of the reading;
+- the **state** of each DCS instance the agent is installed in: the name of its folder, the server's name (from `Config\serverSettings.lua`), the state (running, paused, no mission, DCS stopped or unknown) and, when it is unknown, why, since when, the mission's name, the **number of players** and the time of the reading; with it (from 1.11.0), for each instance, the agent version that is running, the one installed in the instance and, if they differ or DCS is stopped, what the installed one is waiting for (the next mission, the next start of DCS, or a failed load);
 - the **version** of the agent, with your two update settings (§8);
 - for each command of the Ready Room, its result: a status, a short detail and the version;
-- **only when asked for**, a diagnostic report (below).
+- **only when asked for**, a diagnostic report (below);
+- **with the server-control box ticked only** (below), the list of the missions of each instance: their names, never their paths.
 
 **The recordings contain the players' names and DCS identifiers (UCIDs).** The server's state and the results of commands never carry players' names, UCIDs, addresses, passwords or paths. The token is only used to authenticate.
 
-**The four commands, and only these.** The Ready Room can ask to: send the recordings now (`rrlog`), check for an update (`agent-maj`, with your settings: it installs nothing you do not already allow), give the version (`agent-version`), send a diagnostic report (`diagnostic`, from 1.10.0). Any other request is refused.
+**Four commands, and only these, while the server-control box is unticked.** The Ready Room can ask to: send the recordings now (`rrlog`), check for an update (`agent-maj`, with your settings: it installs nothing you do not already allow), give the version (`agent-version`), send a diagnostic report (`diagnostic`, from 1.10.0). Any other request is refused. The box described at the end of this chapter adds the mission commands. From 1.11.0, a request to send the recordings, check for an update or send a diagnostic that arrives too late in a pass is kept for the next one, one to three minutes later, instead of being refused; the script notes its id, type and time of arrival in `readyroom_envoi.ordres`, next to itself (30 at most, dropped after 15 minutes).
 
 **The task now runs almost all the time.** After its pass, the script waits for commands (a waiting `GET` to your Ready Room, never a port opened on your side) until 4 min 30 s after its start, then the 5-minute task takes over again. The upload at Windows shutdown and the assistant's "Run a pass" take over from it within seconds when the script is waiting for a command: they put the small file `readyroom_envoi.ceder` next to the script, and the channel closes. During a pass or a command, shutdown and the assistant wait 15 s at most, then give up. For the state, the script creates `<instance>\Logs\ReadyRoom\etat\` (never through a link or a junction); the hook, which has no network access, writes `etat.txt` there. After an update, an instance may read "unknown" until its next mission.
 
 **The diagnostic report** (from 1.10.0). A read-only text, in English, to troubleshoot a server that is hard to reach. It leaves the server only when it is asked for: by the `diagnostic` command (`"ordres": false` turns it off), or with **Save diagnostics** in the assistant, which adds the report to its file and then asks whether to send it as well (**No** is preselected; only the report is sent, not the rest of the file; `"ordres": false` does not affect the assistant). It is sent with your token, 256 KiB at most (the oldest log lines are cut first).
 
-- **What it contains:** the versions (package, upload script, Windows, PowerShell); your upload settings without the token; the scheduled task; the last 300 lines of `readyroom_envoi.log`; and, for each instance with the agent: its state and cause, `etat.txt`, `erreur.txt`, `api.txt`, whether DCS holds `dcs.log` and when it was last written, the lines of `dcs.log` written by the agent (the first 20 and the last 80), the 40 most recent files of `Logs\ReadyRoom` (name, size, date) and the agent version of the last recording.
+- **What it contains:** the versions (package, upload script, Windows, PowerShell); your upload settings without the token; the scheduled task; the last 300 lines of `readyroom_envoi.log`; and, for each instance with the agent: its state and cause, `etat.txt`, `erreur.txt`, `api.txt`, whether DCS holds `dcs.log` and when it was last written, the lines of `dcs.log` written by the agent (the first 20 and the last 80), the 40 most recent files of `Logs\ReadyRoom` (name, size, date), the agent version of the last recording and, from 1.11.0, the agent versions (running, installed, awaited).
 - **What it never contains:** the rest of `dcs.log`, the content of a recording (beyond that agent version), the token, passwords, UCIDs, IP addresses, account or machine names. A filter replaces them with `[masque]` on the finished text; if the filter fails, the report is neither sent nor written. Mission and instance names can appear.
 
 **An unknown state says why** (from 1.10.0):
@@ -209,13 +210,27 @@ This chapter applies as soon as the upload script of §7 is installed. **Reading
 | `illisible` | `dcs.log` cannot be read |
 | `sans-fichier` | DCS is running, no state has been written, and there is nothing more to say |
 
-**`erreur.txt` and `api.txt`** (from 1.10.0), in `Logs\ReadyRoom\etat\`. When the agent inside DCS fails to write the state, it writes why in `erreur.txt` (one line: time, agent version, step, message), tries again every minute, and removes the file once it succeeds. At each mission start it also writes `api.txt`, one line saying which DCS server functions exist on your server; it calls none of them for that.
+**`erreur.txt` and `api.txt`** (from 1.10.0), in `Logs\ReadyRoom\etat\`. When the agent inside DCS fails to write the state, it writes why in `erreur.txt` (one line: time, agent version, step, message), tries again every minute, and removes the file once it succeeds. At each mission start it also writes `api.txt`, one line saying which DCS server functions exist on your server, and what a successful write, close and rename return there (tried on a file of its own, removed at once); it calls none of the server functions for that.
 
 **Switching off.** In `readyroom_envoi.json`: `"ordres": false` for the commands, `"etat": false` for the state (the `etat` folder is then removed at the next pass). A missing key is `true`; a value that is neither `true` nor `false` is `false`. A choice already written is kept, and the assistant does not touch it. The recordings and the update keep their own settings (§7, §8).
 
-**The box "Control the server from the Ready Room"** (assistant, unticked; key `pilotage_serveur`, `false` by default). **It does nothing yet:** the agent only tells the Ready Room whether it is ticked. With the coming versions it will cover, and nothing else:
-- missions: load, pause, resume, stop, upload;
-- DCS: start, stop, restart.
+**The box "Control the server from the Ready Room"** (assistant, unticked; key `pilotage_serveur`, `false` by default). **Ticked, it lets the Ready Room act on the missions** (from 1.11.0). If you ticked it with 1.9.0 or 1.10.0, it takes effect with this version. It allows, and nothing else:
+- load a mission of the server's own list;
+- restart the current mission;
+- pause and resume;
+- stop the mission.
+
+DCS itself (start, stop) and mission uploads will come with later versions.
+
+**Players are told first.** With players connected, the Ready Room can ask for a notice 1 or 5 minutes ahead: it shows in the chat and on screen, again 1 minute and 10 seconds before the end. The command can be cancelled until then, and is carried out at once if the last player leaves.
+
+**Safeguards.** Only a mission of the server's list can be loaded. A command is refused if the mission is no longer the one seen in the Ready Room. A command DCS does not take within 15 seconds is dropped, never played later. `serverSettings.lua` is read, never written.
+
+**What else leaves your server, box ticked only:** the names of the missions of the list (100 at most), never their paths, and which one is running; the result of each mission command; and, in the state, whether the instance can be driven right now.
+
+**How it works.** The script creates `<instance>\Logs\ReadyRoom\commande\` (never through a link or a junction). The agent inside DCS, which has no network access, reads the order there and writes the result; without that folder it does none of this. An instance can be driven from its first mission run by the new agent. The mission commands arrive through the command channel: with `"ordres": false`, none arrives.
+
+**Turning it off.** Untick the box (or set `"pilotage_serveur": false`). While the script is waiting for commands, it takes effect within moments; otherwise when it next looks, at the latest at its next pass (within 5 minutes, or at once with **Run a pass** in the assistant). An order not yet played, including one announced to the players, is then refused; until then, it can still be carried out. A mission load already under way is not undone. The `commande` folder is removed once the results of what was played have reached your Ready Room (15 minutes at most); meanwhile nothing in it can be played. With `"ordres": false` it is removed at once. Uninstalling removes the folder too.
 
 Do not hesitate to tell the project what bothers you, through one of these three channels (the same links are at the foot of the assistant's window):
 

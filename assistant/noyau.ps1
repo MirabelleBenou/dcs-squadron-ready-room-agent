@@ -1,4 +1,4 @@
-﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.10.0 -- 24 décembre 2026
+﻿# noyau.ps1 -- assistant de l'agent Ready Room -- v1.11.0 -- 24 décembre 2026
 # Toute la logique de l'assistant (detection, etats, installation, desinstallation, sonde, passe, diagnostic), SANS WinForms.
 # Charge par '.' (dot-source) par assistant.ps1 (la fenetre, une couche mince) et par le banc (banc/assistant/).
 # Windows PowerShell 5.1 et PowerShell 7, sans module. Fichier en UTF-8 avec BOM (les textes accentues sont dans textes.ps1).
@@ -265,7 +265,7 @@ function New-Contexte {
         Sonde    = $null
         NomTache = 'ReadyRoom - envoi'
         Route    = '/api/agent/rrlog'
-        Version  = '1.10.0'
+        Version  = '1.11.0'
     }
 }
 
@@ -2276,6 +2276,7 @@ function Invoke-Desinstallation {
             $s = Invoke-ScriptEnvoi -Script $installeur -Parametres @{ Desinstaller = $true }
             foreach ($ligne in $s.Lignes) { if ($ligne.Trim().Length -gt 0) { $null = $L.Add($ligne) } }
             if ($s.Code -ne 0) { $ok = $false }
+            else { try { [System.IO.File]::Delete([System.IO.Path]::Combine($Ctx.Paquet, 'envoi', 'readyroom_envoi.ordres')) } catch { } }          # les ordres gardes (1.11.0)
             if ($passeReste) { $null = $L.Add((Get-Texte $Ctx 'desinst_passe_en_cours')) }
         }
     }
@@ -2305,6 +2306,7 @@ function Invoke-Desinstallation {
             }
             # le dossier de l'etat du serveur (1.8.0), s'il existe : son echec ne change ni la suite ni le verdict
             try { Remove-EtatDossier -Instance $Instance.Chemin } catch { }
+            try { Remove-CommandeDossier -Instance $Instance.Chemin } catch { }          # le dossier des ordres de mission (1.11.0)
             $dossierAgentI = [System.IO.Path]::GetDirectoryName($noyauI)
             if ([System.IO.Directory]::Exists($dossierAgentI)) {
                 if (@([System.IO.Directory]::GetFileSystemEntries($dossierAgentI)).Count -eq 0) { [System.IO.Directory]::Delete($dossierAgentI) }

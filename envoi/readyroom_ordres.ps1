@@ -1,5 +1,5 @@
 <#
-readyroom_ordres.ps1 -- v1.10.0 -- 24 decembre 2026
+readyroom_ordres.ps1 -- v1.11.0 -- 24 decembre 2026
 Le canal d'ordres : la Ready Room peut demander a l'agent d'envoyer les enregistrements, de consulter la mise a jour, de donner sa version, d'envoyer un rapport
 de diagnostic (1.10.0).
 Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, sauf si la cle "ordres" de
@@ -20,13 +20,18 @@ du dixieme, deja traite, canal ferme) recoit un POST "refuse" :
   autre type     refuse.
 Le canal se ferme a 270 s du depart du passage (aucun appel du GET ne commence apres 265 s ; rien de reseau apres 290 s), ou quand la Ready Room dit non (404, 401, 403), ou
 des qu'une mise a jour vient d'etre installee.
+Un ordre recu trop tard (1.11.0) n'est plus refuse : rrlog, agent-maj ou diagnostic au-dela de sa borne, et ces trois ou agent-version quand le canal se ferme
+par la duree, sont gardes dans readyroom_envoi.ordres (a cote du journal : identifiant, type, instant UTC de reception ; 30 au plus) et joues a l'ouverture du
+canal d'un passage suivant, avant le premier GET, chacun retire du fichier avant d'etre joue ; au-dela de 15 min : " refuse ", " trop tard : redemander ".
+Un ordre de mission ne se garde jamais.
 Un diagnostic en cours cede la main (1.10.0) : le signal est teste entre deux pieces du rapport, avant le filtre, avant le POST et pendant son attente ; le rapport est
 alors abandonne ("echec", rapport non envoye), puis le canal se ferme.
 Depuis la 1.9.0, le canal cede la main : quand le fichier de signal $script:OrdresSignal existe (pose par une passe qui attend le verrou), l'attente
 d'un GET et le repli, faits par tranches d'une seconde, s'arretent, et le canal se ferme (" cede "), jamais au milieu d'un ordre : apres lui.
-Le GET annonce aussi la case " Piloter le serveur " (en-tete X-RR-Agent-Pilotage-Serveur), qui ne declenche rien dans cette version.
+Le GET annonce aussi la case " Piloter le serveur " (en-tete X-RR-Agent-Pilotage-Serveur) ; cochee, depuis la 1.11.0, les types d'ordres de mission sont annonces et
+ces ordres sont confies a readyroom_pilotage.ps1, qui les depose pour le hook sans bloquer le canal.
 Une panne ici est une ligne au journal et rien d'autre : le code de sortie du passage, les marqueurs
-des .rrlog et l'etat de la mise a jour restent ceux qu'ils sont sans ce module. Il n'ecrit rien sur le disque : ni fichier, ni marqueur.
+des .rrlog et l'etat de la mise a jour restent ceux qu'ils sont sans ce module. Le seul fichier qu'il ecrit est celui des ordres gardes ; aucun marqueur.
 Ni le jeton ni un chemin ne sont jamais au journal ni dans un detail.
 
 Windows PowerShell 5.1 et PowerShell 7, sans module. ASCII pur (5.1 lit un fichier sans BOM dans la page de code du systeme).
@@ -57,8 +62,16 @@ $script:OrdresRapideS = 5                 # un 204 venu en moins de 5 s : la Rea
 $script:OrdresMax = 10                    # les ordres executes par reponse
 $script:OrdresReponseMax = 65536          # 64 Kio : le corps lu d'une reponse
 $script:OrdresDetailMax = 200             # un detail : 200 caracteres au plus
-$script:OrdresVersionRepli = 'RRA-V1.10.0' # la version rendue quand maj.json ne se lit pas
+$script:OrdresVersionRepli = 'RRA-V1.11.0' # la version rendue quand maj.json ne se lit pas
+$script:OrdresGardeMaxS = 900             # un ordre garde plus longtemps (ou date du futur) n'est jamais joue
+$script:OrdresGardeNb = 30                # les ordres gardes au plus
+$script:OrdresGardeOctets = 65536         # 64 Kio : au-dela, le fichier est ignore et efface
+$script:OrdresGardeTypes = 'rrlog,agent-maj,agent-version,diagnostic'          # les seuls qui se gardent : jamais un ordre de mission
 $script:OrdresTypes = 'rrlog,agent-maj,agent-version,diagnostic'
+$script:OrdresTypesMission = 'mission-charger,mission-relancer,mission-pause,mission-reprendre,mission-arreter,mission-annuler'
+$script:OrdresMission = $null             # pose par le script d'envoi, case " Piloter le serveur " cochee : le module du pilotage depose l'ordre
+$script:OrdresMissionConnu = $null        # idem : vrai pour un ordre de mission deja depose ou rendu
+$script:OrdresACote = $null               # idem : le suivi des ordres de mission, a chaque tranche d'attente, par un POST a cote du GET
 $script:OrdresEtats = @('a-jour', 'disponible', 'installee', 'manuelle', 'echec')
 $script:OrdresJournal = $null
 $script:OrdresSignal = $null              # le chemin du signal de cession, pose par le script d'envoi ($null : le canal ne cede a personne)
@@ -216,6 +229,7 @@ function Invoke-OrdresRequete {
     # un delai reel de $DelaiS secondes (en-tetes et corps) ; rend { Code (0 si aucune reponse) ; Octets (le corps d'un 200 du GET, ou d'un 200 de POST si $LireCorps, ou $null) ; Erreur (le type de l'erreur) }
     # $Entetes : des en-tetes de plus (table nom -> valeur), ou $null ; $Cedable : l'attente s'arrete au signal de cession (un GET l'est toujours)
     $res = [pscustomobject]@{ Code = 0; Octets = $null; Erreur = '' }
+    $aCote = $null
     $client = $null
     $req = $null
     $rep = $null
@@ -236,7 +250,9 @@ function Invoke-OrdresRequete {
             $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Version', $Version)
             $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Mode', [string]$Cfg.MajMode)
             $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Pilotage', $pil)
-            $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Ordres', $script:OrdresTypes)
+            $types = $script:OrdresTypes
+            if ($Cfg.PilotageServeur -and ($null -ne $script:OrdresMission)) { $types += ',' + $script:OrdresTypesMission }
+            $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Ordres', $types)
             $pilServeur = '0'
             if ($Cfg.PilotageServeur) { $pilServeur = '1' }
             $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Pilotage-Serveur', $pilServeur)
@@ -252,20 +268,28 @@ function Invoke-OrdresRequete {
         if (($Methode -eq 'GET') -or $Cedable) {
             # l'attente d'un GET (et, depuis la 1.10.0, du POST d'un rapport de diagnostic) se fait par tranches d'une seconde (version 1.9.0) : au signal de cession, l'appel est abandonne
             $limiteMs = [long](($DelaiS * 1000) + 1000)
-            while (-not $tache.Wait([int][Math]::Max(1, [Math]::Min(1000, $limiteMs - $chrono.ElapsedMilliseconds)))) {
+            $aCote = New-Object System.Diagnostics.Stopwatch          # le temps pris par ce qui se fait a cote du GET ne lui est pas compte
+            while (-not $tache.Wait([int][Math]::Max(1, [Math]::Min(1000, $limiteMs + $aCote.ElapsedMilliseconds - $chrono.ElapsedMilliseconds)))) {
                 if (Test-OrdresCeder) {
                     $client.CancelPendingRequests()
                     try { $null = $tache.Wait(500) } catch { }          # l'exception de la tache annulee est lue ici
                     $res.Erreur = 'cede'
                     return $res
                 }
-                if ($chrono.ElapsedMilliseconds -ge $limiteMs) { $res.Erreur = 'delai'; return $res }
+                if (($Methode -eq 'GET') -and ($null -ne $script:OrdresACote)) {
+                    $aCote.Start()
+                    $null = & $script:OrdresACote
+                    $aCote.Stop()
+                }
+                if (($chrono.ElapsedMilliseconds - $aCote.ElapsedMilliseconds) -ge $limiteMs) { $res.Erreur = 'delai'; return $res }
             }
         }
         elseif (-not $tache.Wait([int](($DelaiS * 1000) + 1000))) { $res.Erreur = 'delai'; return $res }
         $rep = $tache.Result
         $res.Code = [int]$rep.StatusCode
-        if ((($Methode -eq 'GET') -or $LireCorps) -and ($res.Code -eq 200)) { $res.Octets = (Read-OrdresCorps -Rep $rep -Chrono $chrono -DelaiS $DelaiS -Cedable:$Cedable) }
+        $delaiCorps = $DelaiS
+        if (($Methode -eq 'GET') -and ($null -ne $aCote)) { $delaiCorps += $aCote.Elapsed.TotalSeconds }
+        if ((($Methode -eq 'GET') -or $LireCorps) -and ($res.Code -eq 200)) { $res.Octets = (Read-OrdresCorps -Rep $rep -Chrono $chrono -DelaiS $delaiCorps -Cedable:$Cedable) }
         return $res
     }
     catch {
@@ -376,6 +400,122 @@ function Invoke-OrdreDiagnostic {
     return $res
 }
 
+# ------------------------------------------------------------------ les ordres gardes : la seule ecriture du module
+function Get-OrdresGardeChemin {
+    return [System.IO.Path]::Combine($PSScriptRoot, 'readyroom_envoi.ordres')
+}
+
+function Clear-OrdresGardes {
+    try { [System.IO.File]::Delete((Get-OrdresGardeChemin)) } catch { }
+}
+
+function Read-OrdresGardes {
+    # les ordres gardes, dans l'ordre de reception : { Id ; Type ; Instant (le texte) ; Recu (UTC) }. Un fichier illisible, de plus de 64 Kio ou hors forme
+    # (type, identifiant, instant) est efface, une ligne au journal.
+    $res = New-Object System.Collections.ArrayList
+    $f = Get-OrdresGardeChemin
+    if (-not [System.IO.File]::Exists($f)) { return , $res }
+    try {
+        if ((New-Object System.IO.FileInfo($f)).Length -gt $script:OrdresGardeOctets) { throw 'taille' }
+        $t = [System.IO.File]::ReadAllText($f, $script:OrdresUtf8)
+        if (($t.Length -gt 0) -and (-not $t.EndsWith("`n"))) { throw 'coupe' }
+        foreach ($l in $t.Split([char]10)) {
+            $l = $l.TrimEnd([char]13)
+            if ($l.Length -eq 0) { continue }
+            $c = $l.Split([char]9)
+            if (($c.Length -ne 3) -or ($c[0] -notmatch '\A[A-Za-z0-9-]{1,64}\z') -or (@($script:OrdresGardeTypes.Split(',')) -cnotcontains $c[1])) { throw 'forme' }
+            # la date est relue comme un texte, la meme sous 5.1 et 7 ; une date hors forme leve
+            $recu = [DateTime]::ParseExact($c[2], "yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture, ([System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal))
+            $null = $res.Add([pscustomobject]@{ Id = $c[0]; Type = $c[1]; Instant = $c[2]; Recu = $recu })
+        }
+    }
+    catch {
+        Write-OrdresLog 'ordres gardes : fichier illisible ou hors forme, ignore et efface'
+        Clear-OrdresGardes
+        $res.Clear()
+    }
+    return , $res
+}
+
+function Write-OrdresGardes {
+    param($Liste)
+    # ecrit a cote puis renomme ; vide : le fichier est efface. Faux si ce n'est pas possible.
+    $f = Get-OrdresGardeChemin
+    try {
+        if (@($Liste).Count -eq 0) {
+            if ([System.IO.File]::Exists($f)) { [System.IO.File]::Delete($f) }
+            return $true
+        }
+        $t = ''
+        foreach ($g in @($Liste)) { $t += $g.Id + "`t" + $g.Type + "`t" + $g.Instant + "`n" }
+        $tmp = $f + '.tmp'
+        [System.IO.File]::WriteAllText($tmp, $t, $script:OrdresUtf8)
+        if ([System.IO.File]::Exists($f)) { [System.IO.File]::Delete($f) }
+        [System.IO.File]::Move($tmp, $f)
+        return $true
+    }
+    catch { return $false }
+}
+# ------------------------------------------------------------------ fin de l'ecriture
+
+function Test-OrdresTard {
+    param([string]$Type)
+    # la borne de depart de ce type est passee
+    $s = $script:Debut.Elapsed.TotalSeconds
+    if ($Type -ceq 'rrlog') { return ($s -ge $script:OrdresRrlogMaxS) }
+    if ($Type -ceq 'agent-maj') { return ($s -ge $script:OrdresMajMaxS) }
+    if ($Type -ceq 'diagnostic') { return ($s -ge $script:OrdresDiagnosticMaxS) }
+    return $false
+}
+
+function Add-OrdreGarde {
+    param([string]$Id, [string]$Type)
+    # 'garde', 'plein' (30 au plus) ou 'ecriture' (le fichier ne s'ecrit pas)
+    $l = Read-OrdresGardes
+    foreach ($g in $l) { if ($g.Id -ceq $Id) { return 'garde' } }
+    if ($l.Count -ge $script:OrdresGardeNb) { return 'plein' }
+    $null = $l.Add([pscustomobject]@{ Id = $Id; Type = $Type; Instant = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture) })
+    if (Write-OrdresGardes -Liste $l) { return 'garde' }
+    return 'ecriture'
+}
+
+function Test-OrdreGarde {
+    param([string]$Id)
+    foreach ($g in (Read-OrdresGardes)) { if ($g.Id -ceq $Id) { return $true } }
+    return $false
+}
+
+function Invoke-OrdresGardes {
+    param($Cfg, [string]$Paquet, [string]$Base)
+    # a l'ouverture du canal, avant le premier GET : les ordres gardes, dans l'ordre de reception, sous les memes bornes ; chacun est retire du fichier AVANT
+    # d'etre joue (un passage coupe ne le rejoue jamais). Encore trop tard : il reste garde. Rend '' ou la raison de fermer le canal.
+    foreach ($g in (Read-OrdresGardes)) {
+        if (Test-OrdresCeder) { return 'cede' }
+        $age = ([DateTime]::UtcNow - $g.Recu).TotalSeconds
+        $perime = (($age -gt $script:OrdresGardeMaxS) -or ($age -lt 0))
+        if (-not $perime) {
+            if (($script:Debut.Elapsed.TotalSeconds -ge $script:OrdresFinS) -or (Test-OrdresTard -Type $g.Type) -or ($script:OrdresTraites -ge $script:OrdresParPassage)) { continue }
+        }
+        $reste = @(foreach ($x in (Read-OrdresGardes)) { if ($x.Id -cne $g.Id) { $x } })
+        if (-not (Write-OrdresGardes -Liste $reste)) {
+            Write-OrdresLog 'ordres gardes : le fichier ne s ecrit pas, rien n est joue'
+            return ''
+        }
+        $script:OrdresIds[$g.Id] = $true
+        if ($perime) {
+            $r = [pscustomobject]@{ Statut = 'refuse'; Detail = 'trop tard : redemander'; Installee = $false }
+        }
+        else {
+            $r = Invoke-OrdreUn -Cfg $Cfg -Paquet $Paquet -Type $g.Type -Id $g.Id
+            $script:OrdresTraites++
+        }
+        Write-OrdresLog ('ordre ' + $g.Id + ' ' + $g.Type + ' : ' + $r.Statut)
+        $null = Send-OrdresResultat -Cfg $Cfg -Base $Base -Id $g.Id -Version (Get-OrdresVersion -Paquet $Paquet) -Resultat $r
+        if ($r.Installee) { return 'mise a jour installee' }          # les ordres encore gardes attendent le passage suivant, joues par le nouveau code
+    }
+    return ''
+}
+
 # ------------------------------------------------------------------ les ordres
 function Invoke-OrdreUn {
     param($Cfg, [string]$Paquet, [string]$Type, [string]$Id = '')
@@ -423,6 +563,11 @@ function Invoke-OrdreUn {
                 $c = [pscustomobject]@{
                     Adresse = $Cfg.Adresse; Jeton = $Cfg.Jeton; Dossier = $Cfg.Dossier; MajMode = $Cfg.MajMode; MajPilotage = $Cfg.MajPilotage
                     RacineSavedGames = (Get-RacineSavedGames -Cfg $Cfg)
+                }
+                # dernier_appel est a la seconde, et le passage vient souvent d'appeler la version (un ordre garde est rejoue juste apres) : dans la meme seconde, l'appel de l'ordre passerait pour sans effet
+                $t = [DateTime]::MinValue
+                if ([DateTime]::TryParse($appelAvant, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal -bor [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$t)) {
+                    while ((([DateTime]::UtcNow - $t).TotalSeconds -ge 0) -and (([DateTime]::UtcNow - $t).TotalSeconds -lt 1)) { [System.Threading.Thread]::Sleep(100) }
                 }
                 Invoke-MajSurPasse -Cfg $c -Paquet $Paquet -ApresEnvoi $true
                 if ((Get-OrdresDernierAppel -Paquet $Paquet) -ceq $appelAvant) {
@@ -481,6 +626,23 @@ function Send-OrdresResultat {
     return $true
 }
 
+function Test-OrdresDeMission {
+    param([string]$Type)
+    return (@($script:OrdresTypesMission.Split(',')) -ccontains $Type)
+}
+
+function Invoke-OrdreMission {
+    param($X, [string]$Id, [string]$Type, [double]$RecuS)
+    # $null : depose (ou rendu par le suivi) ; sinon le resultat a rendre tout de suite. Sans le module (case decochee) : refuse.
+    try {
+        if ($null -eq $script:OrdresMission) {
+            return [pscustomobject]@{ Statut = 'refuse'; Detail = ('refus' + [char]0xE9 + ' sur le serveur'); Installee = $false }
+        }
+        return (& $script:OrdresMission $X $Id $Type $RecuS)
+    }
+    catch { return [pscustomobject]@{ Statut = 'echec'; Detail = (Get-ErreurInterne -Ex $_.Exception).GetType().Name; Installee = $false } }
+}
+
 function Invoke-OrdresListe {
     param($Cfg, [string]$Paquet, [string]$Base, [string]$Version, $Liste)
     # les ordres d'une reponse, un a un dans l'ordre recu, chacun rendu par son POST avant le suivant ; rend { Traites ; Ferme ('' ou la raison de la fermeture du canal) }.
@@ -490,7 +652,11 @@ function Invoke-OrdresListe {
     $total = @($Liste).Count
     $vus = 0
     $dit = $false
-    foreach ($x in @($Liste)) {
+    $recu = $script:Debut.Elapsed.TotalSeconds
+    # les ordres de mission passent avant les autres d'une meme reponse, chacun dans l'ordre recu
+    $premiers = @(); $autres = @()
+    foreach ($x in @($Liste)) { if (Test-OrdresDeMission (Get-OrdresElement -X $x).Type) { $premiers += , $x } else { $autres += , $x } }
+    foreach ($x in @($premiers + $autres)) {
         $vus++
         if ($vus -gt $script:OrdresParPassage) {
             Write-OrdresLog ('plus de ' + $script:OrdresParPassage + ' elements dans la reponse : les ' + ($total - $script:OrdresParPassage) + ' derniers sont ignores sans reponse')
@@ -504,6 +670,17 @@ function Invoke-OrdresListe {
         if ($el.Id.Length -eq 0) { Write-OrdresLog 'ordre ignore : identifiant hors forme'; continue }
         # le signal de cession ferme le canal entre deux ordres, jamais pendant un ordre
         if (($res.Ferme.Length -eq 0) -and (Test-OrdresCeder)) { $res.Ferme = 'cede' }
+        $mission = Test-OrdresDeMission $el.Type
+        if ($mission -and ($null -ne $script:OrdresMissionConnu) -and (& $script:OrdresMissionConnu $el.Id)) {
+            # deja depose ou rendu : ni rejoue, ni refuse (un refus apres coup dementirait ce qui est joue)
+            Write-OrdresLog ('ordre ' + $el.Id + ' : deja depose')
+            continue
+        }
+        if ((-not $mission) -and (Test-OrdreGarde -Id $el.Id)) {
+            # deja garde : ni garde deux fois, ni refuse, il sera joue
+            Write-OrdresLog ('ordre ' + $el.Id + ' : deja garde')
+            continue
+        }
         $ecarte = ''
         if ($script:OrdresIds.ContainsKey($el.Id)) { $ecarte = 'deja traite' }
         elseif ($vus -gt $script:OrdresMax) { $ecarte = 'au-dela de dix ordres' }
@@ -515,9 +692,22 @@ function Invoke-OrdresListe {
             $ecarte = 'canal ferme'
         }
         elseif ($script:OrdresTraites -ge $script:OrdresParPassage) { $ecarte = 'trop d ordres dans ce passage' }
+        # recu trop tard (borne du type passee, ou canal ferme par la duree) : garde pour le passage suivant, sans POST ; jamais un ordre de mission
+        $detail = $ecarte
+        if ((@($script:OrdresGardeTypes.Split(',')) -ccontains $el.Type) -and ((($ecarte.Length -eq 0) -and (Test-OrdresTard -Type $el.Type)) -or (($ecarte -ceq 'canal ferme') -and ($res.Ferme -ceq 'duree')))) {
+            $garde = Add-OrdreGarde -Id $el.Id -Type $el.Type
+            if ($garde -ceq 'garde') {
+                Write-OrdresLog ('ordre ' + $el.Id + ' ' + $el.Type + ' : garde pour le passage suivant')
+                continue
+            }
+            if ($garde -ceq 'ecriture') {
+                $ecarte = 'garde impossible'
+                $detail = 'trop tard dans ce passage : redemander'
+            }
+        }
         if ($ecarte.Length -gt 0) {
             Write-OrdresLog ('ordre ' + $el.Id + ' ' + (ConvertTo-OrdresMot -Valeur $el.Type) + ' : refuse (' + $ecarte + ')')
-            $r = [pscustomobject]@{ Statut = 'refuse'; Detail = $ecarte; Installee = $false }
+            $r = [pscustomobject]@{ Statut = 'refuse'; Detail = $detail; Installee = $false }
             # le signal de cession est la (un autre passage attend le verrou), quelle que soit la raison de la fermeture : chaque refus a un delai court, et le
             # premier sans reponse arrete les suivants
             $delaiMax = 0
@@ -530,6 +720,17 @@ function Invoke-OrdresListe {
             continue
         }
         $script:OrdresIds[$el.Id] = $true
+        if ($mission) {
+            # un ordre de mission ne bloque pas le canal : depose, son resultat viendra par le suivi
+            $r = Invoke-OrdreMission -X $x -Id $el.Id -Type $el.Type -RecuS $recu
+            $res.Traites++
+            $script:OrdresTraites++
+            if ($null -ne $r) {
+                Write-OrdresLog ('ordre ' + $el.Id + ' ' + (ConvertTo-OrdresMot -Valeur $el.Type) + ' : ' + $r.Statut)
+                $null = Send-OrdresResultat -Cfg $Cfg -Base $Base -Id $el.Id -Version (Get-OrdresVersion -Paquet $Paquet) -Resultat $r
+            }
+            continue
+        }
         $r = Invoke-OrdreUn -Cfg $Cfg -Paquet $Paquet -Type $el.Type -Id $el.Id
         $res.Traites++
         $script:OrdresTraites++
@@ -550,6 +751,7 @@ function Wait-OrdresRepli {
         $reste = $cible - $script:Debut.Elapsed.TotalSeconds
         if ($reste -le 0) { break }
         [System.Threading.Thread]::Sleep([int][Math]::Ceiling([Math]::Min(1.0, $reste) * 1000))
+        if ($null -ne $script:OrdresACote) { $null = & $script:OrdresACote }
     }
     return $true
 }
@@ -574,8 +776,10 @@ function Invoke-Ordres {
     try {
         $version = Get-OrdresVersion -Paquet $Paquet
         $adresseGet = $base + '?attente=' + $script:OrdresAttenteS
+        $raison = Invoke-OrdresGardes -Cfg $Cfg -Paquet $Paquet -Base $base          # avant le premier GET
         while ($raison.Length -eq 0) {
             if (Test-OrdresCeder) { $raison = 'cede'; break }
+            if ($null -ne $script:OrdresACote) { $null = & $script:OrdresACote }
             $entetes = $null
             if ($null -ne $script:OrdresAvantGet) { $entetes = & $script:OrdresAvantGet }          # l'etat du serveur, avant le GET : t0 se lit apres lui
             $t0 = $script:Debut.Elapsed.TotalSeconds

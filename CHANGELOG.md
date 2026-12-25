@@ -12,6 +12,22 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 
 The components of the package carry the version of the release: the agent core `readyroom_agent_noyau.lua` (written in the first line of every recording), the upload script, its update module and its installer in `envoi\`, and the assistant (shown in its diagnostic). `maj.json`, at the root of the package, states the version, the revision of the scheduled task (1) and the revision of the loader (1); a test checks that it matches the code before any release. In `RRA-V1.3.0` all of them are at 1.3.0; the loader `readyroom_agent.lua`, which almost never changes, keeps its own number (loader 1). The `.rrlog` format has its own number, currently 6 (`FORMAT_RRLOG_v6.md`), which is the second field of the first line of every recording.
 
+## RRA-V1.11.0 — 2026-12-25
+
+**The box "Control the server from the Ready Room" now acts.** If you ticked it with 1.9.0 or 1.10.0, these commands work as soon as this version runs in DCS: load a mission of the server's list, restart, pause, resume or stop the current one. Untick it to turn them off. It stays off by default.
+
+**Players are told first.** With players connected, the Ready Room can show a notice in the game, 1 or 5 minutes ahead; the command can be cancelled until then.
+
+**Safeguards**: only a mission of the server's own list can be loaded; a command is refused if the mission is no longer the one seen in the Ready Room; a command DCS does not take within 15 seconds is dropped, never played later.
+
+**One more thing leaves the server, box ticked only**: the names of the missions in the server's list, never their paths.
+
+**A command that arrives late is no longer refused.** Near the end of a pass, sending recordings, checking for an update or a diagnostic now waits for the next pass, one to three minutes later. Until now it came back as refused and had to be asked again.
+
+**The Ready Room can tell which agent version each DCS instance runs**, and what a new one is waiting for: the next mission, or the next start of DCS.
+
+**Unchanged**: loader rev 1, task rev 1, `.rrlog` format v6. As with every version, an instance runs the new agent from its next mission.
+
 ## RRA-V1.10.0 — 2026-12-24
 
 **Remote diagnostics.** A new read-only command lets the Ready Room ask the agent for a report: versions, settings without the token, the upload log, the scheduled task and, for each DCS instance, its state, the agent's own lines of `dcs.log` and the list of its files. Never the whole `dcs.log`, a recording's content, a token, a password, a UCID or an IP address. The assistant's "Save diagnostics" now includes the same report and offers to send it. `"ordres": false` turns the command off.
