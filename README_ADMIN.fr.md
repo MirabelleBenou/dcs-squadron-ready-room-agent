@@ -218,19 +218,31 @@ Ce chapitre vaut dès que le script d'envoi du §7 est installé. **Lire est per
 - charger une mission de la liste du serveur ;
 - relancer la mission en cours ;
 - la mettre en pause et la reprendre ;
-- l'arrêter.
+- l'arrêter ;
+- régler la **pause automatique** (à partir de la 1.12.0, ci-dessous).
 
 DCS lui-même (démarrer, arrêter) et le dépôt de missions arriveront avec des versions suivantes.
+
+**La pause automatique** (à partir de la 1.12.0). Elle se règle depuis la Ready Room, instance par instance, et dit si la mission se met en pause toute seule. Quatre choix :
+
+| Choix | Ce que fait l'agent |
+|---|---|
+| **réglage de DCS** (par défaut) | rien : DCS se comporte comme il est réglé |
+| **jamais** | la mission est remise en cours |
+| **sans joueur** | en pause quand personne n'est connecté, en cours dès qu'un joueur arrive |
+| **au chargement** | une mission qui se charge se met en pause ; l'arrivée du premier joueur et le départ du dernier la laissent comme elle était |
+
+L'agent applique le choix dans DCS dès qu'il le reçoit, puis quand une mission se charge, quand le premier joueur arrive et quand le dernier part. À chacun de ces moments il le tient 10 secondes, puis n'y touche plus : une pause ou une reprise demandée depuis la Ready Room l'emporte jusqu'au moment suivant. La règle se pose aussi quand DCS est arrêté, et reste en place d'une mission à l'autre. **L'agent ne modifie pas `serverSettings.lua`**, et le réglage propre de DCS (`resume_mode`) reste celui de DCS.
 
 **Les joueurs sont prévenus.** Quand des joueurs sont connectés, la Ready Room peut demander un préavis de 1 ou 5 minutes : il s'affiche au chat et à l'écran, puis de nouveau 1 minute et 10 secondes avant la fin. La commande peut être annulée jusque-là, et s'exécute tout de suite si le dernier joueur part.
 
 **Garde-fous.** Seule une mission de la liste du serveur peut être chargée. Une commande est refusée si la mission n'est plus celle vue dans la Ready Room. Une commande que DCS ne prend pas en 15 secondes est abandonnée, jamais jouée plus tard. `serverSettings.lua` est lu, jamais écrit.
 
-**Ce qui part en plus, case cochée seulement :** les noms des missions de la liste (100 au plus), jamais leurs chemins, et laquelle tourne ; le résultat de chaque commande de mission ; et, avec l'état, si l'instance peut être pilotée à l'instant.
+**Ce qui part en plus, case cochée seulement :** les noms des missions de la liste (100 au plus), jamais leurs chemins, et laquelle tourne ; le résultat de chaque commande de mission ; et, avec l'état, si l'instance peut être pilotée à l'instant et sa règle de pause automatique.
 
 **Comment ça marche.** Le script crée `<instance>\Logs\ReadyRoom\commande\` (jamais à travers un lien ou une jonction). L'agent dans DCS, sans accès au réseau, y lit l'ordre et y écrit le résultat ; sans ce dossier, il ne fait rien de tout cela. Une instance se pilote à partir de sa première mission jouée avec le nouvel agent. Les commandes de mission arrivent par le canal de commandes : avec `"ordres": false`, aucune n'arrive.
 
-**Couper.** Décochez la case (ou mettez `"pilotage_serveur": false`). Tant que le script attend les commandes, cela prend effet en quelques instants ; sinon quand il regarde de nouveau, au plus tard à sa passe suivante (dans les 5 minutes, ou tout de suite avec **Lancer une passe** dans l'assistant). Un ordre pas encore joué, même annoncé aux joueurs, est alors refusé ; d'ici là, il peut encore s'exécuter. Un chargement de mission déjà lancé n'est pas défait. Le dossier `commande` est retiré une fois que les résultats de ce qui a été joué sont arrivés à votre Ready Room (15 minutes au plus) ; d'ici là, rien de ce qu'il contient ne peut être joué. Avec `"ordres": false`, il est retiré tout de suite. La désinstallation retire aussi le dossier.
+**Couper.** Décochez la case (ou mettez `"pilotage_serveur": false`). Tant que le script attend les commandes, cela prend effet en quelques instants ; sinon quand il regarde de nouveau, au plus tard à sa passe suivante (dans les 5 minutes, ou tout de suite avec **Lancer une passe** dans l'assistant). Un ordre pas encore joué, même annoncé aux joueurs, est alors refusé ; d'ici là, il peut encore s'exécuter. Un chargement de mission déjà lancé n'est pas défait. La règle de pause automatique est effacée : case recochée, elle repart du réglage de DCS. Le dossier `commande` est retiré une fois que les résultats de ce qui a été joué sont arrivés à votre Ready Room (15 minutes au plus) ; d'ici là, rien de ce qu'il contient ne peut être joué. Avec `"ordres": false`, il est retiré tout de suite. La désinstallation retire aussi le dossier.
 
 N'hésitez pas à signaler au projet ce qui vous gêne, par l'un de ces trois canaux (les mêmes liens figurent au pied de la fenêtre de l'assistant) :
 

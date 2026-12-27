@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Banc du pilotage des missions cote agent (1.11.0) : le vrai script d'envoi contre le faux serveur, et le vrai hook (lua5.1, DCS de doublures,
+"""Banc du pilotage des missions cote agent (1.11.0, pause automatique 1.12.0) : le vrai script d'envoi contre le faux serveur, et le vrai hook (lua5.1, DCS de doublures,
 temps reel : banc/pilotage_reel.lua) de l'autre cote du dossier commande. Les durees sont ramenees a quelques secondes dans les copies des modules.
 
 Usage : python3 -B portes_pilotage.py          (PWSH = chemin de pwsh, par defaut `pwsh` ; lua5.1 dans le PATH)
@@ -31,7 +31,7 @@ MISSIONS = "/api/agent/missions"
 NOUVELLE = json.loads(lire(os.path.join(RACINE, "maj.json"), "r"))["version"]
 _vues = re.findall(r"(?m)^## (RRA-V\d+\.\d+\.\d+)", lire(os.path.join(RACINE, "CHANGELOG.md"), "r"))
 INSTALLEE = _vues[_vues.index(NOUVELLE) + 1] if NOUVELLE in _vues else _vues[0]
-TYPES_MISSION = "mission-charger,mission-relancer,mission-pause,mission-reprendre,mission-arreter,mission-annuler"
+TYPES_MISSION = "mission-charger,mission-relancer,mission-pause,mission-reprendre,mission-arreter,mission-annuler,pause-auto"
 CANAL = {"FinS": 12, "ReseauFinS": 14, "GetMinS": 2, "PostFinS": 16, "PostMinS": 1, "RrlogMaxS": 6, "RrlogEnvoiS": 7, "MajMaxS": 5, "DelaiGetS": 8, "DelaiPostS": 2,
          "RepliS": 2, "RapideS": 1}
 PILOTE = {"PriseS": 6, "ChargementS": 8, "DelaiPostS": 2, "DelaiCedeS": 1, "ListeRepriseS": 2}
@@ -249,7 +249,7 @@ def porte_nominale():
     m.finir(p)
     g = m.srv.requetes("GET", "/api/agent/ordres")
     h = g[0]["entetes"]
-    ajoute("pilotage : case cochee, les types annonces", "les six types de mission a la suite des quatre, X-RR-Agent-Pilotage-Serveur 1",
+    ajoute("pilotage : case cochee, les types annonces", "les six types de mission et pause-auto a la suite des quatre, X-RR-Agent-Pilotage-Serveur 1",
            h.get("X-RR-Agent-Ordres"), h.get("X-RR-Agent-Ordres") == "rrlog,agent-maj,agent-version,diagnostic," + TYPES_MISSION and h.get("X-RR-Agent-Pilotage-Serveur") == "1")
     i = m.instance_etat()
     ajoute("pilotage : pilotable dans l'etat (L6)", "true : case cochee et vie.txt recent", i, i is not None and i.get("pilotable") is True and i["etat"] in ("en-cours", "en-pause"))
@@ -764,11 +764,311 @@ def porte_dossier_et_maj():
     ajoute("pilotage : la garde precede l'installation (L5)", "Invoke-MajSurPasse ne pose rien tant qu'un ordre est en cours", ok, ok)
 
 
+# ------------------------------------------------------------------ la pause automatique (1.12.0)
+COURT = {"FinS": 4, "ReseauFinS": 6, "PostFinS": 8, "DelaiGetS": 3, "MajMaxS": 3}
+PRIS = ("fait", "r\u00e9glage pris")
+
+
+def pa(ident, regle, inst="DCS.a"):
+    return {"id": ident, "type": "pause-auto", "emis": iso(), "instance": inst, "regle": regle}
+
+
+def regle_de(m, inst="DCS.a"):
+    f = m.cmd(inst, "regle.txt")
+    return open(f, "rb").read() if os.path.isfile(f) else None
+
+
+def ligne_regle(regle):
+    return ("RRREGLE\t1\t%s\tfin\n" % regle).encode()
+
+
+def vus_pause(m):
+    return [{i["cle"]: i.get("pause_auto") for i in e["instances"]} for e in m.etats()]
+
+
+def porte_pause_auto_regles():
+    m = Monde(instances=("DCS.a", "DCS.b"), canal=COURT)          # DCS arrete : dcs.log libre, aucun hook
+    passe_avec_ordres(m, pa("a1", "jamais"), pa("a2", "sans-joueur"), pa("a3", "dcs"), pa("a4", "chargement"), pa("b1", "sans-joueur", "DCS.b"),
+                      pa("x1", "Jamais"), pa("x2", None), pa("u1", "jamais", "DCS.zz"))
+    r = {x[0]: x[1:] for x in m.resultats()}
+    inconnue = ("refuse", "r\u00e8gle inconnue")
+    ajoute("pause auto : les quatre regles, deux instances, DCS arrete", "chacune « fait » « reglage pris » ; la derniere posee gagne ; une regle par instance ; ni ordre.txt",
+           f"{r} ; {regle_de(m)} ; {regle_de(m, 'DCS.b')}",
+           all(r.get(k) == PRIS for k in ("a1", "a2", "a3", "a4", "b1")) and len(m.resultats()) == 8 and regle_de(m) == ligne_regle("chargement")
+           and regle_de(m, "DCS.b") == ligne_regle("sans-joueur") and not os.path.exists(m.cmd("DCS.a", "ordre.txt")) and not os.path.exists(m.cmd("DCS.b", "ordre.txt")))
+    ajoute("pause auto : regle inconnue, instance inconnue", "comparaison exacte : « Jamais » et une regle absente sont refusees « regle inconnue » ; l'instance : le refus qui existe",
+           (r.get("x1"), r.get("x2"), r.get("u1")), r.get("x1") == inconnue and r.get("x2") == inconnue and r.get("u1") == ("refuse", "pas pr\u00eat : attend la prochaine mission"))
+    v = vus_pause(m)
+    ajoute("pause auto : pause_auto dans l'etat et sa signature (M2)", "DCS arrete : « dcs » au depart, puis un second POST de l'etat porte par le seul changement de regle",
+           v, v == [{"DCS.a": "dcs", "DCS.b": "dcs"}, {"DCS.a": "chargement", "DCS.b": "sans-joueur"}])
+    m.srv.poser_ordres({"ordres": [pa("o1", "jamais")]}, {"ordres": [pa("o2", "dcs")]})
+    m.lancer()
+    ajoute("pause auto : deux ordres de suite", "les deux « fait » ; la derniere reste",
+           f"{m.resultats('o1')} {m.resultats('o2')} ; {regle_de(m)}", m.resultats("o1") == [("o1",) + PRIS] and m.resultats("o2") == [("o2",) + PRIS] and regle_de(m) == ligne_regle("dcs"))
+    passe_avec_ordres(m, pa("o1", "jamais"))
+    ajoute("pause auto : un ordre remis", "ni rejoue ni rendu une seconde fois", f"{m.resultats('o1')} ; {regle_de(m)}",
+           len(m.resultats("o1")) == 1 and regle_de(m) == ligne_regle("dcs") and "o1 : deja depose" in m.journal())
+    m.arreter()
+
+
+def porte_pause_auto_etat():
+    m = Monde(canal=COURT)
+    noyau = m.chemin("DCS.a", "Scripts", "ReadyRoom", "readyroom_agent_noyau.lua")
+
+    def poser_noyau(v):
+        ecrire(noyau, re.sub(rb'RR_VERSION = "[^"]*"', lambda _m: b'RR_VERSION = "%s"' % v.encode(), lire(os.path.join(RACINE, "readyroom_agent_noyau.lua")), count=1))
+
+    vu = []
+
+    def releve(nom):
+        m.lancer()
+        vu.append((nom, m.instance_etat().get("pause_auto", "absente")))
+
+    releve("sans rien")
+    m.vie(version="1.11.0")
+    releve("vie 1.11.0")
+    m.vie(version="1.11.0", age=40)
+    releve("vie 1.11.0 vieille")
+    ecrire(m.cmd("DCS.a", "regle.txt"), ligne_regle("jamais"))
+    m.vie(version="1.12.0")
+    releve("vie 1.12.0")
+    poser_noyau("1.11.0")
+    releve("noyau pose 1.11.0")
+    poser_noyau("1.12.0")
+    releve("noyau pose 1.12.0")
+    if os.path.exists(m.cmd("DCS.a", "vie.txt")):
+        os.remove(m.cmd("DCS.a", "vie.txt"))
+    m.tenir()
+    ecrire(m.chemin("DCS.a", "Logs", "ReadyRoom", "etat", "api.txt"), ("RRAPI\t1\t%s\t1.10.0\tx\tfin\n" % iso(-5)).encode())
+    releve("DCS tourne, 1.10.0 en service")
+    m.lacher()
+    releve("DCS arrete")
+    ecrire(m.cmd("DCS.a", "regle.txt"), b"RRREGLE\t1\tparfois\tfin\n")
+    releve("regle illisible")
+    m.cfg["pilotage_serveur"] = False
+    m.ecrire_cfg()
+    releve("case decochee")
+    attendu = [("sans rien", "dcs"), ("vie 1.11.0", "absente"), ("vie 1.11.0 vieille", "dcs"), ("vie 1.12.0", "jamais"), ("noyau pose 1.11.0", "absente"),
+               ("noyau pose 1.12.0", "jamais"), ("DCS tourne, 1.10.0 en service", "absente"), ("DCS arrete", "jamais"), ("regle illisible", "dcs"), ("case decochee", "absente")]
+    ajoute("pause auto : pause_auto present ou absent (M2)", "absente avec un signe de vie, un noyau pose ou un noyau en service (DCS tourne) d'avant la 1.12.0, et case decochee ; sinon la regle, « dcs » a defaut", vu, vu == attendu)
+    m.arreter()
+
+
+def porte_pause_auto_case():
+    m = Monde(canal=COURT)
+    passe_avec_ordres(m, pa("r1", "jamais"))
+    avant = regle_de(m)
+    m.cfg["pilotage_serveur"] = False
+    m.ecrire_cfg()
+    passe_avec_ordres(m, pa("r2", "jamais"))
+    parti = not os.path.exists(m.cmd("DCS.a"))
+    m.cfg["pilotage_serveur"] = True
+    m.ecrire_cfg()
+    m.lancer()
+    e = m.instance_etat()
+    ajoute("pause auto : case decochee puis recochee (M3)", "decochee : un ordre est refuse, regle.txt part avec le dossier ; recochee : « dcs »",
+           f"avant {avant} ; parti {parti} ; {m.resultats('r2')} ; {e.get('pause_auto')} ; {regle_de(m)}",
+           avant == ligne_regle("jamais") and parti and m.resultats("r2") == [("r2", "refuse", "refus\u00e9 sur le serveur")] and e.get("pause_auto") == "dcs" and regle_de(m) is None)
+    passe_avec_ordres(m, pa("r3", "sans-joueur"))
+    m.tenir()                                                     # DCS tourne : le chargement en cours retient le dossier ferme
+    ecrire(m.cmd("DCS.a", "pris.txt"), ligne_pris("g9", "mission-relancer", "chargement"))
+    m.cfg["pilotage_serveur"] = False
+    m.ecrire_cfg()
+    m.lancer()
+    garde = os.path.isdir(m.cmd("DCS.a")) and regle_de(m) is None
+    m.cfg["pilotage_serveur"] = True
+    m.ecrire_cfg()
+    m.lancer()
+    ajoute("pause auto : le dossier ferme qui attend", "la regle s'efface des la case decochee, meme si le dossier attend ; recochee, elle repart de « dcs »",
+           f"garde {garde} ; {regle_de(m)} ; {m.instance_etat().get('pause_auto')}", garde and regle_de(m) is None and m.instance_etat().get("pause_auto") == "dcs")
+    m.arreter()
+
+
+def porte_pause_auto_illisible():
+    """Une configuration illisible un instant n'efface pas la regle (addendum 1, A2)."""
+    m = Monde(canal={"FinS": 12, "ReseauFinS": 14, "PostFinS": 16, "DelaiGetS": 4, "MajMaxS": 8})
+    passe_avec_ordres(m, pa("i1", "jamais"))
+    m.srv.regler_ordres(statut=204, retard=1)
+    n = len(m.srv.requetes("GET", "/api/agent/ordres"))
+    p = m.lancer_async()
+    assert attendre(lambda: len(m.srv.requetes("GET", "/api/agent/ordres")) > n, 30), "pas de GET"
+    ecrire(os.path.join(m.dir_envoi, "readyroom_envoi.json"), b"{")          # tronquee
+    ferme = attendre(lambda: os.path.exists(m.cmd("DCS.a", "ferme.txt")), 8)
+    m.finir(p)
+    pendant = regle_de(m)
+    m.ecrire_cfg()                                                           # retablie
+    m.lancer()
+    e = m.instance_etat()
+    ajoute("pause auto : configuration tronquee puis retablie (A2)", "le pilotage s'arrete (ferme.txt), regle.txt reste ; au passage suivant le dossier se rouvre, la regle est la",
+           f"ferme {ferme} ; {pendant} ; {regle_de(m)} ; {e.get('pause_auto')}",
+           ferme and pendant == ligne_regle("jamais") and regle_de(m) == ligne_regle("jamais") and not os.path.exists(m.cmd("DCS.a", "ferme.txt"))
+           and e.get("pause_auto") == "jamais")
+    m.arreter()
+
+
+def porte_pause_auto_ecriture():
+    m = Monde(instances=("DCS.a", "DCS.b"), canal=COURT)
+    os.makedirs(m.cmd("DCS.a", "regle.txt"))                       # un dossier a la place du fichier
+    ailleurs = os.path.join(m.racine, "ailleurs")
+    os.makedirs(ailleurs)
+    os.symlink(ailleurs, m.cmd("DCS.b"))
+    passe_avec_ordres(m, pa("e1", "jamais"), pa("l1", "jamais", "DCS.b"))
+    r = {x[0]: x[1:] for x in m.resultats()}
+    ajoute("pause auto : reglage non ecrit ; un lien", "« echec » « reglage non ecrit » ; a travers un lien, rien ne s'ecrit", f"{r} ; {os.listdir(ailleurs)}",
+           r.get("e1") == ("echec", "r\u00e9glage non \u00e9crit") and r.get("l1") == ("refuse", "pas pr\u00eat : attend la prochaine mission") and not os.listdir(ailleurs))
+    m.arreter()
+
+
+def porte_pause_auto_hook():
+    """Le fichier que l'agent ecrit, lu par le vrai hook."""
+    m = Monde(canal={"FinS": 18, "ReseauFinS": 20, "PostFinS": 22, "DelaiGetS": 3, "MajMaxS": 8})
+    m.dcs(joueurs=0)
+    m.srv.poser_ordres({"statut": 204, "retard": 0.5})
+    p = m.lancer_async()
+    m.depuis()
+    m.srv.poser_ordres({"ordres": [pa("h1", "sans-joueur")]})
+    en_pause = attendre(lambda: etat_hook(m) == "en-pause", 8)
+    m.srv.poser_ordres({"ordres": [pa("h2", "jamais")]})
+    repris = attendre(lambda: etat_hook(m) == "en-cours", 8)
+    m.finir(p)
+    ajoute("pause auto : effet immediat, vrai hook", "sans joueur : « sans-joueur » met en pause, « jamais » reprend, en quelques secondes", f"pause {en_pause} ; reprise {repris} ; {m.resultats()}",
+           en_pause and repris and m.resultats() == [("h1",) + PRIS, ("h2",) + PRIS])
+    m.arreter()
+
+
+ESSAI_FIN = r"""
+param([string]$Envoi, [string]$Dossier)
+$ErrorActionPreference = 'Stop'
+# les vrais modules, leurs vraies constantes (270, 290 s), une horloge doublee ; DCS, le hook et le reseau sont des doublures
+foreach ($n in 'readyroom_maj.ps1', 'readyroom_pilotage.ps1', 'readyroom_etat.ps1', 'readyroom_ordres.ps1') { [System.IO.File]::Copy((Join-Path $Envoi $n), (Join-Path $Dossier $n), $true) }
+Add-Type -AssemblyName System.Net.Http
+function Get-ErreurInterne { param($Ex) return $Ex }
+function Get-ConfigurationEnvoi { param($Chemin) return [pscustomobject]@{ PilotageServeur = $true } }
+. (Join-Path $Dossier 'readyroom_maj.ps1')
+. (Join-Path $Dossier 'readyroom_pilotage.ps1')
+function Invoke-OrdresRequete { param($Methode, $Adresse, $Cfg, $Version, $Json, $DelaiS) $script:postes += (($Adresse -replace '.*/', '') + ' ' + $Json); return [pscustomobject]@{ Code = 200; Octets = $null; Erreur = '' } }
+function Get-OrdresVersion { param($Paquet) return 'RRA-V0.0.0' }
+function Invoke-OrdreUn { param($Cfg, $Paquet, $Type, $Id) $script:joues += $Type; return [pscustomobject]@{ Statut = 'fait'; Detail = ''; Installee = ($Type -ceq 'agent-maj') } }
+function Test-PilArret { param($Instance) return $false }
+function Test-PilPilotable { param($Instance) return $true }
+$script:OrdresJournal = { param($t) $script:journal += $t }
+$script:PilJournal = { param($t) $script:journal += $t }
+$script:OrdresMission = { param($x, $id, $type, $recu) Invoke-PilOrdre -X $x -Id $id -Type $type -RecuS $recu }
+$script:OrdresMissionConnu = { param($id) Test-PilConnu -Id $id }
+$cfg = [pscustomobject]@{ Adresse = 'https://x.exemple/api/agent/rrlog'; Jeton = 'j'; Dossier = 'd'; MajMode = 'prevenir'; MajPilotage = $false; Ordres = $true; PilotageServeur = $true }
+$base = 'https://x.exemple/api/agent/ordres'
+$script:PilCfg = $cfg
+$script:PilPaquet = $Dossier
+$script:PilFermee = $false
+function Au { param([double]$S) $script:Debut = [pscustomobject]@{ Elapsed = [pscustomobject]@{ TotalSeconds = $S } } }
+function Remise { $script:joues = @(); $script:postes = @(); $script:journal = @(); $script:OrdresIds = @{}; $script:OrdresTraites = 0; $script:PilEssayes = @{}; $script:PilPostes = 0 }
+function Instance {
+    param($Nom)
+    $i = Join-Path $Dossier $Nom
+    $c = [System.IO.Path]::Combine($i, 'Logs', 'ReadyRoom', 'commande')
+    $null = [System.IO.Directory]::CreateDirectory($c)
+    $script:PilInstances = @([pscustomobject]@{ Nom = $Nom; Chemin = $i })
+    return $c
+}
+function Ordre { param($I, $T, $Inst) return [pscustomobject]@{ id = $I; type = $T; instance = $Inst; mission = 'm1'; regle = 'jamais'; annule = 'c0'; preavis_s = 0; preavis_texte = ''; attendue = 'Alpha'; attendue_depuis = $null } }
+function Recevoir { param([object[]]$Ordres) return Invoke-OrdresListe -Cfg $cfg -Paquet $Dossier -Base $base -Version 'RRA-V0.0.0' -Liste $Ordres }
+function Finals { param($Id) return @($script:postes | Where-Object { $_.StartsWith($Id + ' ') -and (-not $_.Contains('"statut":"en-cours"')) }) }
+function La { param($C, $N) return [System.IO.File]::Exists((Join-Path $C $N)) }
+function Refus { param($Ids, $Detail) return @($script:postes | Where-Object { $_ -cmatch ('^(' + $Ids + ') \{"statut":"refuse","detail":"' + $Detail + '"') }).Count }
+$r = [ordered]@{}
+
+# chaque type de mission recu a 272 et a 288 s, remis une seconde fois, puis le passage suivant
+foreach ($s in 272, 288) {
+    $n = 0
+    foreach ($t in 'mission-charger', 'mission-relancer', 'mission-pause', 'mission-reprendre', 'mission-arreter', 'mission-annuler', 'pause-auto') {
+        $n++
+        $nom = 'DCS.' + $s + '-' + $n
+        $id = 'o' + $s + '-' + $n
+        $c = Instance $nom
+        if ($t -ceq 'mission-annuler') { [System.IO.File]::WriteAllText((Join-Path $c 'ordre.txt'), ((@('RRORDRE', '1', 'c0', 'mission-pause', 'x', '', '', '', '0', '', '', 'fin') -join "`t") + "`n")) }
+        Remise; Au $s
+        $v = Recevoir @((Ordre $id $t $nom))
+        $a = @(Finals $id).Count
+        $depose = La $c 'ordre.txt'
+        $null = Recevoir @((Ordre $id $t $nom))
+        $b = @(Finals $id).Count
+        if ($depose) {          # le hook prend l'ordre et le rend
+            [System.IO.File]::Delete((Join-Path $c 'ordre.txt'))
+            [System.IO.File]::WriteAllText((Join-Path $c 'resultat.txt'), ((@('RRRESULTAT', '1', $id, 'fait', 'x', 'fin') -join "`t") + "`n"))
+        }
+        Au 5; $script:PilEssayes = @{}; Invoke-PilSuivi; Invoke-PilSuivi
+        $f = @(Finals $id)
+        $r[($t + ' ' + $s)] = @([string]$v.Ferme, $a, $b, [bool]$depose, $f.Count, [bool](($f -join ';').Contains('"statut":"fait"')), @($script:postes | Where-Object { $_.Contains('canal ferme') }).Count)
+    }
+}
+
+# apres une mise a jour installee (les ordres de mission passent d'abord : le tri est double pour que agent-maj passe avant eux)
+$c = Instance 'DCS.maj'
+Remise; Au 5
+$vrai = ${function:Test-OrdresDeMission}
+$script:tri = 3
+function Test-OrdresDeMission { param([string]$Type) if ($script:tri -gt 0) { $script:tri--; return $false }; return (& $vrai $Type) }
+$v = Recevoir @((Ordre 'i1' 'agent-maj' 'DCS.maj'), (Ordre 'm1' 'mission-pause' 'DCS.maj'), (Ordre 'p1' 'pause-auto' 'DCS.maj'))
+${function:Test-OrdresDeMission} = $vrai
+$r.maj = @([string]$v.Ferme, (@($script:joues) -join ','), (Refus 'm1|p1' 'trop tard : redemander'), [bool](La $c 'ordre.txt'), [bool](La $c 'regle.txt'))
+
+# la cession
+$c = Instance 'DCS.cede'
+Remise; Au 5
+$script:OrdresSignal = Join-Path $Dossier 'signal'
+[System.IO.File]::WriteAllText($script:OrdresSignal, 'x')
+$v = Recevoir @((Ordre 'm3' 'mission-pause' 'DCS.cede'), (Ordre 'p3' 'pause-auto' 'DCS.cede'), (Ordre 'x3' 'type-inconnu' 'DCS.cede'))
+$r.cede = @([string]$v.Ferme, (Refus 'm3|p3' 'trop tard : redemander'), (Refus 'x3' 'canal ferme'), [bool](La $c 'ordre.txt'), [bool](La $c 'regle.txt'))
+$script:OrdresSignal = $null
+
+# un ordre d'entretien a 272 s : inchange
+Remise; Au 272
+$v = Recevoir @((Ordre 'g1' 'agent-version' 'x'), (Ordre 'x4' 'type-inconnu' 'x'))
+$gardes = [System.IO.File]::ReadAllText((Get-OrdresGardeChemin))
+$r.entretien = @([string]$v.Ferme, @($script:joues).Count, @($script:postes).Count, (Refus 'x4' 'canal ferme'), [bool]$gardes.StartsWith("g1`tagent-version`t"),
+    @($script:journal | Where-Object { $_.StartsWith('ordres non traites') }).Count)
+
+# le plafond de 30 ne change pas
+$c = Instance 'DCS.plein'
+Remise; $script:OrdresTraites = 30; Au 272
+$null = Recevoir @((Ordre 'p5' 'pause-auto' 'DCS.plein'))
+$r.plein = @((Refus 'p5' 'trop d ordres dans ce passage'), [bool](La $c 'regle.txt'))
+$r | ConvertTo-Json -Depth 4 -Compress
+"""
+
+
+def porte_fin_de_passage():
+    d = tempfile.mkdtemp(prefix="rrpilfin_")
+    TMPS.append(d)
+    script = os.path.join(d, "essai.ps1")
+    ecrire(script, ESSAI_FIN.encode("ascii"))
+    r = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", script, ENVOI, d], capture_output=True, timeout=120)
+    try:
+        v = json.loads(r.stdout.decode("utf-8").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        v = {"erreur": (r.stdout + r.stderr).decode("utf-8", "replace")[-1500:]}
+    mauvais = {}
+    for s in (272, 288):
+        for t in TYPES_MISSION.split(","):
+            depose = t not in ("mission-annuler", "pause-auto")
+            tout_de_suite = 1 if (s == 272 and not depose) else 0
+            attendu = ["duree", tout_de_suite, tout_de_suite, depose, 1, True, 0]
+            if v.get("%s %d" % (t, s)) != attendu:
+                mauvais["%s %d" % (t, s)] = v.get("%s %d" % (t, s))
+    ajoute("pause auto : un ordre recu a 272 ou 288 s (M4)", "chacun des sept types : joue une fois (remis : rien de plus), rendu une fois, a 288 s au passage suivant, jamais « canal ferme »",
+           mauvais or v.get("erreur", "14 cas"), not mauvais and "erreur" not in v)
+    ajoute("pause auto : canal ferme pour une autre raison (M5)", "mise a jour installee ou cession : « trop tard : redemander », rien n'est depose ; un autre type : « canal ferme »",
+           (v.get("maj"), v.get("cede")), v.get("maj") == ["mise a jour installee", "agent-maj", 2, False, False] and v.get("cede") == ["cede", 2, 1, False, False])
+    ajoute("pause auto : l'entretien et le plafond inchanges", "a 272 s : agent-version garde sans POST, un type inconnu « canal ferme », une ligne ; au-dela de 30 : refuse",
+           (v.get("entretien"), v.get("plein")), v.get("entretien") == ["duree", 0, 1, 1, True, 1] and v.get("plein") == [1, False])
+
+
 try:
     Monde.requete_de_tout = lambda self, ident: [r for r in self.srv.recus if r["methode"] == "POST" and r["chemin"] == "/api/agent/ordres/" + ident]
     for f in (porte_module, porte_nominale, porte_get_long, porte_deux_passages, porte_cession, porte_deux_instances_et_annulation, porte_refus_sans_hook,
               porte_prise_et_retrait, porte_sans_reponse, porte_liste, porte_case_decochee, porte_course_prise_retrait, porte_decochee_en_plein_passage,
-              porte_dossier_garde, porte_cession_suivi, porte_dossier_et_maj):
+              porte_dossier_garde, porte_cession_suivi, porte_dossier_et_maj, porte_pause_auto_regles, porte_pause_auto_etat, porte_pause_auto_case,
+              porte_pause_auto_illisible, porte_pause_auto_ecriture, porte_pause_auto_hook, porte_fin_de_passage):
         try:
             f()
         except Exception as e:                       # une porte qui casse est un ecart, les autres continuent

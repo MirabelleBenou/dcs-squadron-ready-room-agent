@@ -1,5 +1,5 @@
 <#
-readyroom_etat.ps1 -- v1.11.0 -- 24 decembre 2026
+readyroom_etat.ps1 -- v1.12.0 -- 27 decembre 2026
 L'etat du serveur : pour chaque instance DCS ou l'agent est installe, dire a la Ready Room si une mission tourne, est en pause, si DCS est arrete ou si on ne sait pas.
 Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, sauf si la cle "etat" de readyroom_envoi.json
 le coupe (absente = true depuis la 1.9.0). Ce fichier ne s'execute pas seul.
@@ -12,6 +12,8 @@ Ce qu'il fait :
 L'etat d'une instance vient de deux lectures : le verrou de Logs\dcs.log (tenu : DCS tourne) et la ligne que le hook ecrit dans Logs\ReadyRoom\etat\etat.txt.
 Depuis la 1.11.0, chaque instance porte aussi la version de l'agent : celle qui tourne (etat\api.txt, ligne H du dernier .rrlog), celle qui est posee dans
 l'instance (le noyau) et ce qui manque pour que la version posee serve. Trois numeros ou mots, jamais un chemin.
+Depuis la 1.12.0, case " Piloter le serveur " cochee, chaque instance porte la regle de la pause automatique (cle " pause_auto "), absente tant que son hook ne
+sait pas la jouer.
 Depuis la 1.10.0, un etat inconnu porte sa cause (cle " cause ") : lue dans etat\erreur.txt (ecrit par le hook apres une erreur) et, a defaut, dans la ligne H du
 dernier .rrlog (4 Kio).
 Ce qui part : le nom du dossier de l'instance, le nom du serveur (serverSettings.lua), l'etat, depuis quand, le nom de la mission, le nombre de joueurs. Jamais un nom
@@ -448,6 +450,10 @@ function Get-EtatReleve {
             $pret = $false
             if ($null -ne (Get-Command -Name 'Test-PilPilotable' -CommandType Function -ErrorAction SilentlyContinue)) { $pret = [bool](Test-PilPilotable -Instance $i.Chemin) }
             $ligneReleve | Add-Member -NotePropertyName 'Pilotable' -NotePropertyValue $pret
+            if ($null -ne (Get-Command -Name 'Get-PilPauseAuto' -CommandType Function -ErrorAction SilentlyContinue)) {
+                $pa = Get-PilPauseAuto -Instance $i.Chemin -NoyauPose $v.Pose -NoyauService $v.Service          # la pause automatique (1.12.0) : $null, la cle est absente
+                if ($null -ne $pa) { $ligneReleve | Add-Member -NotePropertyName 'PauseAuto' -NotePropertyValue $pa }
+            }
         }
         $null = $res.Add($ligneReleve)
     }
@@ -481,6 +487,8 @@ function ConvertTo-EtatInstancesJson {
             if (($i.Etat -ceq 'inconnu') -and ($null -ne $pc) -and ([string]$pc.Value).Length -gt 0) { $cause = ',"cause":' + (ConvertTo-EtatJsonTexte $pc.Value) }
             $pp = $i.PSObject.Properties['Pilotable']          # la cle n'existe que case cochee ; elle fait partie de la signature
             if ($null -ne $pp) { $cause += ',"pilotable":' + ([string][bool]$pp.Value).ToLowerInvariant() }
+            $pr = $i.PSObject.Properties['PauseAuto']          # de meme pour la regle de la pause automatique
+            if ($null -ne $pr) { $cause += ',"pause_auto":' + (ConvertTo-EtatJsonTexte $pr.Value) }
             foreach ($k in @(@('agent_service', 'AgentService'), @('agent_pose', 'AgentPose'), @('agent_attend', 'AgentAttend'))) {          # toujours la ; dans la signature
                 $pv = $i.PSObject.Properties[$k[1]]
                 $val = $null

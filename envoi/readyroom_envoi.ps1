@@ -1,5 +1,5 @@
 <#
-readyroom_envoi.ps1 -- v1.11.0 -- 24 decembre 2026
+readyroom_envoi.ps1 -- v1.12.0 -- 27 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :
@@ -31,6 +31,8 @@ Version 1.10.0 : le canal sait envoyer un rapport de diagnostic en lecture seule
 Version 1.11.0 : la case " Piloter le serveur depuis la Ready Room " agit sur les missions (charger, relancer, pause, reprise, arret, avec preavis) : tout cela est
 dans readyroom_pilotage.ps1, charge au passage periodique quand elle est cochee. Il cree alors <instance>\Logs\ReadyRoom\commande (l'interrupteur du hook),
 y ecrit les ordres et un suivi, et envoie la liste des missions (identifiants et noms de fichiers, jamais un chemin) ; case decochee, il vide et retire ce dossier.
+Version 1.12.0 : la meme case permet de regler la pause automatique (ordre pause-auto, fichier commande\regle.txt, cle pause_auto de l'etat), et un ordre de
+mission recu a la fin d'un passage n'est plus refuse.
 
 Usage : powershell.exe -NoProfile -ExecutionPolicy Bypass -File readyroom_envoi.ps1 [-Config <chemin>] [-Mode periodique|extinction]
 Codes de sortie : 0 passe faite (meme si des envois ont echoue, ou si une autre passe tient le verrou) ; 2 configuration refusee ;

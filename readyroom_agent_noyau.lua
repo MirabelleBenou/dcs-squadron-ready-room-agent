@@ -1,5 +1,5 @@
 -- ============================================================================
--- readyroom_agent_noyau.lua  --  agent 1.11.0  --  24 decembre 2026
+-- readyroom_agent_noyau.lua  --  agent 1.12.0  --  27 decembre 2026
 -- Noyau de l'agent serveur Ready Room : enregistreur local (.rrlog v6), aucun envoi reseau.
 -- NE PAS le mettre dans Scripts\Hooks\ : il se pose dans  <Saved Games>\DCS.xxx\Scripts\ReadyRoom\
 -- et c'est le chargeur (Scripts\Hooks\readyroom_agent.lua) qui le relit au debut de chaque mission.
@@ -41,14 +41,14 @@ if type(RR_REGLAGES) == "table" then
 end
 
 local RR_COLLECTOR = [=====[
--- Collecteur Ready Room v1.11.0 : environnement de script de la mission.
+-- Collecteur Ready Room v1.12.0 : environnement de script de la mission.
 -- Injecte par le hook via net.dostring_in("mission", "return (...)(a_do_script(...))").
 -- Seules des chaines (et un 0 de bourrage en fin de chunk) traversent a_do_script : jamais une table.
 -- Ce code ne doit contenir aucun crochet fermant suivi de 4 ou 5 signes egal (verifie a la construction).
 if RRAGENT then return RRAGENT.meta(), 0 end
 
 local CFG = RRAGENT_CFG
-local VERSION = "1.11.0"
+local VERSION = "1.12.0"
 local floor, ceil, sqrt, atan2, abs, max, min = math.floor, math.ceil, math.sqrt, math.atan2, math.abs, math.max, math.min
 local fmt, concat = string.format, table.concat
 local pcall, tostring, type, pairs, ipairs = pcall, tostring, type, pairs, ipairs
@@ -827,7 +827,7 @@ return RRAGENT.meta(), 0
 -- ============================================================================
 -- Noyau (environnement GUI du serveur) : ecrit sur disque, mesure, note les joueurs.
 -- ============================================================================
-local RR_VERSION = "1.11.0"
+local RR_VERSION = "1.12.0"
 local RR_FORMAT = "6"                -- version du format .rrlog
 local RELEVE_MAX_LIGNES = 1000       -- lignes rendues par appel de relève au plus
 local RELEVE_MAX_APPELS = 4          -- appels par relève, tant que le tampon de la mission n'est pas vide
@@ -1580,6 +1580,7 @@ end
 --   resultat.txt  (hook)   RRRESULTAT 1 id statut detail fin ; une ligne par resultat, ajoutee a celles que la tache n'a pas lues
 --   missions.txt  (hook)   RRMISSIONS 1 en_cours tronquee fin, puis une ligne "id nom fin" par mission
 --   vie.txt       (hook)   RRVIE 1 instant version fin
+--   regle.txt     (tache)  RRREGLE 1 regle fin : la pause automatique (1.12.0) ; jamais ecrit ni retire par le hook
 -- L'ordre en cours vit dans pris.txt, jamais seulement en memoire : le noyau est relu a chaque mission.
 local P = { lu = nil, vie = nil, liste = nil, id = nil, panne = false, muette = false, inerte = false }
 
@@ -1858,6 +1859,115 @@ function P.annoncer(p, reste)
   end)
 end
 
+-- ---------------------------------------------------------------- la pause automatique (1.12.0)
+-- La regle de regle.txt : dcs (le defaut : aucun appel a DCS), jamais, sans-joueur, chargement. A chacun de quatre moments (la regle
+-- change, la mission est chargee, le premier joueur arrive, le dernier part) un etat est voulu et tenu DUREE_S de temps reel, puis
+-- plus rien : jamais en continu. Un ordre de mission ferme la tenue : la regle ne contredit pas une personne.
+local A = { vue = nil, rate = false, charge = false, fenetre = nil, joueurs = nil, avant = nil, panne = false }
+
+A.DUREE_S = 10
+A.REGLES = { dcs = true, jamais = true, ["sans-joueur"] = true, chargement = true }
+
+-- la regle en place, et si elle est sure : une ligne lisible ou un dossier ferme (case decochee). Absente, illisible, mal formee
+-- ou inconnue : dcs, non sure.
+function A.lire()
+  local ok, r, sure = pcall(function()
+    if P.ferme() then return "dcs", true end
+    local c = P.champs(P.lire("regle.txt"), "RRREGLE", 4)
+    if c and A.REGLES[c[3]] then return c[3], true end
+    return "dcs", false
+  end)
+  if not ok then return "dcs", false end
+  return r, sure
+end
+
+-- hors d'une mission ou sans dossier : tout est oublie, la lecture suivante n'est pas un changement
+function A.oublier()
+  A.vue, A.rate, A.charge, A.fenetre, A.joueurs, A.avant = nil, false, false, nil, nil, nil
+end
+
+-- le tableau du contrat : true (en pause), false (en cours) ou nil (rien)
+function A.voulu(regle, moment)
+  if regle == "jamais" then return false end
+  if regle == "sans-joueur" then
+    if moment == "premier" then return false end
+    if moment == "dernier" then return true end
+    if A.joueurs == nil then return nil end
+    return A.joueurs == 0
+  end
+  if moment == "charge" then return true end
+  if moment == "regle" then return nil end
+  return A.avant          -- "chargement", premier ou dernier joueur : l'etat du tour d'avant ; inconnu : rien
+end
+
+-- un tour, au rythme de P.image : le moment, puis la tenue
+function A.tour(rt)
+  if not E.mission then A.oublier() return end
+  local regle, sure = A.lire()
+  -- une regle connue n'est quittee sans ligne sure qu'au second tour de suite : d'ici la elle continue
+  if not sure and A.vue and A.vue ~= "dcs" and not A.rate then
+    regle, A.rate = A.vue, true
+  else
+    A.rate = false
+  end
+  local change = A.vue ~= nil and regle ~= A.vue
+  A.vue = regle
+  if change then A.charge = false end          -- la regle a change avant que « mission chargee » ait pu jouer
+  if regle == "dcs" then
+    A.charge, A.fenetre, A.joueurs, A.avant = false, nil, nil, nil
+    return
+  end
+  local connu, n = A.joueurs, etat_joueurs()          -- nil : illisible, ne declenche rien et le dernier compte connu reste
+  if n ~= nil then A.joueurs = n end
+  local moment
+  if A.charge and (regle ~= "sans-joueur" or A.joueurs ~= nil) then          -- "sans-joueur" attend le premier compte lisible
+    moment, A.charge = "charge", false
+  elseif change then moment = "regle"
+  elseif connu == 0 and n and n > 0 then moment = "premier"
+  elseif n == 0 and connu and connu > 0 then moment = "dernier" end
+  if moment then
+    local voulu = A.voulu(regle, moment)
+    A.fenetre = nil
+    if voulu ~= nil then A.fenetre = { voulu = voulu, debut = rt } end
+  end
+  local f = A.fenetre
+  if f and (rt < f.debut or rt - f.debut > A.DUREE_S) then f, A.fenetre = nil, nil end
+  local p = P.lire_pris()
+  if p and p.etape == "pause" then          -- un ordre de pause attend sa relecture : la regle ne joue rien avant elle
+    A.avant = p.type == "mission-pause"
+    return
+  end
+  if not f and regle ~= "chargement" then          -- hors tenue : seul "chargement" lit la pause, pour l'etat d'avant
+    A.avant = nil
+    return
+  end
+  local ok, v = lit_pause()
+  if not ok then error(v, 0) end
+  if f and (v == true) ~= f.voulu then
+    local poser = P.fonction("setPause")
+    if not poser then error("setPause absente de cette version de DCS", 0) end
+    poser(f.voulu)
+  end
+  if f then A.avant = f.voulu else A.avant = v == true end
+end
+
+-- le geste d'une personne ferme la tenue, oublie un « mission chargee » en attente ; « l'etat d'avant » devient ce qu'elle demande
+function A.geste(genre)
+  A.fenetre, A.charge = nil, false
+  if genre == "mission-pause" then A.avant = true elseif genre == "mission-reprendre" then A.avant = false end
+end
+
+-- une erreur : la tenue se ferme, une ligne a dcs.log par mission ; le reste continue
+function A.sur(rt)
+  local ok, err = pcall(A.tour, rt)
+  if ok then return end
+  A.fenetre, A.avant = nil, nil
+  if not A.panne then
+    A.panne = true
+    pcall(function() logw("pause automatique en panne : " .. coupe(clean(tostring(err)), 200)) end)
+  end
+end
+
 -- ---------------------------------------------------------------- agir
 -- K3 : la mission en cours est celle que l'ecran montrait (ce que porte etat.txt), nom et depuis (a 2 s pres)
 function P.meme_mission(attendue, depuis)
@@ -1949,6 +2059,7 @@ function P.agir(p)
   p.etape, p.etape_rt, p.instant = v.etape, fmt("%.3f", reel()), utc()
   p.visee, p.visee_nom = v.visee, v.visee_nom
   if P.remplacer(p) ~= true then return end
+  A.geste(p.type)
   local ok, r = pcall(v.faire)
   if ok and r ~= false then return end       -- apres le geste, plus rien n'est ecrit : la mission a pu changer pendant lui
   logw("pilotage : " .. p.type .. " en echec : " .. clean(tostring(r)))
@@ -2103,6 +2214,7 @@ function P.image()
   if P.lu and rt >= P.lu and rt - P.lu < 1 then return end
   P.lu = rt
   if not P.actif() then
+    A.oublier()
     P.vie, P.liste = nil, nil
     if type(os.rename) ~= "function" and not P.inerte and P.dossier_la() then
       P.inerte = true
@@ -2111,6 +2223,7 @@ function P.image()
     return
   end
   if P.ferme() then P.vie, P.liste = nil, nil else P.publier(rt) end
+  A.sur(rt)          -- avant les ordres : celui du meme tour a le dernier mot
   P.sur(P.ordres, rt)
 end
 
@@ -2191,6 +2304,8 @@ function agent.onSimulationStart()
   etat_bascule(true)
   guarded("start", start_mission)
   P.demarrage()
+  A.oublier()
+  A.charge, A.panne = true, false
 end
 
 function agent.onSimulationFrame()
@@ -2203,6 +2318,7 @@ end
 function agent.onSimulationStop()
   etat_bascule(false)
   P.arret()
+  A.oublier()
   guarded("stop", stop_mission)
 end
 

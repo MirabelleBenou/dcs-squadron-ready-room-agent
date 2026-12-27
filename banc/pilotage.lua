@@ -1,4 +1,4 @@
--- Banc du pilotage des missions, cote hook (1.11.0) : le vrai chargeur et le noyau assemble, avec des doublures de Sim, DCS et net.
+-- Banc du pilotage des missions (1.11.0) et de la pause automatique (1.12.0), cote hook : le vrai chargeur et le noyau assemble, avec des doublures de Sim, DCS et net.
 -- Usage : lua5.1 pilotage.lua <readyroom_agent.lua> <dossier_de_sortie>
 -- Toute la suite est rejouee une seconde fois (troisieme argument "muet") avec write, close, os.rename et os.remove qui ne rendent rien.
 -- Code de sortie : 1 s'il reste au moins un ecart. Le temps est simule (10 images par seconde) : os.date et os.time du hook suivent lui.
@@ -375,7 +375,7 @@ do
   w.arreter()
   w.passer(25)
   local c = vie()
-  porte("vie.txt : reecrit toutes les 10 s, mission ou non", a[1] == "RRVIE" and a[4]:match("^1%.11%.%d+$") and a[5] == "fin" and b[3] > a[3] and c[3] >= iso(w.t - 10), c[3])
+  porte("vie.txt : reecrit toutes les 10 s, mission ou non", a[1] == "RRVIE" and a[4]:match("^1%.12%.%d+$") and a[5] == "fin" and b[3] > a[3] and c[3] >= iso(w.t - 10), c[3])
 end
 do
   local w = monde()
@@ -557,6 +557,478 @@ do
   w.ordre({ id = "k", type = "mission-pause" })
   w.passer(3)
   porte("la tache retire pris.txt des sa pose : rien de joue, aucun resultat du hook", w.dit() == "" and w.gestes() == 0 and not w.existe("prise.txt"), w.dit())
+end
+
+-- ================================================================== la pause automatique (1.12.0) : commande\regle.txt
+local function etat(w) return w.pause == true and "pause" or "cours" end
+local function appels(w) return (w.appels.getPause or 0) + (w.appels.setPause or 0) + (w.appels.get_player_list or 0) end
+local function lignes_auto(w)
+  local n = 0
+  for _, l in ipairs(w.lignes) do if l:find("pause automatique", 1, true) then n = n + 1 end end
+  return n
+end
+-- une mission en cours sous une regle, la tenue de ses debuts passee ; joueurs : les ids connectes
+local function sous(regle, joueurs)
+  local w = monde()
+  w.joueurs = joueurs or {}
+  w.regle(regle)
+  w.passer(13)
+  return w
+end
+
+-- les seize cases du tableau du contrat, une a une (dcs, jamais, sans-joueur, chargement ; ordre, mission chargee, premier, dernier)
+do
+  -- a l'ordre (la regle change pendant la mission)
+  local function ordre(regle, joueurs, pause)
+    local w = monde()
+    w.joueurs = joueurs
+    w.passer(2)
+    w.pause = pause
+    local n = w.appels.setPause or 0
+    w.regle(regle)
+    w.passer(2)
+    return w, (w.appels.setPause or 0) - n
+  end
+  local w = sous("jamais")
+  w.pause = true
+  w.regle("dcs")
+  w.passer(3)
+  local u = ordre("dcs", {}, false)
+  porte("case dcs, a l'ordre : rien", etat(w) == "pause" and etat(u) == "cours" and (u.appels.setPause or 0) == 0, etat(w) .. " / " .. etat(u))
+  w = ordre("jamais", {}, true)
+  u = ordre("jamais", { 2 }, true)
+  porte("case jamais, a l'ordre : en cours", etat(w) == "cours" and etat(u) == "cours", etat(w) .. " / " .. etat(u))
+  w = ordre("sans-joueur", {}, false)
+  u = ordre("sans-joueur", { 2 }, true)
+  porte("case sans-joueur, a l'ordre : en pause a 0 joueur, sinon en cours", etat(w) == "pause" and etat(u) == "cours", etat(w) .. " / " .. etat(u))
+  local n1, n2
+  w, n1 = ordre("chargement", {}, true)
+  u, n2 = ordre("chargement", { 2 }, false)
+  porte("case chargement, a l'ordre : rien", etat(w) == "pause" and etat(u) == "cours" and n1 == 0 and n2 == 0, etat(w) .. " / " .. etat(u))
+end
+do
+  -- mission chargee : la regle est la avant le demarrage
+  local function charge(regle, joueurs, pause)
+    local w = monde({ mission = false, avant = function(x) x.regle(regle) end })
+    w.joueurs = joueurs
+    w.demarrer(w.liste[1])
+    w.pause = pause
+    w.passer(2)
+    return w
+  end
+  local w, u = charge("dcs", {}, false), charge("dcs", { 2 }, true)
+  porte("case dcs, mission chargee : rien", etat(w) == "cours" and etat(u) == "pause" and appels(w) == 0 and appels(u) == 0, etat(w) .. " / " .. etat(u))
+  w, u = charge("jamais", {}, true), charge("jamais", { 2 }, true)
+  porte("case jamais, mission chargee : en cours", etat(w) == "cours" and etat(u) == "cours", etat(w) .. " / " .. etat(u))
+  w, u = charge("sans-joueur", {}, false), charge("sans-joueur", { 2 }, true)
+  porte("case sans-joueur, mission chargee : en pause a 0 joueur, sinon en cours", etat(w) == "pause" and etat(u) == "cours", etat(w) .. " / " .. etat(u))
+  w, u = charge("chargement", {}, false), charge("chargement", { 2 }, false)
+  porte("case chargement, mission chargee : en pause", etat(w) == "pause" and etat(u) == "pause", etat(w) .. " / " .. etat(u))
+end
+-- premier joueur, dernier parti : DCS peut changer la pause au meme instant (pendant : ce que DCS pose avec le joueur)
+local function bouge(regle, avant_j, pause, apres_j, pendant)
+  local w = sous(regle, avant_j)
+  w.pause = pause
+  w.passer(2)
+  w.joueurs = apres_j
+  if pendant ~= nil then w.pause = pendant end
+  w.passer(3)
+  return w
+end
+do
+  local w, u = bouge("dcs", {}, true, { 2 }), bouge("dcs", {}, false, { 2 })
+  porte("case dcs, premier joueur : rien", etat(w) == "pause" and etat(u) == "cours" and appels(w) == 0, etat(w) .. " / " .. etat(u))
+  w = bouge("jamais", {}, true, { 2 })
+  porte("case jamais, premier joueur : en cours", etat(w) == "cours", etat(w))
+  w = bouge("sans-joueur", {}, true, { 2 })
+  porte("case sans-joueur, premier joueur : en cours", etat(w) == "cours", etat(w))
+  w, u = bouge("chargement", {}, true, { 2 }, false), bouge("chargement", {}, false, { 2 }, true)
+  porte("case chargement, premier joueur : garde l'etat d'avant (DCS reprend ou met en pause a son arrivee)", etat(w) == "pause" and etat(u) == "cours", etat(w) .. " / " .. etat(u))
+  w, u = bouge("dcs", { 2 }, true, {}), bouge("dcs", { 2 }, false, {})
+  porte("case dcs, dernier parti : rien", etat(w) == "pause" and etat(u) == "cours" and appels(w) == 0, etat(w) .. " / " .. etat(u))
+  w = bouge("jamais", { 2 }, false, {}, true)
+  porte("case jamais, dernier parti : en cours", etat(w) == "cours", etat(w))
+  w = bouge("sans-joueur", { 2 }, false, {})
+  porte("case sans-joueur, dernier parti : en pause", etat(w) == "pause", etat(w))
+  w, u = bouge("chargement", { 2 }, false, {}, true), bouge("chargement", { 2 }, true, {}, false)
+  porte("case chargement, dernier parti : garde l'etat d'avant", etat(w) == "cours" and etat(u) == "pause", etat(w) .. " / " .. etat(u))
+end
+
+-- ------------------------------------------------------------------ la tenue (N4)
+do
+  local w = monde()
+  w.regle("sans-joueur")
+  w.passer(3)
+  local a = etat(w)
+  w.pause = false                 -- DCS remet le temps 3 s apres
+  w.passer(1.5)
+  local b = etat(w)
+  w.passer(10.5)                  -- 15 s apres le moment
+  w.pause = false
+  w.passer(5)
+  porte("DCS defait la pause 3 s apres : retablie ; a 15 s : laissee", a == "pause" and b == "pause" and etat(w) == "cours", a .. " / " .. b .. " / " .. etat(w))
+  local n = w.appels.setPause
+  local g = w.appels.getPause
+  w.passer(30)
+  porte("hors tenue, sans-joueur : ni setPause ni getPause", w.appels.setPause == n and w.appels.getPause == g, w.appels.setPause - n)
+end
+do
+  local w = sous("chargement")
+  local n, g = w.appels.setPause or 0, w.appels.getPause or 0
+  w.passer(30)
+  porte("hors tenue, chargement : la pause est lue (l'etat d'avant), jamais posee", (w.appels.setPause or 0) == n and w.appels.getPause > g, w.appels.getPause - g)
+end
+do
+  local w = monde({ mission = false, avant = function(x) x.regle("sans-joueur") end })
+  w.demarrer(w.liste[1])
+  w.passer(3)
+  local a = etat(w)
+  w.joueurs = { 2 }
+  w.passer(2)
+  porte("premier joueur pendant la tenue du chargement (sans-joueur) : en cours", a == "pause" and etat(w) == "cours", a .. " / " .. etat(w))
+  w = monde({ mission = false, avant = function(x) x.regle("chargement") end })
+  w.demarrer(w.liste[1])
+  w.passer(3)
+  w.joueurs = { 2 }
+  w.pause = false
+  w.passer(9)
+  local b = etat(w)
+  w.passer(3)
+  w.pause = false
+  w.passer(4)
+  porte("premier joueur pendant la tenue du chargement (chargement) : reste en pause, tenue relancee puis finie", b == "pause" and etat(w) == "cours", b .. " / " .. etat(w))
+end
+do
+  local w = sous("sans-joueur", { 2 })
+  w.joueurs = {}
+  w.passer(2)
+  local a = etat(w)
+  w.passer(3)
+  w.joueurs = { 2 }
+  w.passer(3)
+  local b = etat(w)
+  w.passer(10)
+  porte("un joueur part et revient en 5 s (sans-joueur) : en pause puis en cours", a == "pause" and b == "cours" and etat(w) == "cours", a .. " / " .. b)
+  w = sous("chargement", { 2 })
+  w.pause = false
+  w.joueurs = {}
+  w.passer(5)
+  w.joueurs = { 2 }
+  w.pause = true                  -- DCS met en pause a son retour
+  w.passer(3)
+  porte("un joueur part et revient en 5 s (chargement) : en cours d'un bout a l'autre", etat(w) == "cours", etat(w))
+end
+do
+  local w = sous("sans-joueur", { 2 })
+  w.liste_erreur = true
+  w.joueurs = {}
+  w.passer(5)
+  local a, n = etat(w), w.appels.setPause or 0
+  w.liste_erreur = nil
+  w.passer(3)
+  porte("compte illisible : rien, le dernier compte connu reste, puis le depart est vu", a == "cours" and etat(w) == "pause" and lignes_auto(w) == 0, a .. " / " .. etat(w))
+  w = sous("sans-joueur")
+  w.pause = false
+  w.liste_erreur = true
+  w.passer(5)
+  w.liste_erreur = nil
+  w.passer(3)
+  porte("compte illisible puis le meme : aucun moment", etat(w) == "cours", etat(w))
+  w = monde({ mission = false, avant = function(x) x.regle("sans-joueur") x.liste_erreur = true end })
+  w.demarrer(w.liste[1])
+  w.passer(3)
+  porte("mission chargee, compte jamais lu (sans-joueur) : rien", etat(w) == "cours" and (w.appels.setPause or 0) == 0, etat(w))
+end
+
+-- ------------------------------------------------------------------ regle.txt (N1)
+do
+  local cas = { { "absent", nil }, { "vide", "" }, { "tronque", "RRREGLE\t1\tjamais" }, { "inconnu", "RRREGLE\t1\ttoujours\tfin\n" }, { "autre forme", "jamais\n" },
+                { "autre version", "RRREGLE\t2\tjamais\tfin\n" }, { "casse", "RRREGLE\t1\tJamais\tfin\n" } }
+  local ko = {}
+  for _, c in ipairs(cas) do
+    local w = monde({ mission = false, avant = function(x) if c[2] then ecrire(x.cmd .. "/regle.txt", c[2]) end end })
+    w.demarrer(w.liste[1])
+    w.pause = true
+    w.passer(2)
+    w.joueurs = { 2 }
+    w.passer(3)
+    w.joueurs = {}
+    w.passer(3)
+    if etat(w) ~= "pause" or appels(w) ~= 0 or w.erreurs() ~= 0 or lire(w.cmd .. "/regle.txt") ~= c[2] then ko[#ko + 1] = c[1] end
+  end
+  porte("regle.txt absent, vide, tronque, inconnu, hors forme : dcs, aucun appel, fichier intact", #ko == 0, table.concat(ko, ", "))
+  local w = monde()
+  w.regle("sans-joueur")
+  w.passer(3)
+  ecrire(w.cmd .. "/regle.txt", "RRREGLE\t1\tsans")
+  w.passer(3)
+  w.pause = false
+  w.passer(3)
+  porte("regle.txt tronque en cours de tenue : dcs au second tour, la tenue s'arrete", etat(w) == "cours", etat(w))
+end
+do
+  -- regle dcs : aucun appel a getPause, setPause, get_player_list (1.11.0 n'en fait aucun sans dossier etat ni ordre), la mission vivant sa vie
+  for _, r in ipairs({ "absent", "dcs" }) do
+    local w = monde({ mission = false, avant = function(x) if r == "dcs" then x.regle("dcs") end end })
+    w.demarrer(w.liste[1])
+    w.passer(3)
+    w.joueurs = { 2 }
+    w.passer(20)
+    w.joueurs = {}
+    w.passer(5)
+    w.arreter()
+    w.passer(3)
+    w.demarrer(w.liste[2])
+    w.passer(15)
+    porte("regle " .. r .. " : aucun getPause, setPause ni get_player_list", appels(w) == 0 and lignes_auto(w) == 0, "appels " .. appels(w))
+  end
+end
+
+-- ------------------------------------------------------------------ une personne passe avant la regle (N5)
+do
+  local w = monde()
+  w.regle("jamais")
+  w.passer(3)
+  w.ordre({ id = "h1", type = "mission-pause" })
+  w.passer(3)
+  local a = w.dit()
+  w.passer(20)
+  porte("pause a la main pendant la tenue : elle tient", a == "h1 fait en pause" and w.dit() == a and etat(w) == "pause", w.dit() .. " / " .. etat(w))
+  w.ordre({ id = "h2", type = "mission-reprendre" })
+  w.passer(3)
+  w.ordre({ id = "h3", type = "mission-pause" })
+  w.passer(20)
+  porte("pause a la main apres la tenue : elle tient", w.dit():match("h3 fait en pause$") ~= nil and etat(w) == "pause", w.dit())
+end
+do
+  local w = sous("sans-joueur")
+  w.ordre({ id = "h", type = "mission-reprendre" })
+  w.passer(20)
+  porte("reprise a la main, sans joueur (sans-joueur) : elle tient", w.dit() == "h fait reprise" and etat(w) == "cours", w.dit() .. " / " .. etat(w))
+  w = monde({ mission = false, avant = function(x) x.regle("chargement") end })
+  w.demarrer(w.liste[1])
+  w.passer(3)
+  w.ordre({ id = "h", type = "mission-reprendre" })
+  w.passer(3)
+  w.joueurs = { 2 }
+  w.passer(15)
+  porte("reprise a la main pendant la tenue du chargement, puis un joueur : la reprise reste", w.dit() == "h fait reprise" and etat(w) == "cours", w.dit() .. " / " .. etat(w))
+end
+do
+  -- un moment pendant la seconde qui separe l'ordre de sa relecture : la relecture reussit, puis le moment joue
+  local w = sous("sans-joueur", { 2 })
+  w.ordre({ id = "h", type = "mission-reprendre" })
+  for _ = 1, 20 do
+    w.passer(0.1)
+    if w.existe("pris.txt") then break end
+  end
+  local pris = w.existe("pris.txt") and w.dit() == ""
+  w.joueurs = {}
+  w.passer(5)
+  porte("le dernier joueur part avant la relecture d'une reprise : « reprise », puis la regle met en pause", pris and w.dit() == "h fait reprise" and etat(w) == "pause", w.dit() .. " / " .. etat(w))
+end
+do
+  local w = sous("sans-joueur", { 2 })
+  w.ordre({ id = "h", type = "mission-reprendre", preavis = 60 })
+  w.passer(10)
+  w.joueurs = {}                  -- le dernier part : l'ordre s'execute tout de suite, et il a le dernier mot
+  w.passer(15)
+  porte("reprise avec preavis vide de ses joueurs : l'ordre a le dernier mot", w.dit() == "h fait reprise" and etat(w) == "cours", w.dit() .. " / " .. etat(w))
+end
+do
+  local ko = {}
+  for _, genre in ipairs({ "mission-relancer", "mission-charger", "mission-arreter" }) do
+    local w = monde()
+    w.regle("sans-joueur")
+    w.passer(3)
+    w.retenir = true              -- le geste est fait, son effet n'est pas encore la
+    w.ordre({ id = "h", type = genre, mission = w.id(w.liste[2]) })
+    w.passer(3)
+    local n = w.appels.setPause
+    w.pause = false
+    w.passer(3)
+    if w.appels.setPause ~= n or etat(w) ~= "cours" then ko[#ko + 1] = genre end
+    w.retenir = false
+    w.passer(3)
+    local fini = genre == "mission-arreter" and w.dit() == "h fait mission arrêtée" or (genre ~= "mission-arreter" and w.dit():match("^h fait mission ") ~= nil and etat(w) == "pause")
+    if not fini then ko[#ko + 1] = genre .. " (" .. w.dit() .. ", " .. etat(w) .. ")" end
+  end
+  porte("charger, relancer, arreter ferment la tenue ; « mission chargee » en ouvre une autre", #ko == 0, table.concat(ko, " ; "))
+end
+
+-- ------------------------------------------------------------------ d'une mission a l'autre, et le dossier
+do
+  local w = sous("chargement")
+  local neuf = assert(lire(noyau_src)):gsub('local RR_VERSION = "[%d%.]+"', 'local RR_VERSION = "9.9.9"', 1)
+  ecrire(w.dir .. "/Scripts/ReadyRoom/readyroom_agent_noyau.lua", neuf)
+  w.pause = false
+  w.arreter()
+  w.demarrer(w.liste[2])
+  w.passer(3)
+  local v = champs((lire(w.cmd .. "/vie.txt") or ""):gsub("\n$", ""))
+  porte("noyau relu a la mission suivante : la regle joue « mission chargee »", v[4] == "9.9.9" and etat(w) == "pause", v[4] .. " " .. etat(w))
+  w = monde({ mission = false, avant = function(x) x.regle("jamais") end })
+  porte("au chargement du noyau, regle.txt n'est pas efface", lire(w.cmd .. "/regle.txt") == "RRREGLE\t1\tjamais\tfin\n" and appels(w) == 0)
+  w.passer(5)
+  porte("sans mission : la regle ne joue rien", appels(w) == 0, appels(w))
+end
+do
+  local w = sous("sans-joueur")
+  ecrire(w.cmd .. "/ferme.txt", "RRFERME" .. TAB .. "1" .. TAB .. iso(w.t) .. TAB .. "fin\n")
+  local n = appels(w)
+  w.arreter()
+  w.demarrer(w.liste[2])
+  w.joueurs = { 2 }
+  w.passer(3)
+  w.joueurs = {}
+  w.passer(3)
+  porte("dossier ferme (case decochee) : dcs, aucun appel", appels(w) == n and etat(w) == "cours", appels(w) - n)
+end
+do
+  local w = monde({ dossier = false })
+  w.joueurs = { 2 }
+  w.passer(20)
+  w.joueurs = {}
+  w.passer(5)
+  porte("dossier absent : ni getPause, ni setPause, ni get_player_list", appels(w) == 0, appels(w))
+  os.execute("mkdir -p '" .. w.cmd .. "'")
+  w.regle("jamais")
+  w.pause = true
+  w.passer(3)
+  porte("dossier cree en cours de mission : la premiere lecture n'est pas un changement", etat(w) == "pause" and (w.appels.setPause or 0) == 0, etat(w))
+end
+
+-- ------------------------------------------------------------------ apres relecture (addendum 1)
+-- un ordre, puis le geste attendu : le joueur arrive ou part a moins d'une seconde de lui, sous « chargement » (A1)
+local function jusqu_au_geste(w)
+  for _ = 1, 30 do
+    w.passer(0.1)
+    if w.existe("pris.txt") then return true end
+  end
+  return false
+end
+do
+  local ko = {}
+  for d = 0, 20 do
+    local w = monde({ mission = false, avant = function(x) x.regle("chargement") end })
+    w.demarrer(w.liste[1])
+    w.passer(20)
+    local avant = etat(w)
+    w.ordre({ id = "h", type = "mission-reprendre" })
+    local pris = jusqu_au_geste(w)
+    w.passer(d / 10)
+    w.joueurs = { 2 }
+    w.passer(5)
+    if not (avant == "pause" and pris and w.dit() == "h fait reprise" and etat(w) == "cours") then ko[#ko + 1] = (d / 10) .. " s : " .. etat(w) end
+  end
+  porte("chargement : « Reprendre » puis un premier joueur aussitot (0 a 2 s) : la mission reste en cours", #ko == 0, table.concat(ko, ", "))
+  ko = {}
+  for d = 0, 20 do
+    local w = sous("chargement", { 2 })
+    w.pause = false
+    w.passer(3)
+    w.ordre({ id = "h", type = "mission-pause" })
+    local pris = jusqu_au_geste(w)
+    w.passer(d / 10)
+    w.joueurs = {}
+    w.passer(5)
+    if not (pris and w.dit() == "h fait en pause" and etat(w) == "pause") then ko[#ko + 1] = (d / 10) .. " s : " .. etat(w) end
+  end
+  porte("chargement : « Pause » puis le dernier depart aussitot (0 a 2 s) : la mission reste en pause", #ko == 0, table.concat(ko, ", "))
+end
+do
+  -- « mission chargee » attend le premier compte lisible (A3)
+  local function charge(regle, joueurs)
+    local w = monde({ mission = false, avant = function(x) x.regle(regle) x.liste_erreur = true end })
+    w.joueurs = joueurs
+    w.demarrer(w.liste[1])
+    return w
+  end
+  local w = charge("sans-joueur", {})
+  w.passer(3)
+  local a = etat(w)
+  w.liste_erreur = nil
+  w.passer(3)
+  local u = charge("sans-joueur", { 2 })
+  u.pause = true
+  u.passer(3)
+  local b = etat(u)
+  u.liste_erreur = nil
+  u.passer(3)
+  porte("sans-joueur, compte illisible au chargement : « mission chargee » joue au premier compte lu", a == "cours" and etat(w) == "pause" and b == "pause" and etat(u) == "cours",
+    a .. " / " .. etat(w) .. " / " .. b .. " / " .. etat(u))
+  w = charge("jamais", {})
+  w.pause = true
+  w.passer(2)
+  u = charge("chargement", {})
+  u.passer(2)
+  porte("jamais et chargement, compte illisible : « mission chargee » joue tout de suite", etat(w) == "cours" and etat(u) == "pause", etat(w) .. " / " .. etat(u))
+  w = charge("sans-joueur", {})
+  w.passer(3)
+  w.ordre({ id = "h", type = "mission-reprendre" })
+  w.passer(3)
+  w.liste_erreur = nil
+  w.passer(5)
+  porte("sans-joueur, un ordre avant le premier compte lu : « mission chargee » ne le defait pas", w.dit() == "h fait reprise" and etat(w) == "cours", w.dit() .. " / " .. etat(w))
+end
+do
+  -- regle.txt manque ou ne se lit pas : dcs seulement au second tour de suite (A4)
+  local function manque(secondes, contenu)
+    local w = sous("jamais", { 2 })
+    w.ordre({ id = "h", type = "mission-pause" })
+    w.passer(20)
+    local bon = lire(w.cmd .. "/regle.txt")
+    if contenu then ecrire(w.cmd .. "/regle.txt", contenu) else os.remove(w.cmd .. "/regle.txt") end
+    w.passer(secondes)
+    ecrire(w.cmd .. "/regle.txt", bon)
+    w.passer(3)
+    return w
+  end
+  local w, u = manque(1.1), manque(1.1, "RRREGLE\t1\tjam")
+  porte("jamais, une pause a la main puis une lecture ratee (absente, tronquee) : rien ne change", etat(w) == "pause" and etat(u) == "pause", etat(w) .. " / " .. etat(u))
+  w = manque(3)
+  porte("deux tours sans regle.txt : dcs ; la regle revenue est un changement", etat(w) == "cours", etat(w))
+  w = sous("sans-joueur")
+  w.passer(1)
+  os.remove(w.cmd .. "/regle.txt")
+  w.passer(1.1)
+  w.joueurs = { 2 }
+  w.pause = true
+  w.passer(3)
+  local a = etat(w)
+  w = sous("jamais")
+  local n = appels(w)
+  os.remove(w.cmd .. "/regle.txt")
+  w.passer(3)
+  local m = appels(w)
+  w.passer(10)
+  porte("deux tours sans regle.txt : plus aucun appel ni moment", a == "pause" and appels(w) == m and m - n <= 3, a .. " / " .. (m - n) .. " / " .. (appels(w) - m))
+  w = sous("jamais", { 2 })
+  w.regle("dcs")
+  w.passer(1.1)
+  w.pause = true
+  w.joueurs = {}
+  w.passer(3)
+  porte("une ligne qui dit dcs vaut tout de suite", etat(w) == "pause", etat(w))
+end
+
+-- ------------------------------------------------------------------ en panne (N6)
+for _, c in ipairs({ { "setPause en panne", function(w) w.HE.DCS.setPause = function() error("en panne") end end },
+                     { "setPause absente", function(w) w.HE.DCS.setPause = nil end },
+                     { "getPause absente", function(w) w.HE.DCS.getPause = nil end } }) do
+  local w = monde()
+  c[2](w)
+  w.regle("sans-joueur")
+  w.passer(20)
+  local une = lignes_auto(w)
+  w.joueurs = { 2 }
+  w.passer(3)
+  w.joueurs = {}
+  w.passer(3)
+  w.ordre({ id = "a", type = "mission-relancer" })
+  w.passer(3)
+  porte(c[1] .. " : une ligne a dcs.log par mission, le pilotage continue", une == 1 and w.dit() == "a fait mission relancée" and lire(w.cmd .. "/vie.txt") ~= nil,
+    "lignes " .. une .. " puis " .. lignes_auto(w) .. " ; " .. w.dit())
 end
 
 print(string.format("\n%d porte(s) OK, %d ecart(s).", nb_ok, nb_ko))

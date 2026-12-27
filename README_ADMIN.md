@@ -218,19 +218,31 @@ This chapter applies as soon as the upload script of §7 is installed. **Reading
 - load a mission of the server's own list;
 - restart the current mission;
 - pause and resume;
-- stop the mission.
+- stop the mission;
+- set the **automatic pause** (from 1.12.0, below).
 
 DCS itself (start, stop) and mission uploads will come with later versions.
+
+**Automatic pause** (from 1.12.0). It is set from the Ready Room, instance by instance, and says whether the mission pauses by itself. Four choices:
+
+| Choice | What the agent does |
+|---|---|
+| **DCS's own setting** (default) | nothing: DCS behaves as it is set |
+| **never** | the mission is set running again |
+| **without players** | paused when nobody is connected, running as soon as a player joins |
+| **on load** | a mission that loads is paused; the first player joining and the last one leaving leave it as it was |
+
+The agent applies the choice inside DCS as soon as it receives it, then when a mission loads, when the first player joins and when the last one leaves. At each of these moments it holds it for 10 seconds, then leaves it alone: a pause or a resume asked from the Ready Room wins until the next moment. The rule can be set while DCS is stopped, and stays in place from one mission to the next. **The agent does not edit `serverSettings.lua`**, and DCS's own setting (`resume_mode`) stays DCS's.
 
 **Players are told first.** With players connected, the Ready Room can ask for a notice 1 or 5 minutes ahead: it shows in the chat and on screen, again 1 minute and 10 seconds before the end. The command can be cancelled until then, and is carried out at once if the last player leaves.
 
 **Safeguards.** Only a mission of the server's list can be loaded. A command is refused if the mission is no longer the one seen in the Ready Room. A command DCS does not take within 15 seconds is dropped, never played later. `serverSettings.lua` is read, never written.
 
-**What else leaves your server, box ticked only:** the names of the missions of the list (100 at most), never their paths, and which one is running; the result of each mission command; and, in the state, whether the instance can be driven right now.
+**What else leaves your server, box ticked only:** the names of the missions of the list (100 at most), never their paths, and which one is running; the result of each mission command; and, in the state, whether the instance can be driven right now and its automatic pause rule.
 
 **How it works.** The script creates `<instance>\Logs\ReadyRoom\commande\` (never through a link or a junction). The agent inside DCS, which has no network access, reads the order there and writes the result; without that folder it does none of this. An instance can be driven from its first mission run by the new agent. The mission commands arrive through the command channel: with `"ordres": false`, none arrives.
 
-**Turning it off.** Untick the box (or set `"pilotage_serveur": false`). While the script is waiting for commands, it takes effect within moments; otherwise when it next looks, at the latest at its next pass (within 5 minutes, or at once with **Run a pass** in the assistant). An order not yet played, including one announced to the players, is then refused; until then, it can still be carried out. A mission load already under way is not undone. The `commande` folder is removed once the results of what was played have reached your Ready Room (15 minutes at most); meanwhile nothing in it can be played. With `"ordres": false` it is removed at once. Uninstalling removes the folder too.
+**Turning it off.** Untick the box (or set `"pilotage_serveur": false`). While the script is waiting for commands, it takes effect within moments; otherwise when it next looks, at the latest at its next pass (within 5 minutes, or at once with **Run a pass** in the assistant). An order not yet played, including one announced to the players, is then refused; until then, it can still be carried out. A mission load already under way is not undone. The automatic pause rule is erased: tick the box again and it starts from DCS's own setting. The `commande` folder is removed once the results of what was played have reached your Ready Room (15 minutes at most); meanwhile nothing in it can be played. With `"ordres": false` it is removed at once. Uninstalling removes the folder too.
 
 Do not hesitate to tell the project what bothers you, through one of these three channels (the same links are at the foot of the assistant's window):
 

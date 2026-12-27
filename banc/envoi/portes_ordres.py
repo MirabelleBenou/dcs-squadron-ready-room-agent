@@ -1117,8 +1117,8 @@ for valeur in (None, True):
 a_, b_ = vus
 differences = [k for k in ("rc", "appels", "resultats", "journal", "entetes", "marqueurs") if a_[k] != b_[k]]
 ok = a_["rc"] == 0 and not differences and set(a_["annonce"]) == {"0"} and set(b_["annonce"]) == {"1"} and len(a_["annonce"]) >= 2
-ok = ok and set(a_["types"]) == {"rrlog,agent-maj,agent-version,diagnostic"} and set(b_["types"]) == {"rrlog,agent-maj,agent-version,diagnostic,mission-charger,mission-relancer,mission-pause,mission-reprendre,mission-arreter,mission-annuler"}
-ajoute("pilotage serveur : sans ordre de mission (1.9.0, A3 ; 1.11.0, L1)", "la clé à true ne change que les en-têtes X-RR-Agent-Pilotage-Serveur (0 sans la clé, 1 avec) et X-RR-Agent-Ordres (les six types de mission en plus) du GET : mêmes appels, mêmes résultats, même journal, mêmes autres en-têtes, même code de sortie",
+ok = ok and set(a_["types"]) == {"rrlog,agent-maj,agent-version,diagnostic"} and set(b_["types"]) == {"rrlog,agent-maj,agent-version,diagnostic,mission-charger,mission-relancer,mission-pause,mission-reprendre,mission-arreter,mission-annuler,pause-auto"}
+ajoute("pilotage serveur : sans ordre de mission (1.9.0, A3 ; 1.11.0, L1)", "la clé à true ne change que les en-têtes X-RR-Agent-Pilotage-Serveur (0 sans la clé, 1 avec) et X-RR-Agent-Ordres (les six types de mission et pause-auto en plus) du GET : mêmes appels, mêmes résultats, même journal, mêmes autres en-têtes, même code de sortie",
        f"en-têtes {a_['annonce']} puis {b_['annonce']} ; différences {differences or 'aucune'}", ok)
 
 # ================================================================== céder la main (1.9.0, C1 à C4)

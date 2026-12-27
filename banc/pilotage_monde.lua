@@ -90,7 +90,7 @@ local function monde(o)
     getModelTime = function() return w.t end,
     getMissionName = function() return w.cours and nom_de(w.cours) or "" end,
     getMissionFilename = function() compte("getMissionFilename") return w.cours end,
-    getPause = function() return w.pause == true end,
+    getPause = function() compte("getPause") return w.pause == true end,
     setPause = function(v) compte("setPause") if not w.pause_tetue then w.pause = v end end,
     setUserCallbacks = function(cb) w.cb = cb end,
   }
@@ -114,6 +114,8 @@ local function monde(o)
     get_server_id = function() return 1 end,
     get_player_info = function() return {} end,
     get_player_list = function()
+      compte("get_player_list")
+      if w.liste_erreur then error("get_player_list en panne (doublure)") end
       local r = { 1 }
       for _, id in ipairs(w.joueurs) do r[#r + 1] = id end
       return r
@@ -154,6 +156,10 @@ local function monde(o)
       if not f or not (mode or ""):find("w") then return f, e, c end
       return { write = function(_, ...) f:write(...) end, flush = function() f:flush() end, close = function() f:close() end }
     end }, { __index = io })
+  end
+  function w.regle(r)          -- regle.txt comme la tache la pose (1.12.0)
+    ecrire(w.cmd .. "/regle.tmp", "RRREGLE" .. TAB .. "1" .. TAB .. r .. TAB .. "fin\n")
+    os.rename(w.cmd .. "/regle.tmp", w.cmd .. "/regle.txt")
   end
   if o.avant then o.avant(w) end
 

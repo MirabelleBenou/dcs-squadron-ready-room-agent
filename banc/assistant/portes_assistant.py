@@ -2417,8 +2417,8 @@ ajoute("réglages visibles : la liste du mode sous pilotage (V5)", "case « Mise
 
 # ---- 1.9.0 (B1, B3) : la case « Piloter le serveur depuis la Ready Room », décochée au départ, écrite comme maj_pilotage
 TEXTE_PS = {"fr": "Piloter le serveur depuis la Ready Room", "en": "Control the server from the Ready Room"}
-AIDE_PS = {"fr": "Missions : charger, relancer, pause, reprise, arr\u00eat. Un pr\u00e9avis s'affiche aux joueurs. DCS (d\u00e9marrer, arr\u00eater) et le d\u00e9p\u00f4t de missions arriveront avec les prochaines versions.",
-           "en": "Missions: load, restart, pause, resume, stop. Players see a notice. DCS (start, stop) and mission uploads will come with the next versions."}
+AIDE_PS = {"fr": "Missions : charger, relancer, pause, reprise, arr\u00eat, pause automatique. Un pr\u00e9avis s'affiche aux joueurs. DCS (d\u00e9marrer, arr\u00eater) et le d\u00e9p\u00f4t de missions arriveront avec les prochaines versions.",
+           "en": "Missions: load, restart, pause, resume, stop, auto-pause. Players see a notice. DCS (start, stop) and mission uploads will come with the next versions."}
 LIGNE_PS = {"fr": ("Pilotage du serveur : oui", "Pilotage du serveur : non"), "en": ("Server control: yes", "Server control: no")}
 cas = []
 for lg in ("fr", "en"):
