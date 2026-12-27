@@ -9,7 +9,7 @@
 
 ![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078d6)
 
-> ☕ **The agent is free and open source, and will stay that way.** If it helps your squadron, you can [support the project on Ko-fi](https://ko-fi.com/mirabellebenou).
+> ☕ **The agent is free and open source, and will stay that way.** If it helps your squadron, you can [support the project on Ko-fi](https://ko-fi.com/mirabellebenou). A big thank you for your support!
 
 ## What it does
 
