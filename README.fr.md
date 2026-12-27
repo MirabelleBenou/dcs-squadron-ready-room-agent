@@ -9,6 +9,8 @@ fichier `.rrlog` et l'envoie à une Ready Room.
 
 ![Licence](https://img.shields.io/badge/licence-AGPL--3.0--or--later-blue) ![Plateforme](https://img.shields.io/badge/plateforme-Windows-0078d6)
 
+> ☕ **L'agent est gratuit et libre, et le restera.** S'il rend service à votre escadre, vous pouvez [soutenir le projet sur Ko-fi](https://ko-fi.com/mirabellebenou), sans rien attendre en retour.
+
 ## Ce qu'il fait
 
 - **L'enregistrement** — un seul hook Lua, `readyroom_agent.lua`, écrit un fichier texte par mission, un `.rrlog` :
