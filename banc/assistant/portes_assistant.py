@@ -1895,7 +1895,7 @@ ajoute("crédit", "la ligne d'attribution de la LICENSE (avec l'adresse du dép�
        credit_textes and credit_fenetre and credit_diag)
 
 # ================================================================== intouchables
-INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/readyroom_maj.ps1", "envoi/readyroom_calque.ps1", "envoi/readyroom_ordres.ps1", "envoi/readyroom_etat.ps1", "envoi/readyroom_diagnostic.ps1", "maj.json", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
+INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/readyroom_maj.ps1", "envoi/readyroom_calque.ps1", "envoi/readyroom_ordres.ps1", "envoi/readyroom_etat.ps1", "envoi/readyroom_diagnostic.ps1", "envoi/readyroom_depot.ps1", "maj.json", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
 sha_base = json.load(open(os.path.join(ici, "sha256_base.json"), encoding="utf-8")) if os.path.exists(os.path.join(ici, "sha256_base.json")) else {}
 src = sorted(f for f in os.listdir(os.path.join(RACINE, "banc", "src")))
 ecarts_i = []
@@ -2417,8 +2417,8 @@ ajoute("réglages visibles : la liste du mode sous pilotage (V5)", "case « Mise
 
 # ---- 1.9.0 (B1, B3) : la case « Piloter le serveur depuis la Ready Room », décochée au départ, écrite comme maj_pilotage
 TEXTE_PS = {"fr": "Piloter le serveur depuis la Ready Room", "en": "Control the server from the Ready Room"}
-AIDE_PS = {"fr": "Missions : charger, relancer, pause, reprise, arr\u00eat, pause automatique. Un pr\u00e9avis s'affiche aux joueurs. DCS (d\u00e9marrer, arr\u00eater) et le d\u00e9p\u00f4t de missions arriveront avec les prochaines versions.",
-           "en": "Missions: load, restart, pause, resume, stop, auto-pause. Players see a notice. DCS (start, stop) and mission uploads will come with the next versions."}
+AIDE_PS = {"fr": "Missions : charger, relancer, pause, reprise, arr\u00eat, pause automatique, d\u00e9p\u00f4t et suppression. Un pr\u00e9avis s'affiche aux joueurs. DCS (d\u00e9marrer, arr\u00eater) arrivera avec une prochaine version.",
+           "en": "Missions: load, restart, pause, resume, stop, auto-pause, upload and delete. Players see a notice. DCS (start, stop) will come with a later version."}
 LIGNE_PS = {"fr": ("Pilotage du serveur : oui", "Pilotage du serveur : non"), "en": ("Server control: yes", "Server control: no")}
 cas = []
 for lg in ("fr", "en"):

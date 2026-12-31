@@ -1,5 +1,5 @@
 <#
-readyroom_pilotage.ps1 -- v1.12.0 -- 27 decembre 2026
+readyroom_pilotage.ps1 -- v1.13.0 -- 27 decembre 2026
 Le pilotage des missions : la Ready Room demande de charger, relancer, mettre en pause, reprendre ou arreter une mission ; l'agent depose l'ordre pour le hook,
 qui agit dans DCS, et rend ce que le hook en dit. Il est charge par '.' (dot-source) par readyroom_envoi.ps1, seulement au passage periodique, quand la case
 " Piloter le serveur depuis la Ready Room " est cochee (cle pilotage_serveur), ou pour retirer le dossier d'une case qui ne l'est plus. Ce fichier ne
@@ -10,6 +10,9 @@ tabulations, " fin " au bout ; ecriture en deux temps. L'agent ecrit ordre.txt, 
 (case decochee : le hook ne joue plus rien) ; le hook ecrit pris.txt, resultat.txt, missions.txt et vie.txt. Un ordre ne se retire que par renommage : la prise
 par le hook est le meme geste, un seul des deux gagne.
 La case est relue a chaque tour du suivi : decochee en plein passage, elle prend effet aussitot.
+
+Depuis la 1.13.0, les ordres mission-deposer et mission-supprimer sont traites par readyroom_depot.ps1, charge avec ce module ; le hook ecrit aussi
+chemins.txt (les chemins de la liste de DCS, jamais envoyes).
 
 Depuis la 1.12.0, l'ordre pause-auto ecrit regle.txt, la regle de la pause automatique que le hook lit : ni ordre.txt ni suivi du hook, DCS arrete ne
 l'empeche pas. La case lue decochee l'efface ; recochee, la regle repart de dcs. Une configuration illisible arrete le pilotage sans effacer la regle.
@@ -24,6 +27,7 @@ Get-RacineSavedGames, Get-ConfigurationEnvoi) et de readyroom_maj.ps1 (Get-Insta
 
 # l'etat du serveur sert a savoir si DCS tourne (et charge le canal, pour la requete) ; il n'est charge que s'il ne l'est pas
 if ($null -eq (Get-Command -Name 'Get-EtatInstance' -CommandType Function -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'readyroom_etat.ps1') }
+. (Join-Path $PSScriptRoot 'readyroom_depot.ps1')          # le depot et la suppression de missions (1.13.0)
 
 # ------------------------------------------------------------------ les constantes
 $script:PilPriseS = 15                    # pas pris en 15 s : l'ordre est retire
@@ -168,6 +172,25 @@ function Write-PilFichier {
     [System.IO.File]::Move($tmp, $dest)
 }
 
+function Write-PilSur {
+    param([string]$Dossier, [string]$Nom, [string]$Texte)
+    # comme Write-PilRegle : en deux temps et sans instant ou le fichier manque (un passage tue ne laisse jamais le vide), cinq essais
+    $dest = [System.IO.Path]::Combine($Dossier, $Nom)
+    $tmp = $dest + '.tmp'
+    [System.IO.File]::WriteAllText($tmp, $Texte, $script:PilUtf8)
+    for ($n = 1; ; $n++) {
+        try {
+            if ([System.IO.File]::Exists($dest)) { [System.IO.File]::Replace($tmp, $dest, [NullString]::Value) }
+            else { [System.IO.File]::Move($tmp, $dest) }
+            return
+        }
+        catch {
+            if ($n -ge 5) { throw }
+            [System.Threading.Thread]::Sleep(50)          # tenu le temps d'une lecture, ou pris par le hook entre-temps
+        }
+    }
+}
+
 function Remove-PilOrdre {
     param([string]$Dossier, [string]$Nom, [string]$Id, [string]$Etape = '')
     # retire ordre.txt, pris.txt ou annule.txt par renommage (le meme geste que la prise : un seul des deux gagne) ; vrai si l'ordre $Id est retire.
@@ -221,7 +244,7 @@ function Save-PilSuivi {
     }
     $t = ''
     foreach ($x in $Suivi) { $t += (@('RRSUIVI', '1', $x.Id, $x.Type, $x.Depose, $x.Dit, $x.Statut, $x.Detail, $x.Essai, $x.Rendu, 'fin') -join "`t") + "`n" }
-    Write-PilFichier -Dossier $Dossier -Nom 'suivi.txt' -Texte $t
+    Write-PilSur -Dossier $Dossier -Nom 'suivi.txt' -Texte $t
 }
 
 function Find-PilEntree {
@@ -400,6 +423,15 @@ function Import-PilResultats {
         $c = ConvertFrom-PilLigne -Texte $l -Tag 'RRRESULTAT' -N 6
         if (($null -eq $c) -or ($c[2] -notmatch '\A[A-Za-z0-9-]{1,64}\z') -or (@('fait', 'refuse', 'echec') -cnotcontains $c[3])) { continue }
         $x = Find-PilEntree -Suivi $Suivi -Id $c[2]
+        $depot = Read-DepListe -Dossier $Dossier
+        $l = Find-DepLigne -Liste $depot -Id $c[2]
+        if (($null -ne $x) -and ($null -ne $l) -and ($x.Statut.Length -eq 0)) {
+            # un depot ou une suppression : la reponse du hook n'est qu'un pas, rangee avec sa ligne
+            $l.Statut = $c[3]
+            $l.Detail = $c[4]
+            Save-DepListe -Dossier $Dossier -Liste $depot
+            continue
+        }
         if ($null -eq $x) {
             $x = New-PilEntree -Id $c[2] -Type '' -Depose (Format-EtatDate -Date ([DateTime]::UtcNow))
             $null = $Suivi.Add($x)
@@ -411,7 +443,7 @@ function Import-PilResultats {
 }
 
 function Update-PilInstance {
-    param($Instance)
+    param($Instance, [switch]$Canal)
     if (-not (Test-PilChemin -Instance $Instance.Chemin)) { return }
     $d = Get-PilDossier -Instance $Instance.Chemin
     $suivi = Read-PilSuivi -Dossier $d
@@ -429,7 +461,7 @@ function Update-PilInstance {
     $arrete = $null
     $change = $false
     foreach ($x in @($suivi)) {
-        if ($x.Statut.Length -gt 0) { continue }
+        if (($x.Statut.Length -gt 0) -or (Test-DepType $x.Type)) { continue }
         if ($null -eq $arrete) { $arrete = Test-PilArret -Instance $Instance.Chemin }
         $maintenant = [DateTime]::UtcNow
         $age = Get-PilAge -Instant $x.Depose -Maintenant $maintenant
@@ -483,12 +515,13 @@ function Update-PilInstance {
         }
     }
     if ($change) { Save-PilSuivi -Dossier $d -Suivi $suivi }
+    Update-DepInstance -Instance $Instance -Dossier $d -Suivi $suivi -Canal $Canal.IsPresent -Ordre $ordre -Pris $pris -EnPrise $enPrise
     Send-PilResultats -Dossier $d -Suivi $suivi
 }
 
 # ------------------------------------------------------------------ la liste des missions
 function ConvertTo-PilListeJson {
-    param([string]$Cle, [string]$Texte)
+    param([string]$Cle, [string]$Texte, [bool]$Bot)
     # le corps du POST missions, ou $null si missions.txt est hors forme ; 100 missions et 64 Kio au plus
     $l = @($Texte.Split([char]10) | Where-Object { $_.Length -gt 0 })
     if ($l.Count -eq 0) { return $null }
@@ -506,8 +539,10 @@ function ConvertTo-PilListeJson {
         $null = $m.Add('{"id":' + (ConvertTo-EtatJsonTexte $c[0]) + ',"nom":' + (ConvertTo-EtatJsonTexte (Limit-EtatTexte -Texte $nom)) + '}')
     }
     while ($true) {
+        $gestionnaire = ''          # la cle n'est la que si DCSServerBot est pose
+        if ($Bot) { $gestionnaire = ',"gestionnaire":"dcsserverbot"' }
         $json = '{"format":1,"instance":' + (ConvertTo-EtatJsonTexte $Cle) + ',"en_cours":' + (ConvertTo-EtatJsonTexte $cours) + ',"tronquee":' + ([string]$tronquee).ToLowerInvariant() +
-            ',"missions":[' + (@($m.ToArray()) -join ',') + ']}'
+            $gestionnaire + ',"missions":[' + (@($m.ToArray()) -join ',') + ']}'
         if (($script:PilUtf8.GetByteCount($json) -le $script:PilCorpsMax) -or ($m.Count -eq 0)) { return $json }
         $m.RemoveAt($m.Count - 1)
         $tronquee = $true
@@ -524,10 +559,14 @@ function Send-PilListes {
         if ($script:PilListeArret) { return }
         if (-not (Test-PilChemin -Instance $i.Chemin)) { continue }
         $texte = Read-PilTexte -Chemin ([System.IO.Path]::Combine((Get-PilDossier -Instance $i.Chemin), 'missions.txt'))
-        if (($null -eq $texte) -or ($script:PilListes[$i.Nom] -ceq $texte) -or ($i.Nom.Length -gt 64)) { continue }
+        if ($null -eq $texte) { continue }
+        $bot = Test-DepBot -Instance $i.Chemin
+        $recu = $texte          # ce qui est retenu comme recu : la liste, et le bot quand il est la (son arrivee ou son depart la change)
+        if ($bot) { $recu += 'dcsserverbot' }
+        if (($script:PilListes[$i.Nom] -ceq $recu) -or ($i.Nom.Length -gt 64)) { continue }
         $e = $script:PilListesEssai[$i.Nom]
         if (($null -ne $e) -and (($script:Debut.Elapsed.TotalSeconds - $e) -lt $script:PilListeRepriseS)) { continue }
-        $json = ConvertTo-PilListeJson -Cle $i.Nom -Texte $texte
+        $json = ConvertTo-PilListeJson -Cle $i.Nom -Texte $texte -Bot $bot
         $delai = Get-PilDelai
         if (($null -eq $json) -or ($delai -lt $script:OrdresPostMinS)) { continue }
         if (($script:PilPostes -gt 0) -and (Test-OrdresCeder)) { return }
@@ -537,13 +576,13 @@ function Send-PilListes {
         $r = Invoke-OrdresRequete -Methode 'POST' -Adresse $adresse -Cfg $script:PilCfg -Version $version -Json $json -DelaiS $delai
         $script:OrdresAppels = $appels
         $code = $r.Code
-        if ($code -eq 200) { $script:PilListes[$i.Nom] = $texte; $script:PilListesEssai.Remove($i.Nom) }
+        if ($code -eq 200) { $script:PilListes[$i.Nom] = $recu; $script:PilListesEssai.Remove($i.Nom) }
         elseif (($code -eq 404) -or ($code -eq 401) -or ($code -eq 403)) {
             $script:PilListeArret = $true
             Write-PilLog ('liste des missions : reponse ' + $code + ', plus d envoi dans ce passage')
         }
         elseif (($code -eq 413) -or ($code -eq 422)) {
-            $script:PilListes[$i.Nom] = $texte
+            $script:PilListes[$i.Nom] = $recu
             Write-PilLog ('liste des missions : reponse ' + $code + ', cette liste ne repart pas')
         }
         else {
@@ -567,6 +606,13 @@ function Invoke-PilDepart {
         foreach ($i in $script:PilInstances) {
             try { Initialize-PilDossier -Instance $i.Chemin }
             catch { Write-PilErreur $_.Exception }
+            try {
+                if (Test-PilChemin -Instance $i.Chemin) {
+                    Clear-DepProvisoires -Instance $i.Chemin -Dossier (Get-PilDossier -Instance $i.Chemin)
+                    Clear-DepCorbeille -Instance $i.Chemin -Dossier (Get-PilDossier -Instance $i.Chemin)
+                }
+            }
+            catch { Write-PilErreur $_.Exception }
         }
     }
     catch { Write-PilErreur $_.Exception }
@@ -587,10 +633,12 @@ function Test-PilCase {
 }
 
 function Invoke-PilSuivi {
+    param([switch]$Canal, [switch]$Fin)          # $Canal : a cote du canal ouvert, un telechargement peut commencer ; $Fin : le canal est ferme
     # pris.txt et resultat.txt de chaque instance, puis la liste : par un POST a cote, sans toucher au GET. La case est relue d'abord : decochee, ce qui n'est
     # pas joue est retire et rendu, et la configuration du passage le dit (en-tetes du GET suivant, types d'ordres, pilotable). Jamais une erreur ne sort d'ici.
     if ($null -eq $script:PilCfg) { return }
     $script:PilPostes = 0
+    if (($null -ne $script:DepCours) -and (-not $script:DepCours.Etat.Fin) -and ($Fin -or (Test-OrdresCeder))) { Stop-DepTransfert }
     if (-not $script:PilDecochee) {          # relue tant qu'elle n'a pas ete lue decochee
         $case = Read-PilCase
         if ($case -ceq 'decochee') { $script:PilDecochee = $true }
@@ -606,7 +654,7 @@ function Invoke-PilSuivi {
         $n++
         try {
             if ($script:PilFermee) { Close-PilInstance -Instance $i }
-            else { Update-PilInstance -Instance $i }
+            else { Update-PilInstance -Instance $i -Canal:($Canal -and (-not $Fin)) }
         }
         catch { Write-PilErreur $_.Exception }
     }
@@ -702,9 +750,17 @@ function Invoke-PilOrdre {
         return $null
     }
 
+    if (Test-DepType $Type) {
+        $r = Invoke-DepOrdre -X $X -Instance $inst -Dossier $d -Suivi $suivi -Entree $x1
+        if ($null -ne $r) { & $rendre $r[0] $r[1] }
+        return $null
+    }
+
     if ($Type -ceq 'mission-annuler') {
         $cible = Get-PilValeur $X 'annule'
         if (($cible -isnot [string]) -or ($cible -notmatch '\A[A-Za-z0-9-]{1,64}\z')) { & $rendre 'refuse' (Get-PilTexte 'rien'); return $null }
+        $vise = Find-PilEntree -Suivi $suivi -Id $cible
+        if (($null -ne $vise) -and (Test-DepType $vise.Type)) { & $rendre 'refuse' (Get-PilTexte 'rien'); return $null }          # un depot ne s'annule pas
         $ordre = Read-PilLigne -Dossier $d -Nom 'ordre.txt' -Tag 'RRORDRE' -N 12
         $pris = $false
         if (($null -ne $ordre) -and ($ordre[2] -ceq $cible)) {
@@ -728,7 +784,7 @@ function Invoke-PilOrdre {
     if (Test-PilArret -Instance $inst.Chemin) { & $rendre 'refuse' (Get-PilTexte 'arrete'); return $null }
     if (-not (Test-PilPilotable -Instance $inst.Chemin)) { & $rendre 'refuse' (Get-PilTexte 'pret'); return $null }
     $occupe = ([System.IO.File]::Exists([System.IO.Path]::Combine($d, 'ordre.txt')) -or [System.IO.File]::Exists([System.IO.Path]::Combine($d, 'pris.txt')))
-    foreach ($y in $suivi) { if (($y.Id -cne $Id) -and ($y.Statut.Length -eq 0) -and ($y.Type -cne 'mission-annuler') -and ($y.Type -cne 'pause-auto')) { $occupe = $true } }
+    foreach ($y in $suivi) { if (($y.Id -cne $Id) -and ($y.Statut.Length -eq 0) -and (@('mission-annuler', 'pause-auto', 'mission-deposer') -cnotcontains $y.Type)) { $occupe = $true } }
     if ($occupe) { & $rendre 'refuse' (Get-PilTexte 'tard'); return $null }          # un ordre de mission a la fois par instance
 
     $mission = ''
@@ -774,6 +830,11 @@ function Close-PilInstance {
     # la regle s'efface des que la case est lue decochee, meme si le dossier attend : recochee, elle repart de dcs
     $regle = [System.IO.Path]::Combine($d, 'regle.txt')
     if ($script:PilDecochee) { try { [System.IO.File]::Delete($regle) } catch { Write-PilErreur $_.Exception } }
+    # les changements de la liste de DCS que le hook refait (1.13.0) : pareil, ils partent des que la case est lue decochee
+    $liste = [System.IO.Path]::Combine($d, 'liste.txt')
+    if ($script:PilDecochee) {
+        foreach ($nom in 'liste.txt', 'liste.avant', 'lancement.txt', 'parti.txt', 'parti.pris') { try { [System.IO.File]::Delete([System.IO.Path]::Combine($d, $nom)) } catch { Write-PilErreur $_.Exception } }
+    }
     $suivi = Read-PilSuivi -Dossier $d
     $retires = @()
     $ordre = Read-PilLigne -Dossier $d -Nom 'ordre.txt' -Tag 'RRORDRE' -N 12
@@ -785,6 +846,7 @@ function Close-PilInstance {
     Import-PilResultats -Dossier $d -Suivi $suivi
     $annule = Read-PilLigne -Dossier $d -Nom 'annule.txt' -Tag 'RRANNULE' -N 6
     if (($null -ne $annule) -and (Remove-PilOrdre -Dossier $d -Nom 'annule.txt' -Id $annule[2])) { $retires += $annule[2] }
+    Close-DepInstance -Instance $Instance -Dossier $d -Suivi $suivi -Retires $retires
     foreach ($id in $retires) {
         $x = Find-PilEntree -Suivi $suivi -Id $id
         if ($null -eq $x) { $x = New-PilEntree -Id $id -Type '' -Depose (Format-EtatDate -Date $maintenant); $null = $suivi.Add($x) }
@@ -800,8 +862,9 @@ function Close-PilInstance {
         }
         if ($attend -and (($maintenant - $depuis).TotalSeconds -lt $script:PilFermeS)) { return }
     }
-    # configuration illisible : le dossier qui porte une regle reste, ferme ; le passage suivant le rouvre, ou le retire si la case est lue decochee
-    if ((-not $script:PilDecochee) -and [System.IO.File]::Exists($regle)) { return }
+    # configuration illisible : le dossier qui porte une regle ou des changements de la liste reste, ferme ; le passage suivant le rouvre, ou le retire si la
+    # case est lue decochee
+    if ((-not $script:PilDecochee) -and ([System.IO.File]::Exists($regle) -or [System.IO.File]::Exists($liste))) { return }
     Remove-CommandeDossier -Instance $Instance.Chemin
 }
 

@@ -812,7 +812,7 @@ journal_a = S.get("### [READYROOM] lines of dcs.log of DCS.a", [])
 fichiers_a = S.get("### Files in Logs\\ReadyRoom of DCS.a (40 most recent)", [])
 tache_ = S.get("## Scheduled task", [])
 manque = [x for x, ok_ in (
-    ("versions", "package: " + NOUVELLE in S.get("## Versions", []) and any(l.startswith("upload script: v1.12.0") for l in S.get("## Versions", [])) and any(l.startswith("PowerShell: ") for l in S.get("## Versions", []))),
+    ("versions", "package: " + NOUVELLE in S.get("## Versions", []) and any(l.startswith("upload script: v1.13.0") for l in S.get("## Versions", [])) and any(l.startswith("PowerShell: ") for l in S.get("## Versions", []))),
     ("réglages", "token set: yes" in S.get("## Agent settings (readyroom_envoi.json)", []) and not any(l.startswith("jeton") for l in S.get("## Agent settings (readyroom_envoi.json)", []))),
     ("tâche", "state: Ready" in tache_ and "runs as the account that built this report: no" in tache_ and "last result: 267009" in tache_ and "last run (UTC): 2026-12-24T08:00:00Z" in tache_ and "next run (UTC): -" in tache_),
     ("journal", len(S.get("## Upload log (readyroom_envoi.log, last 300 lines)", [])) == len(charge)),

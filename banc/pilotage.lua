@@ -375,7 +375,7 @@ do
   w.arreter()
   w.passer(25)
   local c = vie()
-  porte("vie.txt : reecrit toutes les 10 s, mission ou non", a[1] == "RRVIE" and a[4]:match("^1%.12%.%d+$") and a[5] == "fin" and b[3] > a[3] and c[3] >= iso(w.t - 10), c[3])
+  porte("vie.txt : reecrit toutes les 10 s, mission ou non", a[1] == "RRVIE" and a[4]:match("^1%.13%.%d+$") and a[5] == "fin" and b[3] > a[3] and c[3] >= iso(w.t - 10), c[3])
 end
 do
   local w = monde()
@@ -1029,6 +1029,661 @@ for _, c in ipairs({ { "setPause en panne", function(w) w.HE.DCS.setPause = func
   w.passer(3)
   porte(c[1] .. " : une ligne a dcs.log par mission, le pilotage continue", une == 1 and w.dit() == "a fait mission relancée" and lire(w.cmd .. "/vie.txt") ~= nil,
     "lignes " .. une .. " puis " .. lignes_auto(w) .. " ; " .. w.dit())
+end
+
+-- ================================================================== le depot et le retrait (1.13.0) : la liste de DCS
+local function pose(w, nom)          -- un fichier dans le dossier Missions de l'instance
+  local p = w.dir .. "/Missions/" .. nom
+  ecrire(p, "miz")
+  return p
+end
+local function depart(w, i)          -- serverSettings.lua : la mission de depart (la premiere a defaut), relu par le hook a l'instant
+  w.reglages = w.reglages:gsub("listStartIndex = %-?%d+", "listStartIndex = " .. i)
+  ecrire(w.dir .. "/Config/serverSettings.lua", w.reglages)
+end
+local function ajouter(w, id, nom) w.ordre({ id = id, type = "mission-ajouter", mission = nom, attendue = "", depuis = "" }) end
+local function retirer(w, id, p) w.ordre({ id = id, type = "mission-retirer", mission = w.id(p), attendue = "", depuis = "" }) end
+local function liste(w)
+  local r = {}
+  for i, p in ipairs(w.liste) do r[i] = p:match("[^/]*$") end
+  return table.concat(r, ",")
+end
+local function chemins(w)          -- chemins.txt : l'en-tete, puis les lignes
+  local l = {}
+  for x in (lire(w.cmd .. "/chemins.txt") or ""):gmatch("[^\n]+") do l[#l + 1] = champs(x) end
+  return l
+end
+local function gestes_liste(w) return (w.appels.missionlist_append or 0) + (w.appels.missionlist_delete or 0) end
+local function rien_charge(w) return w.gestes() == 0 and w.cours == w.liste[1] end
+local function sans_reste(w) return not w.existe("pris.txt") and not w.existe("ordre.txt") and not w.existe("prise.txt") end
+
+do
+  local w = monde()
+  local n = pose(w, "Neuve Été.miz")
+  ajouter(w, "a1", "Neuve Été.miz")
+  w.passer(1.05)
+  local c = chemins(w)
+  porte("ajouter : un fichier neuf, a la fin de la liste, rien ne se charge ; chemins.txt et missions.txt a jour avant le resultat", w.dit() == "a1 fait mission ajoutée"
+    and w.liste[4] == n and w.appels.missionlist_append == 1 and rien_charge(w) and sans_reste(w) and #c == 5 and c[5][1] == w.id(n) and c[5][2] == n
+    and lire(w.cmd .. "/missions.txt"):find(w.id(n) .. TAB .. "Neuve Été", 1, true) ~= nil, w.dit() .. " ; " .. liste(w))
+  ajouter(w, "a2", "Neuve Été.miz")
+  w.passer(3)
+  porte("ajouter : deja dans la liste, « fait » sans rien faire", w.dit() == "a1 fait mission ajoutée ; a2 fait mission ajoutée" and w.appels.missionlist_append == 1 and #w.liste == 4, w.dit())
+end
+do
+  local w = monde()
+  ajouter(w, "a", "Absente.miz")
+  w.passer(3)
+  porte("ajouter : fichier absent du disque", w.dit() == "a refuse mission introuvable" and gestes_liste(w) == 0 and sans_reste(w), w.dit())
+  os.execute("mkdir -p '" .. w.dir .. "/Missions/Dossier.miz'")
+  ajouter(w, "b", "Dossier.miz")
+  w.passer(3)
+  porte("ajouter : un dossier a la place du fichier", w.dit() == "a refuse mission introuvable ; b refuse mission introuvable" and gestes_liste(w) == 0, w.dit())
+end
+do
+  local w = monde()
+  ecrire(w.dir .. "/Ailleurs.miz", "miz")
+  os.execute("mkdir -p '" .. w.dir .. "/Missions/sous'")
+  pose(w, "sous/x.miz")
+  local noms, dit = { "../Ailleurs.miz", "..\\Ailleurs.miz", "sous/x.miz", "sous\\x.miz", "C:x.miz", "..", "" }, {}
+  for i, n in ipairs(noms) do
+    ajouter(w, "s" .. i, n)
+    w.passer(2.1)
+    local r = w.resultats()
+    dit[#dit + 1] = r[#r][2] .. " " .. r[#r][3]
+  end
+  porte("ajouter : un nom a separateur (ou « .. », vide) est refuse, rien n'est appele", table.concat(dit, ";") == ("refuse nom refusé;"):rep(#noms):sub(1, -2) and gestes_liste(w) == 0, table.concat(dit, ";"))
+end
+do
+  local w = monde()
+  pose(w, "Neuve.miz")
+  w.ajout_sourd = true
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  porte("ajouter : la liste relue sans le chemin, « echec »", w.dit() == "a echec DCS n'a pas répondu" and w.appels.missionlist_append == 1 and #w.liste == 3 and sans_reste(w), w.dit())
+end
+for _, c in ipairs({ { "premiere", 1, "Bravo Été.miz,Charlie.miz" }, { "du milieu", 2, "Alpha.miz,Charlie.miz" }, { "derniere", 3, "Alpha.miz,Bravo Été.miz" } }) do
+  local w = monde()
+  w.arreter()
+  w.passer(2)
+  depart(w, c[2] == 1 and 3 or 1)
+  local vise = w.liste[c[2]]
+  retirer(w, "r", vise)
+  w.passer(3)
+  porte("retirer : la " .. c[1] .. ", a son index", w.dit() == "r fait retirée de la liste" and w.retires[1] == c[2] and #w.retires == 1 and liste(w) == c[3]
+    and lire(vise) ~= nil and w.gestes() == 0 and sans_reste(w) and #chemins(w) == 3 and select(2, lire(w.cmd .. "/missions.txt"):gsub("\n", "")) == 3,
+    w.dit() .. " ; index " .. tostring(w.retires[1]) .. " ; " .. liste(w))
+end
+do
+  local w = monde()
+  retirer(w, "r", w.liste[1])
+  w.passer(3)
+  porte("retirer : la mission en cours est refusee", w.dit() == "r refuse mission en cours" and gestes_liste(w) == 0 and #w.liste == 3 and sans_reste(w), w.dit())
+  w.HE.DCS.getMissionFilename = nil
+  retirer(w, "s", w.liste[1])
+  w.passer(3)
+  porte("retirer : la mission en cours, DCS ne disant pas son fichier : par son nom", w.dit() == "r refuse mission en cours ; s refuse mission en cours" and gestes_liste(w) == 0, w.dit())
+end
+do
+  local w = monde()
+  w.passer(12)
+  w.arreter()
+  w.passer(3)
+  w.cours = w.liste[2]          -- DCS charge une autre mission de lui-meme : il l'annonce, aucune ne tourne
+  retirer(w, "r", w.liste[2])
+  w.passer(3)
+  porte("retirer : la mission qui se charge est refusee", w.dit() == "r refuse mission en cours" and gestes_liste(w) == 0 and #w.liste == 3, w.dit())
+  w.cours = w.liste[1]          -- mission arretee, DCS annonce encore la derniere jouee : il peut la recharger
+  depart(w, 3)
+  retirer(w, "s", w.liste[1])
+  w.passer(3)
+  porte("mission arretee, la derniere jouee, que DCS annonce, ne se retire pas", w.dit() == "r refuse mission en cours ; s refuse mission en cours" and gestes_liste(w) == 0 and #w.liste == 3, w.dit())
+end
+do
+  local w = monde()
+  w.retenir = true
+  w.ordre({ id = "c", type = "mission-charger", mission = w.id(w.liste[2]) })
+  w.passer(3)
+  retirer(w, "r", w.liste[2])
+  w.passer(20)
+  porte("retirer pendant un chargement de la Ready Room : pas pris, efface a 15 s, rien n'est retire", w.dit() == "" and gestes_liste(w) == 0 and not w.existe("ordre.txt"), w.dit())
+end
+do
+  local w = monde()
+  retirer(w, "r", w.dir .. "/miz/Inconnue.miz")
+  w.passer(3)
+  porte("retirer : introuvable", w.dit() == "r refuse mission introuvable" and gestes_liste(w) == 0, w.dit())
+end
+do
+  local w = monde()
+  os.execute("mkdir -p '" .. w.dir .. "/miz/autre'")
+  local b = w.dir .. "/miz/autre/Bravo Été.miz"
+  ecrire(b, "miz")
+  w.liste[4] = b
+  retirer(w, "r", b)
+  w.passer(3)
+  porte("retirer : deux missions de meme nom dans deux dossiers, une seule s'en va", w.dit() == "r fait retirée de la liste" and w.retires[1] == 4 and #w.liste == 3
+    and w.liste[2] == w.dir .. "/miz/Bravo Été.miz", w.dit() .. " ; " .. liste(w))
+  w.liste[4] = w.liste[2]
+  retirer(w, "s", w.liste[2])
+  w.passer(3)
+  porte("retirer : un chemin en double dans la liste, les deux s'en vont, du dernier au premier", w.resultats()[2][2] == "fait" and w.retires[2] == 4 and w.retires[3] == 2
+    and liste(w) == "Alpha.miz,Charlie.miz", w.dit() .. " ; " .. liste(w))
+end
+for _, c in ipairs({ { "la liste relue porte encore le chemin", function(w) w.retrait_sourd = true end }, { "la liste relue a perdu une autre mission", function(w) w.retrait_de_trop = true end } }) do
+  local w = monde()
+  c[2](w)
+  retirer(w, "r", w.liste[2])
+  w.passer(3)
+  porte("retirer : " .. c[1] .. ", « echec »", w.dit() == "r echec DCS n'a pas répondu" and sans_reste(w), w.dit() .. " ; " .. liste(w))
+end
+for _, c in ipairs({ { "missionlist_append", "mission-ajouter" }, { "missionlist_get", "mission-ajouter" }, { "missionlist_delete", "mission-retirer" }, { "missionlist_get", "mission-retirer" } }) do
+  local w = monde()
+  pose(w, "Neuve.miz")
+  w.HE.net[c[1]] = nil
+  if c[2] == "mission-ajouter" then ajouter(w, "a", "Neuve.miz") else retirer(w, "a", w.liste[2]) end
+  w.passer(3)
+  porte("echec : " .. c[1] .. " absente (" .. c[2] .. ")", w.dit() == "a echec commande absente de cette version de DCS" and w.gestes() == 0 and sans_reste(w), w.dit())
+end
+do
+  local w = monde()
+  pose(w, "Neuve.miz")
+  w.HE.net.missionlist_append = function() error("en panne") end
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  porte("echec : missionlist_append leve une erreur, une ligne a dcs.log", w.dit() == "a echec DCS n'a pas répondu" and w.erreurs() == 1 and sans_reste(w), w.dit())
+end
+do
+  local w = monde()
+  local n = pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  w.arreter()
+  w.passer(3)
+  w.ordre({ id = "c", type = "mission-charger", mission = w.id(n) })
+  w.passer(3)
+  local cfg = w.demarrage_cfg or {}
+  porte("« Charger » mission arretee, sur une mission ajoutee : la liste de DCS, le reste du fichier, rien d'ecrit", w.resultats()[2][2] == "fait" and w.cours == n
+    and cfg.listStartIndex == 4 and #cfg.missionList == 4 and cfg.missionList[4] == n and cfg.name == "Serveur" and cfg.password == "secret"
+    and lire(w.dir .. "/Config/serverSettings.lua") == w.reglages, w.dit())
+end
+do
+  local w = monde()
+  ecrire(w.cmd .. "/ferme.txt", "RRFERME" .. TAB .. "1" .. TAB .. iso(w.t) .. TAB .. "fin\n")
+  pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  porte("dossier ferme : ni ajout ni retrait", w.dit() == "" and gestes_liste(w) == 0 and w.existe("ordre.txt"), w.dit())
+end
+do
+  -- un geste sur la liste ne ferme pas la tenue de la pause automatique
+  local w = sous("jamais", { 2 })
+  w.regle("sans-joueur")
+  w.joueurs = {}
+  w.passer(2)
+  pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(1.05)
+  w.pause = false
+  w.passer(2)
+  porte("un ajout ne ferme pas la tenue de la pause automatique", w.dit() == "a fait mission ajoutée" and w.pause == true, w.dit() .. " / " .. etat(w))
+end
+do
+  -- sans ordre, les appels a DCS sont ceux d'avant : ni ajout ni retrait, chemins.txt tient dans la lecture de la liste
+  local w = monde()
+  local g0, f0 = w.appels.missionlist_get, w.appels.getMissionFilename          -- le premier releve, hors mission, lit le fichier annonce
+  w.passer(60)
+  local t = lire(w.cmd .. "/chemins.txt")
+  local c = chemins(w)
+  porte("chemins.txt : en cours et son chemin, puis id et chemin ; jamais a dcs.log", c[1][1] == "RRCHEMINS" and c[1][3] == w.id(w.liste[1]) and c[1][4] == w.liste[1] and #c == 4
+    and c[3][1] == w.id(w.liste[2]) and c[3][2] == w.liste[2] and not table.concat(w.lignes, "\n"):find("/miz/", 1, true), (t or ""):gsub("\n", " | "))
+  porte("sans ordre de depot ni de retrait : aucun appel de plus en mission", gestes_liste(w) == 0 and w.gestes() == 0 and w.appels.missionlist_get - g0 == w.appels.getMissionFilename - f0,
+    "missionlist_get +" .. (w.appels.missionlist_get - g0) .. ", getMissionFilename +" .. (w.appels.getMissionFilename - f0))
+  w.arreter()
+  w.passer(12)
+  porte("chemins.txt : sans mission, en cours vide", chemins(w)[1][3] == "" and chemins(w)[1][4] == "")
+end
+do
+  local noms = {}
+  for i = 1, 105 do noms[i] = string.format("m%03d.miz", i) end
+  local w = monde({ missions = noms })
+  porte("chemins.txt : toute la liste, au-dela des 100 de missions.txt", #chemins(w) == 106, #chemins(w))
+end
+
+-- ================================================================== ce que DCS ne garde pas : commande\liste.txt
+local function notes(w)          -- "etat nom [ou]" de chaque ligne de liste.txt
+  local r = {}
+  for l in (lire(w.cmd .. "/liste.txt") or ""):gmatch("[^\n]+") do
+    local c = champs(l)
+    if c[1] == "RRLISTE" and c[6] == "fin" then r[#r + 1] = (c[3] .. " " .. c[4]:match("[^/]*$") .. " " .. c[5]):gsub(" $", "") end
+  end
+  return table.concat(r, " ; ")
+end
+local function ligne_note(etat, cible, ou) return table.concat({ "RRLISTE", "1", etat, cible, ou or "", "fin" }, TAB) .. "\n" end
+-- DCS relance : la liste revient celle des reglages (DCS n'a rien ecrit), le dossier commande et les fichiers restent
+local function relance(w, o)
+  o = o or {}
+  o.dir = w.dir
+  o.depart = o.depart or math.floor(w.t) + 100          -- un autre lancement
+  return monde(o)
+end
+local function parti(w, p) ecrire(w.cmd .. "/parti.txt", "RRPARTI" .. TAB .. "1" .. TAB .. p .. TAB .. "fin\n") end
+local function appels_liste(w) return (w.appels.missionlist_append or 0) .. "/" .. (w.appels.missionlist_delete or 0) end
+
+do
+  local w = monde()
+  local n = pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  local apres_ajout = notes(w)
+  local b = w.liste[2]
+  retirer(w, "r", b)
+  w.passer(3)
+  porte("liste.txt, une ligne par changement ; rien a dcs.log", apres_ajout == "ajoutee Neuve.miz" and notes(w) == "ajoutee Neuve.miz ; retiree Bravo Été.miz reste"
+    and not w.existe("liste.avant") and not w.existe("liste.txt.tmp") and not table.concat(w.lignes, "\n"):find("Neuve", 1, true), notes(w))
+  local x = relance(w)
+  porte("apres une relance de DCS : un ajout et un retrait, les deux refaits au premier tour", liste(x) == "Alpha.miz,Charlie.miz,Neuve.miz" and appels_liste(x) == "1/1" and x.gestes() == 0
+    and lire(x.cmd .. "/missions.txt"):find("Neuve", 1, true) ~= nil and not lire(x.cmd .. "/missions.txt"):find("Bravo", 1, true) and lire(x.dir .. "/Config/serverSettings.lua") == x.reglages, liste(x) .. " ; " .. appels_liste(x))
+  x.relire_noyau()
+  x.passer(3)
+  porte("la mission suivante, sans relancer DCS : rien ne se refait", appels_liste(x) == "1/1" and liste(x) == "Alpha.miz,Charlie.miz,Neuve.miz"
+    and lire(x.cmd .. "/lancement.txt"):match("^RRLANCEMENT\t1\tinstant\t%d+\tfin\n$") ~= nil, appels_liste(x))
+  local y = relance(w, { avant = function(m) m.liste = { m.liste[1], m.liste[3], n } end })
+  porte("la liste deja ecrite par un autre (DCSServerBot) : rien a refaire, pas de doublon", appels_liste(y) == "0/0" and liste(y) == "Alpha.miz,Charlie.miz,Neuve.miz", appels_liste(y))
+  local z = relance(w, { missions = { M2, M1, M3 } })
+  porte("la mission en cours est une « retiree » : jamais retiree pendant qu'elle tourne", appels_liste(z) == "1/0" and liste(z) == "Bravo Été.miz,Alpha.miz,Charlie.miz,Neuve.miz"
+    and notes(z) == "ajoutee Neuve.miz ; retiree Bravo Été.miz reste", liste(z) .. " ; " .. notes(z))
+  z.demarrer(z.liste[2])
+  z.passer(3)
+  porte("elle se retire au debut de la suivante (ce qui restait a finir)", appels_liste(z) == "1/1" and liste(z) == "Alpha.miz,Charlie.miz,Neuve.miz", liste(z))
+  z.relire_noyau()
+  z.passer(3)
+  porte("fini, la mission d'apres ne refait rien", appels_liste(z) == "1/1", appels_liste(z))
+  os.remove(n)
+  local v = relance(w)
+  porte("un fichier ajoute disparu du disque : la ligne s'oublie", appels_liste(v) == "0/1" and notes(v) == "retiree Bravo Été.miz reste", notes(v) .. " ; " .. appels_liste(v))
+end
+for _, c in ipairs({ { "retrait seul", function(w) retirer(w, "r", w.liste[3]) end, "Alpha.miz,Bravo Été.miz", "0/1" },
+                     { "ajout seul", function(w) pose(w, "Neuve.miz") ajouter(w, "a", "Neuve.miz") end, "Alpha.miz,Bravo Été.miz,Charlie.miz,Neuve.miz", "1/0" } }) do
+  local w = monde()
+  c[2](w)
+  w.passer(3)
+  local x = relance(w)
+  porte("apres une relance de DCS, un " .. c[1], liste(x) == c[3] and appels_liste(x) == c[4], liste(x))
+end
+do
+  local w = monde()
+  local b = w.liste[2]
+  retirer(w, "r", b)
+  w.passer(3)
+  parti(w, b)          -- la tache a mis le fichier a la corbeille
+  os.remove(b)
+  w.passer(2)
+  porte("la tache dit ou le fichier a fini", notes(w) == "retiree Bravo Été.miz corbeille" and not w.existe("parti.txt") and not w.existe("parti.pris"), notes(w))
+  local x = relance(w, { avant = function() os.remove(b) end })
+  porte("a la corbeille, fichier absent : le retrait tient", liste(x) == "Alpha.miz,Charlie.miz" and appels_liste(x) == "0/1" and notes(x) == "retiree Bravo Été.miz corbeille", liste(x))
+  ecrire(b, "miz")          -- l'administrateur le remet a sa place
+  local y = relance(w)
+  porte("un fichier sorti de la corbeille : on ne le contredit pas, la ligne s'oublie", liste(y) == "Alpha.miz,Bravo Été.miz,Charlie.miz" and appels_liste(y) == "0/0" and notes(y) == "", notes(y) .. " ; " .. liste(y))
+end
+do
+  local w = monde()
+  local b = w.liste[2]
+  retirer(w, "r", b)
+  w.passer(3)
+  local x = relance(w)
+  porte("« retiree, fichier reste en place » tient, fichier present", liste(x) == "Alpha.miz,Charlie.miz" and notes(x) == "retiree Bravo Été.miz reste", liste(x))
+  w.arreter()
+  w.passer(2)
+  parti(w, w.dir .. "/miz/Autre.miz")
+  w.passer(2)
+  porte("un autre fichier parti ne change rien a la ligne", notes(w) == "retiree Bravo Été.miz reste" and not w.existe("parti.txt"), notes(w))
+end
+do
+  local w = monde()
+  local n = pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  retirer(w, "r", n)
+  w.passer(3)
+  local une = notes(w)
+  local x = relance(w)
+  porte("ajoutee puis supprimee : une seule ligne, rien ne revient", une == "retiree Neuve.miz reste" and appels_liste(x) == "0/0" and liste(x) == "Alpha.miz,Bravo Été.miz,Charlie.miz", une)
+  ajouter(x, "b", "Neuve.miz")
+  x.passer(3)
+  local y = relance(w)
+  porte("supprimee puis deposee : le dernier geste l'emporte", notes(x) == "ajoutee Neuve.miz" and appels_liste(y) == "1/0" and liste(y):find("Neuve", 1, true) ~= nil, notes(x) .. " ; " .. liste(y))
+end
+for _, c in ipairs({ { "designee par listStartIndex", "listStartIndex = 2", 2 }, { "listStartIndex absent : la premiere", "", 1 }, { "listStartIndex hors de la liste : la premiere", "listStartIndex = 99", 1 } }) do
+  local w = monde()
+  w.arreter()
+  w.passer(2)
+  ecrire(w.dir .. "/Config/serverSettings.lua", (w.reglages:gsub("listStartIndex = 1,", c[2] == "" and "" or (c[2] .. ","))))
+  retirer(w, "r", w.liste[c[3]])
+  w.passer(3)
+  porte("la mission de depart, " .. c[1], w.dit() == "r refuse mission de départ du serveur" and gestes_liste(w) == 0 and #w.liste == 3 and not w.existe("liste.txt"), w.dit())
+end
+for _, c in ipairs({ { "illisible", "cfg = {" }, { "sans table cfg", "autre = 1\n" }, { "absent", false } }) do
+  local w = monde()
+  if c[2] then ecrire(w.dir .. "/Config/serverSettings.lua", c[2]) else os.remove(w.dir .. "/Config/serverSettings.lua") end
+  retirer(w, "r", w.liste[2])
+  w.passer(3)
+  porte("reglages du serveur, fichier " .. c[1], w.dit() == "r echec réglages du serveur illisibles" and gestes_liste(w) == 0 and not w.existe("liste.txt"), w.dit())
+end
+do
+  local w = monde()
+  w.passer(12)
+  local avant = appels_liste(w) .. " " .. w.appels.missionlist_get
+  local function compte(contenu)
+    local x = relance(w, { avant = function(m)
+      os.remove(m.cmd .. "/liste.txt")
+      if contenu then ecrire(m.cmd .. "/liste.txt", contenu) end
+    end })
+    return appels_liste(x) .. " " .. x.appels.missionlist_get .. "/" .. x.appels.getMissionFilename
+  end
+  local absent, vide, tronque = compte(nil), compte(""), compte("RRLISTE" .. TAB .. "1" .. TAB .. "retiree" .. TAB .. w.liste[2] .. TAB .. "re")
+  porte("liste.txt absent, vide ou tronque : aucun appel a DCS de plus", absent == vide and vide == tronque and absent:match("^0/0 ") ~= nil, absent .. " | " .. vide .. " | " .. tronque)
+  local juste = compte(ligne_note("retiree", w.dir .. "/miz/Ailleurs.miz", "reste"))
+  porte("un etat deja juste ne coute qu'une lecture de la liste", tonumber(juste:match("^0/0 (%d+)/")) == tonumber(absent:match("^0/0 (%d+)/")) + 1, juste .. " contre " .. absent)
+end
+for _, c in ipairs({ { "liste.avant", "a echec fichier non écrit" }, { "liste.txt", "a echec fichier non écrit" } }) do
+  local w = monde()
+  pose(w, "Neuve.miz")
+  os.execute("mkdir -p '" .. w.cmd .. "/" .. c[1] .. ".tmp'")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  porte("" .. c[1] .. " ne s'ecrit pas : « echec », aucun geste", w.dit() == c[2] and gestes_liste(w) == 0 and #w.liste == 3 and notes(w) == "", w.dit())
+end
+for _, c in ipairs({ { "l'ajout sans effet", function(w) w.ajout_sourd = true end, "ajouter" }, { "l'ajout leve une erreur", function(w) w.HE.net.missionlist_append = function() error("panne") end end, "ajouter" },
+                     { "le retrait sans effet", function(w) w.retrait_sourd = true end, "retirer" } }) do
+  local w = monde()
+  retirer(w, "r0", w.liste[3])
+  w.passer(3)
+  c[2](w)
+  if c[3] == "ajouter" then pose(w, "Neuve.miz") ajouter(w, "a", "Neuve.miz") else retirer(w, "a", w.liste[2]) end
+  w.passer(3)
+  porte("geste en echec, " .. c[1] .. " : l'inscription est defaite", w.resultats()[2][2] == "echec" and notes(w) == "retiree Charlie.miz reste" and not w.existe("liste.avant"), w.dit() .. " ; " .. notes(w))
+end
+do
+  -- DCS tue entre l'inscription et le geste : liste.avant est la, pris.txt a l'etape "liste"
+  local w = monde()
+  retirer(w, "r0", w.liste[3])
+  w.passer(3)
+  local avant = lire(w.cmd .. "/liste.txt")
+  local n = pose(w, "Neuve.miz")
+  ecrire(w.cmd .. "/liste.avant", avant)
+  ecrire(w.cmd .. "/liste.txt", avant .. ligne_note("ajoutee", "Neuve.miz"))
+  local p = { "RRPRIS", "1", "a9", "mission-ajouter", "liste", iso(w.t), "", "", "1", "Neuve.miz", "", "", "", "0", "", "", "", "", "", "", "fin" }
+  ecrire(w.cmd .. "/pris.txt", table.concat(p, TAB) .. "\n")
+  local x = relance(w)
+  porte("DCS tue entre l'inscription et le geste : defaite au demarrage, rien n'est rejoue", notes(x) == "retiree Charlie.miz reste" and (x.appels.missionlist_append or 0) == 0
+    and not x.existe("liste.avant") and not x.existe("pris.txt") and liste(x) == "Alpha.miz,Bravo Été.miz", notes(x) .. " ; " .. liste(x))
+end
+do
+  local w = monde()
+  local b = w.liste[2]
+  retirer(w, "r", b)
+  w.passer(3)
+  local x = relance(w, { avant = function(m) m.liste = { m.liste[1], b, m.liste[3], b } end })
+  porte("un chemin en double dans la liste se retire partout", liste(x) == "Alpha.miz,Charlie.miz" and appels_liste(x) == "0/2", liste(x) .. " ; " .. appels_liste(x))
+end
+do
+  local w = monde()
+  retirer(w, "r", w.liste[2])
+  w.passer(3)
+  local x = relance(w, { avant = function(m) ecrire(m.cmd .. "/ferme.txt", "RRFERME" .. TAB .. "1" .. TAB .. iso(0) .. TAB .. "fin\n") end })
+  porte("dossier ferme : rien n'est refait, liste.txt reste", appels_liste(x) == "0/0" and #x.liste == 3 and notes(x) == "retiree Bravo Été.miz reste", appels_liste(x))
+  os.remove(x.cmd .. "/ferme.txt")
+  x.relire_noyau()
+  x.passer(3)
+  porte("rouvert avant d'avoir ete refait : le changement se refait a la mission suivante", liste(x) == "Alpha.miz,Charlie.miz", liste(x))
+end
+do
+  local w = monde()
+  local n = pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  local x = relance(w, { mission = false })
+  x.passer(5)
+  local sans = appels_liste(x)
+  x.demarrer(x.liste[1])
+  x.passer(3)
+  porte("sans mission rien n'est refait ; au debut de la mission, au premier tour", sans == "0/0" and appels_liste(x) == "1/0", sans .. " puis " .. appels_liste(x))
+  local y = relance(w, { mission = false })
+  y.demarrer(y.liste[1])
+  retirer(y, "r", n)
+  y.passer(3)
+  porte("avant tout ordre : un retrait depose avant le premier tour trouve la mission refaite", y.resultats()[#y.resultats()][2] == "fait" and appels_liste(y) == "1/1", y.dit())
+end
+
+
+-- ================================================================== vivre avec DCSServerBot
+local function bot(w)
+  os.execute("mkdir -p '" .. w.dir .. "/Scripts/Hooks'")
+  ecrire(w.dir .. "/Scripts/Hooks/DCSServerBotGameGui.lua", "-- bot\n")
+end
+do
+  -- rien ne se retire la ou DCSServerBot est pose
+  local w = monde()
+  bot(w)
+  retirer(w, "r", w.liste[2])
+  w.passer(3)
+  porte("DCSServerBot pose : retirer est refuse avant tout geste", w.dit() == "r refuse liste gérée par DCSServerBot" and gestes_liste(w) == 0 and #w.liste == 3
+    and not w.existe("liste.txt") and lire(w.liste[2]) ~= nil and sans_reste(w), w.dit())
+  retirer(w, "s", w.liste[1])
+  w.passer(3)
+  porte("meme la mission en cours : le meme refus", w.resultats()[2][3] == "liste gérée par DCSServerBot" and gestes_liste(w) == 0, w.dit())
+  local n = pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  porte("deposer reste permis", w.resultats()[3][2] == "fait" and w.liste[4] == n and notes(w) == "ajoutee Neuve.miz", w.dit())
+  local x = relance(w)
+  porte("l'ajoutee se refait au lancement suivant", appels_liste(x) == "1/0" and liste(x):find("Neuve", 1, true) ~= nil, liste(x))
+end
+do
+  local w = monde()
+  retirer(w, "r", w.liste[2])
+  w.passer(3)
+  bot(w)
+  local x = relance(w)
+  porte("une « retiree » en attente, DCSServerBot pose : oubliee au lancement, jamais rejouee", appels_liste(x) == "0/0" and #x.liste == 3 and notes(x) == "", notes(x) .. " ; " .. liste(x))
+end
+do
+  local w = monde()
+  retirer(w, "r", w.liste[2])
+  w.passer(3)
+  bot(w)
+  w.passer(12)
+  porte("DCSServerBot pose en cours de session : la « retiree » s'oublie a la lecture de la liste", notes(w) == "" and #w.liste == 2, notes(w))
+end
+do
+  -- le dernier geste l'emporte, de qui qu'il vienne
+  local w = monde()
+  local n = pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  local b = w.liste[2]
+  retirer(w, "r", b)
+  w.passer(3)
+  local x = relance(w)
+  local nx = x.liste[#x.liste]
+  table.remove(x.liste)          -- un tiers ote l'ajoutee
+  x.passer(12)
+  porte("une « ajoutee » otee par un tiers s'oublie, rien n'est rejoue", nx == n and notes(x) == "retiree Bravo Été.miz reste" and appels_liste(x) == "1/1", notes(x))
+  table.insert(x.liste, 2, b)          -- un tiers remet la retiree
+  x.passer(12)
+  porte("une « retiree » remise par un tiers s'oublie, rien n'est retire", notes(x) == "" and not x.existe("liste.txt") and appels_liste(x) == "1/1" and #x.liste == 3, notes(x))
+  local y = relance(w)
+  porte("DCS relance ensuite : ni l'une ne revient ni l'autre ne s'en va", appels_liste(y) == "0/0" and liste(y) == "Alpha.miz,Bravo Été.miz,Charlie.miz", liste(y))
+end
+do
+  local w = monde()
+  local n = pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  w.liste[#w.liste] = w.dir .. "/miz/Tiers.miz"          -- un tiers la remplace : la liste n'est pas celle du fichier
+  w.relire_noyau()
+  w.passer(12)
+  porte("mission suivante sans relance, une « ajoutee » otee entre elles : rien ne se refait, elle ne revient pas", appels_liste(w) == "1/0" and notes(w) == "", appels_liste(w) .. " ; " .. notes(w))
+end
+do
+  local w = monde()
+  local n = pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  local x = relance(w, { avant = function(m)
+    local f = m.dir .. "/Scripts/ReadyRoom/readyroom_agent_noyau.lua"
+    ecrire(f, (lire(f):gsub('RR_VERSION = "1%.13%.0"', 'RR_VERSION = "1.13.0-a"')))
+  end })
+  local avant = appels_liste(x)
+  x.liste[#x.liste] = x.dir .. "/miz/Tiers.miz"
+  ecrire(x.dir .. "/Scripts/ReadyRoom/readyroom_agent_noyau.lua", assert(lire(noyau_src)))          -- mise a jour de l'agent en cours de session
+  x.relire_noyau()
+  x.passer(3)
+  porte("une mise a jour de l'agent en cours de session ne refait rien", avant == "1/0" and appels_liste(x) == "1/0" and x.erreurs() == 0, avant .. " puis " .. appels_liste(x))
+end
+do
+  local w = monde()
+  local n = pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  local x = relance(w, { avant = function(m) m.ajout_au_refus = true end, mission = false })
+  x.ajout_sourd = true
+  x.demarrer(x.liste[1])
+  x.passer(3)
+  local reste = notes(x)
+  x.ajout_sourd = false
+  x.relire_noyau()
+  x.passer(3)
+  porte("un ajout qui n'a pas pu se faire ne s'oublie pas et se finit au debut de la suivante", reste == "ajoutee Neuve.miz" and liste(x):find("Neuve", 1, true) ~= nil
+    and appels_liste(x) == "2/0", reste .. " ; " .. appels_liste(x))
+end
+-- ce que serverSettings.lua porte deja
+local function reglages_de(m, chemins_)
+  local t = { "cfg = {", "  listStartIndex = 1,", "  missionList = {" }
+  for i, p in ipairs(chemins_) do t[#t + 1] = string.format("    [%d] = %q,", i, p) end
+  t[#t + 1] = "  },"
+  t[#t + 1] = "}"
+  ecrire(m.dir .. "/Config/serverSettings.lua", table.concat(t, "\n") .. "\n")
+end
+for _, c in ipairs({ { "lisible", false }, { "illisible", true } }) do
+  local w = monde()
+  local n = pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  local b = w.liste[2]
+  retirer(w, "r", b)
+  w.passer(3)
+  local x = relance(w, { avant = function(m)
+    if c[2] then ecrire(m.dir .. "/Config/serverSettings.lua", "cfg = {")
+    else reglages_de(m, { m.liste[1], m.liste[3], n }) end
+    -- la liste en memoire ne dit pas ce que le fichier dit : seul le fichier est juge ici
+  end })
+  if c[2] then
+    porte("serverSettings.lua illisible : rien ne s'oublie a ce titre", appels_liste(x) == "1/1" and notes(x) == "ajoutee Neuve.miz ; retiree Bravo Été.miz reste", notes(x) .. " ; " .. appels_liste(x))
+  else
+    porte("serverSettings.lua porte deja l'« ajoutee » et plus la « retiree » : les deux s'oublient, aucun geste", appels_liste(x) == "0/0" and notes(x) == "", notes(x) .. " ; " .. appels_liste(x))
+  end
+end
+do
+  -- une mission n'est dite qu'une fois
+  local w = monde()
+  w.liste[4] = w.liste[2]
+  w.passer(12)
+  local c = chemins(w)
+  local m = select(2, lire(w.cmd .. "/missions.txt"):gsub("\n", ""))
+  porte("un doublon dans la liste de DCS : une ligne dans missions.txt et dans chemins.txt", #c == 4 and m == 4 and #w.liste == 4, "chemins " .. #c .. ", missions " .. m)
+end
+
+
+-- ================================================================== la relecture
+-- un ajout (Neuve) et un retrait (Bravo) en vigueur ; rend le monde, les chemins, et la liste du fichier (celle d'avant ces gestes)
+local function deux_changements()
+  local w = monde()
+  local fichier = { w.liste[1], w.liste[2], w.liste[3] }
+  local n = pose(w, "Neuve.miz")
+  ajouter(w, "a", "Neuve.miz")
+  w.passer(3)
+  retirer(w, "r", w.liste[2])
+  w.passer(3)
+  return w, n, fichier
+end
+local NOTES = "ajoutee Neuve.miz ; retiree Bravo Été.miz reste"
+do
+  local w, n, f = deux_changements()
+  local x = relance(w, { avant = function(m) m.liste[#m.liste + 1] = m.dir .. "/miz/Tiers.miz" end })          -- sa liste n'est pas le fichier : seul l'instant
+  porte("DCS relance, reconnu a l'instant de lancement", liste(x) == "Alpha.miz,Charlie.miz,Tiers.miz,Neuve.miz" and appels_liste(x) == "1/1", liste(x))
+end
+for _, c in ipairs({ { "liste relue du fichier", false }, { "la meme, une mission du fichier absente du disque", true } }) do
+  local w, n, f = deux_changements()
+  w.passer(12)
+  w.arreter()                                                  -- le serveur s'arrete
+  w.liste = { f[1], f[2], f[3] }                               -- DCS relit serverSettings.lua, sans etre relance
+  if c[2] then os.remove(f[3]) w.liste[3] = nil end
+  w.passer(25)                                                 -- des lectures de la liste hors mission : rien ne s'oublie
+  local entre = notes(w)
+  w.demarrer(w.liste[1])
+  w.passer(12)
+  porte("serveur arrete puis redemarre, " .. c[1] .. " : tout se refait", entre == NOTES and notes(w) == NOTES
+    and liste(w) == (c[2] and "Alpha.miz,Neuve.miz" or "Alpha.miz,Charlie.miz,Neuve.miz"), liste(w) .. " ; " .. notes(w))
+end
+do
+  local w, n, f = deux_changements()
+  local avant = lire(w.cmd .. "/lancement.txt")
+  w.decale = 600                                               -- l'horloge du PC avance de 10 min en cours de session
+  w.relire_noyau()
+  w.passer(12)
+  local apres = lire(w.cmd .. "/lancement.txt")
+  local a1 = appels_liste(w)
+  w.relire_noyau()
+  w.passer(12)
+  porte("horloge du PC decalee de 10 min : au pire tout se refait une fois, rien ne change dans la liste", apres ~= avant and lire(w.cmd .. "/lancement.txt") == apres
+    and appels_liste(w) == a1 and a1 == "1/1" and liste(w) == "Alpha.miz,Charlie.miz,Neuve.miz" and notes(w) == NOTES, appels_liste(w) .. " ; " .. notes(w))
+end
+do
+  local w, n, f = deux_changements()
+  local source
+  local x = relance(w, { mission = false, avant = function(m)
+    local p = m.dir .. "/Scripts/ReadyRoom/readyroom_agent_noyau.lua"
+    source = lire(p)
+    os.remove(p)
+  end })
+  ecrire(x.dir .. "/Scripts/ReadyRoom/readyroom_agent_noyau.lua", source)
+  x.demarrer(x.liste[1])
+  x.passer(12)
+  porte("noyau absent au lancement de DCS : tout se refait a la premiere mission, rien ne s'oublie", liste(x) == "Alpha.miz,Charlie.miz,Neuve.miz" and notes(x) == NOTES, liste(x) .. " ; " .. notes(x))
+end
+for _, cas in ipairs({ { "rechargement de la meme", 2 }, { "chargement d'une autre", 3 } }) do
+  local w = monde()
+  w.arreter()
+  w.demarrer(w.liste[2])
+  w.passer(3)
+  w.cb.onSimulationStop()                                      -- DCS quitte la mission
+  w.cours = w.liste[cas[2]]                                    -- et annonce le fichier qu'il charge
+  depart(w, 1)
+  retirer(w, "r", w.cours)
+  w.passer(2)
+  porte("retirer pendant le " .. cas[1] .. " : refuse", w.dit() == "r refuse mission en cours" and gestes_liste(w) == 0, w.dit())
+end
+do
+  local w = monde()
+  w.passer(3)
+  w.arreter()
+  w.passer(3)
+  w.cours = w.liste[3]                                         -- DCS charge une mission : aucune ne tourne
+  w.passer(2)
+  local c = chemins(w)
+  local m = champs(lire(w.cmd .. "/missions.txt"):match("^[^\n]*"))
+  porte("hors mission, chemins.txt dit en cours le fichier que DCS annonce ; missions.txt non", c[1][3] == w.id(w.liste[3]) and c[1][4] == w.liste[3] and m[3] == "", tostring(c[1][4]) .. " ; en_cours « " .. tostring(m[3]) .. " »")
+  w.cours = nil
+  w.passer(2)
+  porte("DCS n'annonce plus rien : plus rien en cours", chemins(w)[1][3] == "" and chemins(w)[1][4] == "")
+end
+do
+  local w = monde()
+  retirer(w, "r", w.liste[2])
+  w.passer(3)
+  porte("le detail du hook pour un retrait est neutre", w.dit() == "r fait retirée de la liste", w.dit())
 end
 
 print(string.format("\n%d porte(s) OK, %d ecart(s).", nb_ok, nb_ko))

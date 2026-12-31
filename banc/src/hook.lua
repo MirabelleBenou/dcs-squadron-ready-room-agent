@@ -2,7 +2,7 @@
 -- ============================================================================
 -- Noyau (environnement GUI du serveur) : ecrit sur disque, mesure, note les joueurs.
 -- ============================================================================
-local RR_VERSION = "1.12.0"
+local RR_VERSION = "1.13.0"
 local RR_FORMAT = "6"                -- version du format .rrlog
 local RELEVE_MAX_LIGNES = 1000       -- lignes rendues par appel de relève au plus
 local RELEVE_MAX_APPELS = 4          -- appels par relève, tant que le tampon de la mission n'est pas vide
@@ -754,14 +754,22 @@ end
 --   pris.txt      (hook)   RRPRIS 1 id type etape instant fin_preavis puis : reels, visee, attendue, texte... fin
 --   resultat.txt  (hook)   RRRESULTAT 1 id statut detail fin ; une ligne par resultat, ajoutee a celles que la tache n'a pas lues
 --   missions.txt  (hook)   RRMISSIONS 1 en_cours tronquee fin, puis une ligne "id nom fin" par mission
+--   chemins.txt   (hook)   RRCHEMINS 1 en_cours chemin fin, puis une ligne "id chemin fin" par mission de la liste (1.13.0) :
+--                          local, jamais envoye ni ecrit a dcs.log
+--   liste.txt     (hook)   RRLISTE 1 ajoutee|retiree nom_ou_chemin corbeille|reste fin, une ligne par changement de la liste en vigueur (1.13.0) :
+--                          DCS oublie sa liste quand il la relit, le hook la refait alors (et seulement alors) ; liste.avant garde l'etat d'avant le geste
+--   lancement.txt (hook)   RRLANCEMENT 1 instant n fin : l'instant de lancement du DCS pour lequel liste.txt est en vigueur ; puis une ligne
+--                          RRLANCEMENT 1 ajoutee|retiree chemin fin par changement qui reste a finir
+--   parti.txt     (tache)  RRPARTI 1 chemin fin : le fichier d'une mission retiree est parti a la corbeille (1.13.0) ; le hook le prend
 --   vie.txt       (hook)   RRVIE 1 instant version fin
 --   regle.txt     (tache)  RRREGLE 1 regle fin : la pause automatique (1.12.0) ; jamais ecrit ni retire par le hook
 -- L'ordre en cours vit dans pris.txt, jamais seulement en memoire : le noyau est relu a chaque mission.
-local P = { lu = nil, vie = nil, liste = nil, id = nil, panne = false, muette = false, inerte = false }
+local P = { lu = nil, vie = nil, liste = nil, chemins = nil, id = nil, panne = false, muette = false, inerte = false }
 
 P.ORDRE_MAX_S = 15        -- un ordre.txt plus vieux est efface sans etre joue
 P.GARDE_S = 300           -- au chargement du noyau, un pris.txt "chargement" ou "rendre" plus jeune est garde
 P.VIE_S = 10
+P.ECART_S = 30          -- au-dela, l'instant de lancement note est celui d'un autre lancement
 P.ARRET_MAX_S = 60        -- net.stop_game sans fin de mission
 P.TEXTE_MAX = 200
 P.LISTE_MAX = 100
@@ -990,6 +998,18 @@ function P.fichier()
   return nil
 end
 
+-- la table cfg de Config\serverSettings.lua, lue a l'instant ; nil si elle ne se lit pas. Le fichier n'est jamais ecrit.
+function P.reglages_serveur()
+  local env = {}
+  local f = loadfile(lfs.writedir() .. "Config" .. SEP .. "serverSettings.lua")
+  if f then
+    setfenv(f, env)
+    if not pcall(f) then env = {} end
+  end
+  if type(env.cfg) ~= "table" then return nil end
+  return env.cfg
+end
+
 function P.lisible(chemin)
   local f = io.open(chemin, "rb")
   if not f then return false end
@@ -1001,17 +1021,33 @@ function P.ecrire_vie()
   return (P.ecrire("vie.txt", row({ "RRVIE", "1", utc(), RR_VERSION, "fin" }) .. "\n"))
 end
 
+-- chemins.txt d'abord : qui voit une liste neuve dans missions.txt a deja ses chemins
 function P.ecrire_missions()
   local l = P.liste_dcs()
   if not l then return end
-  local cours = ""
-  if E.mission then
-    local f = P.fichier()
-    if f then cours = P.empreinte(f) end
+  pcall(P.oublier, l)
+  local une, vus = {}, {}          -- une mission n'est dite qu'une fois, meme si DCS l'a deux fois
+  for i = 1, #l do
+    local id = P.empreinte(l[i])
+    if not vus[id] then vus[id] = true une[#une + 1] = l[i] end
   end
+  l = une
+  -- chemins.txt dit en cours le fichier que DCS annonce, mission ou non (il peut le charger) ; missions.txt, seulement en mission
+  local fichier = P.fichier() or ""
+  P.annonce = fichier
+  local annonce = fichier ~= "" and P.empreinte(fichier) or ""
+  local cours = E.mission and annonce or ""
   local t = { row({ "RRMISSIONS", "1", cours, #l > P.LISTE_MAX and "1" or "0", "fin" }) }
-  for i = 1, math.min(#l, P.LISTE_MAX) do
-    t[#t + 1] = row({ P.empreinte(l[i]), P.nom_mission(l[i]), "fin" })
+  local c = { row({ "RRCHEMINS", "1", annonce, clean(fichier), "fin" }) }
+  for i = 1, #l do
+    local id = P.empreinte(l[i])
+    if i <= P.LISTE_MAX then t[#t + 1] = row({ id, P.nom_mission(l[i]), "fin" }) end
+    c[#c + 1] = row({ id, clean(l[i]), "fin" })
+  end
+  local chemins = concat(c, "\n") .. "\n"
+  if chemins ~= P.chemins or not P.existe("chemins.txt") then
+    if not P.ecrire("chemins.txt", chemins) then return false end
+    P.chemins = chemins
   end
   local texte = concat(t, "\n") .. "\n"
   if texte ~= P.liste or not P.existe("missions.txt") then
@@ -1183,25 +1219,15 @@ function P.viser(genre, mission)
       end
       return v
     end
-    -- mission arretee : les reglages du serveur relus, l'index de depart change en memoire seulement ; serverSettings.lua n'est jamais ecrit
+    -- mission arretee : les reglages du serveur relus, mais la liste est celle que DCS a en memoire (un depot n'est pas dans le fichier,
+    -- 1.13.0) ; l'index de depart change en memoire seulement ; serverSettings.lua n'est jamais ecrit
     local demarrer = P.net("start_server")
     if not demarrer then return nil, "echec", ABSENTE end
-    local env = {}
-    local f = loadfile(lfs.writedir() .. "Config" .. SEP .. "serverSettings.lua")
-    if f then
-      setfenv(f, env)
-      if not pcall(f) then env = {} end
-    end
-    local cfg = env.cfg
-    if type(cfg) ~= "table" or type(cfg.missionList) ~= "table" then return nil, "echec", "chargement refusé par DCS" end
-    for i, m in ipairs(cfg.missionList) do
-      if type(m) == "string" and P.empreinte(m) == mission then
-        cfg.listStartIndex = i
-        v.faire = function() return demarrer(cfg) end
-        return v
-      end
-    end
-    return nil, "refuse", "mission introuvable"
+    local cfg = P.reglages_serveur()
+    if not cfg then return nil, "echec", "chargement refusé par DCS" end
+    cfg.missionList, cfg.listStartIndex = l, index
+    v.faire = function() return demarrer(cfg) end
+    return v
   end
   if not E.mission then return nil, "refuse", changee end
   if genre == "mission-relancer" then
@@ -1224,6 +1250,310 @@ function P.viser(genre, mission)
   end
   return nil, "refuse", ABSENTE
 end
+
+-- ---------------------------------------------------------------- le depot et le retrait (1.13.0)
+-- Deux gestes sur la liste de DCS, sans preavis ni mission attendue, rien ne se charge. Chacun finit par un point de passage unique
+-- (P.fin_ajout, P.fin_retrait). Rend statut, detail.
+function P.places(l, id)
+  local r = {}
+  for i, f in ipairs(l) do
+    if P.empreinte(f) == id then r[#r + 1] = i end
+  end
+  return r
+end
+
+function P.fin_ajout(chemin)
+  return "fait", "mission ajoutée"
+end
+
+function P.fin_retrait(chemin, index)          -- neutre : seul l'agent sait ce que devient le fichier
+  return "fait", "retirée de la liste"
+end
+
+-- ---------------------------------------------------------------- ce que DCS ne garde pas : commande\liste.txt (1.13.0)
+-- DCS n'ecrit jamais sa liste : chaque changement est note ici AVANT le geste, et refait au debut de chaque mission.
+-- Une ligne par chemin, le dernier geste l'emporte. Le hook seul l'ecrit ; local, jamais envoye ni ecrit a dcs.log.
+function P.changements()
+  local r = {}
+  for ligne in (P.lire("liste.txt") or ""):gmatch("[^\n]+") do
+    local c = P.champs(ligne, "RRLISTE", 6)
+    if c and (c[3] == "ajoutee" or c[3] == "retiree") and c[4] ~= "" then r[#r + 1] = { etat = c[3], cible = c[4], ou = c[5] } end
+  end
+  return r
+end
+
+function P.chemin_change(c)          -- le chemin de la liste de DCS : une ajoutee est notee par son nom, dans Missions de l'instance
+  if c.etat == "ajoutee" then return lfs.writedir() .. "Missions" .. SEP .. c.cible end
+  return c.cible
+end
+
+function P.ecrire_changements(l)
+  if #l == 0 then
+    P.retirer("liste.txt")
+    return not P.existe("liste.txt")
+  end
+  local t = {}
+  for _, c in ipairs(l) do t[#t + 1] = row({ "RRLISTE", "1", c.etat, clean(c.cible), c.ou, "fin" }) .. "\n" end
+  return (P.ecrire("liste.txt", concat(t)))
+end
+
+-- une note que son geste n'a pas confirmee (echec, ou DCS tue pendant lui) est defaite : liste.avant est ce qu'il y avait
+function P.defaire()
+  if not P.existe("liste.avant") then return true end
+  local avant = P.lire("liste.avant") or ""
+  local rendu
+  if avant == "" then
+    P.retirer("liste.txt")
+    rendu = not P.existe("liste.txt")
+  else
+    rendu = P.ecrire("liste.txt", avant)
+  end
+  if rendu then P.retirer("liste.avant") end
+  return rendu
+end
+
+function P.noter(etat, cible, ou)
+  if not P.defaire() then return false end
+  -- la premiere ligne : la liste de DCS la porte, rien n'est a refaire pour ce lancement
+  if not P.existe("liste.txt") then P.ecrire_lancement(P.instant_lancement()) end
+  if not P.ecrire("liste.avant", P.lire("liste.txt") or "") then return false end
+  local nouveau = { etat = etat, cible = cible, ou = ou }
+  local id, l = P.empreinte(P.chemin_change(nouveau)), {}
+  for _, c in ipairs(P.changements()) do
+    if P.empreinte(P.chemin_change(c)) ~= id then l[#l + 1] = c end
+  end
+  l[#l + 1] = nouveau
+  if P.ecrire_changements(l) then return true end
+  P.defaire()
+  return false
+end
+
+-- note, puis joue le geste (vrai s'il a abouti). nil : la note ne s'ecrit pas, aucun geste ; false : le geste a echoue, la note est defaite
+function P.note_et_joue(etat, cible, ou, geste)
+  if not P.noter(etat, cible, ou) then return nil end
+  local ok, r = pcall(geste)
+  if ok and r then
+    P.retirer("liste.avant")
+    P.fini(P.empreinte(P.chemin_change({ etat = etat, cible = cible })))
+    return true
+  end
+  P.defaire()
+  if not ok then error(r, 0) end
+  return false
+end
+
+-- la tache dit les fichiers partis a la corbeille : leur retrait cede si le fichier revient a sa place
+function P.partis()
+  if not P.existe("parti.pris") then
+    if not P.existe("parti.txt") or not P.renommer(P.chemin("parti.txt"), P.chemin("parti.pris")) then return end
+  end
+  if not P.defaire() then return end
+  local partis = {}
+  for ligne in (P.lire("parti.pris") or ""):gmatch("[^\n]+") do
+    local c = P.champs(ligne, "RRPARTI", 4)
+    if c then partis[P.empreinte(c[3])] = true end
+  end
+  local l, change = P.changements(), false
+  for _, c in ipairs(l) do
+    if c.etat == "retiree" and c.ou ~= "corbeille" and partis[P.empreinte(c.cible)] then c.ou, change = "corbeille", true end
+  end
+  if not change or P.ecrire_changements(l) then P.retirer("parti.pris") end
+end
+
+-- DCSServerBot designe une mission par sa place dans sa copie de la liste : un retrait la decalerait sans qu'il le sache
+function P.bot()
+  return lfs.attributes(lfs.writedir() .. "Scripts" .. SEP .. "Hooks" .. SEP .. "DCSServerBotGameGui.lua", "mode") ~= nil
+end
+
+-- l'instant de lancement de DCS : l'horloge du PC moins le temps ecoule depuis le lancement
+function P.instant_lancement()
+  return math.floor(os.time() - reel())
+end
+
+-- lancement.txt : rend l'instant note (nil a defaut) et ce qui reste a finir (empreinte -> etat)
+function P.lancement()
+  local note, reste = nil, {}
+  for ligne in (P.lire("lancement.txt") or ""):gmatch("[^\n]+") do
+    local c = P.champs(ligne, "RRLANCEMENT", 5)
+    if c and c[3] == "instant" then note = tonumber(c[4])
+    elseif c then reste[P.empreinte(c[4])] = c[3] end
+  end
+  return note, reste
+end
+
+function P.ecrire_lancement(instant, restes)          -- restes : { etat, chemin }
+  local t = { row({ "RRLANCEMENT", "1", "instant", tostring(instant), "fin" }) .. "\n" }
+  for _, r in ipairs(restes or {}) do t[#t + 1] = row({ "RRLANCEMENT", "1", r[1], clean(r[2]), "fin" }) .. "\n" end
+  return (P.ecrire("lancement.txt", concat(t)))
+end
+
+-- un geste abouti sur un chemin : il n'y a plus rien a finir pour lui
+function P.fini(id)
+  local note, reste = P.lancement()
+  if not note or not reste[id] then return end
+  local garde = {}
+  for _, c in ipairs(P.changements()) do
+    local chemin = P.chemin_change(c)
+    local i = P.empreinte(chemin)
+    if i ~= id and reste[i] == c.etat then garde[#garde + 1] = { c.etat, chemin } end
+  end
+  P.ecrire_lancement(note, garde)
+end
+
+-- les missions de serverSettings.lua : empreinte -> chemin ; nil s'il est illisible
+function P.fichier_reglages()
+  local cfg = P.reglages_serveur()
+  if not cfg or type(cfg.missionList) ~= "table" then return nil end
+  local r = {}
+  for _, f in pairs(cfg.missionList) do
+    if type(f) == "string" then r[P.empreinte(f)] = f end
+  end
+  return r
+end
+
+-- DCS a relu serverSettings.lua sans etre relance : sa liste est celle du fichier (par chemins, sans ordre) ; une mission du fichier
+-- absente du disque peut y manquer
+function P.relue(l, fichier)
+  local presents = {}
+  for _, f in ipairs(l) do
+    local id = P.empreinte(f)
+    if not fichier[id] then return false end
+    presents[id] = true
+  end
+  for id, f in pairs(fichier) do
+    if not presents[id] and lfs.attributes(f, "mode") == "file" then return false end
+  end
+  return true
+end
+
+-- une fois les changements refaits, a chaque lecture de la liste (celle de missions.txt, aucune de plus) : le dernier geste l'emporte,
+-- de qui qu'il vienne. Une ajoutee qui n'y est plus, une retiree qui y revient s'oublient ; avec DCSServerBot, toute retiree.
+-- Rien ne s'oublie entre la fin d'une mission et le premier tour de la suivante : DCS a pu relire sa liste entre les deux.
+function P.oublier(l)
+  if not P.peut_oublier or #l == 0 or not P.defaire() then return end
+  local changements = P.changements()
+  if #changements == 0 then return end
+  local _, reste = P.lancement()
+  local presents, bot, garde = {}, P.bot(), {}
+  for _, f in ipairs(l) do presents[P.empreinte(f)] = true end
+  for _, c in ipairs(changements) do
+    local id = P.empreinte(P.chemin_change(c))
+    if not (bot and c.etat == "retiree") and (reste[id] == c.etat or (presents[id] == true) == (c.etat == "ajoutee")) then
+      garde[#garde + 1] = c
+    end
+  end
+  if #garde < #changements then P.ecrire_changements(garde) end
+end
+
+-- au premier tour de chaque mission, si liste.txt porte quelque chose : tout se refait quand DCS a ete relance (instant de lancement
+-- different de celui note) ou a relu serverSettings.lua ; sinon seulement ce qui restait a finir. Sans changement, aucun appel a DCS.
+function P.refaire()
+  if not P.defaire() then return end
+  local changements = P.changements()
+  if #changements == 0 then P.peut_oublier = true return end
+  local l = P.liste_dcs()
+  if not l then return end
+  local fichier = P.fichier_reglages()
+  local note, reste = P.lancement()
+  local instant = P.instant_lancement()
+  local tout = not note or math.abs(instant - note) > P.ECART_S or (fichier ~= nil and P.relue(l, fichier))
+  if not tout and not next(reste) then P.peut_oublier = true return end
+  local ajouter, oter = P.net("missionlist_append"), P.net("missionlist_delete")
+  local bot = P.bot()
+  local garde, manque, oubli = {}, {}, false
+  for _, c in ipairs(changements) do
+    local chemin = P.chemin_change(c)
+    local id = P.empreinte(chemin)
+    local oublie = false
+    if tout or reste[id] == c.etat then
+      if c.etat == "ajoutee" then
+        if lfs.attributes(chemin, "mode") ~= "file" or (fichier and fichier[id]) then oublie = true          -- deja dans serverSettings.lua : plus a refaire
+        elseif #P.places(l, id) == 0 then
+          if ajouter then ajouter(chemin) l = P.liste_dcs() or l end
+          if #P.places(l, id) == 0 then manque[#manque + 1] = { c.etat, chemin } end
+        end
+      elseif bot or (fichier and not fichier[id]) or (c.ou == "corbeille" and P.present(chemin)) then
+        oublie = true          -- un fichier remis a sa place : on ne le contredit pas
+      elseif #P.places(l, id) > 0 then
+        if oter and not P.en_jeu(id, chemin) then          -- la mission en cours se retirera au debut de la suivante
+          local places = P.places(l, id)
+          for i = #places, 1, -1 do oter(places[i]) end
+          l = P.liste_dcs() or l
+        end
+        if #P.places(l, id) > 0 then manque[#manque + 1] = { c.etat, chemin } end
+      end
+    end
+    if oublie then oubli = true else garde[#garde + 1] = c end
+  end
+  if oubli and not P.ecrire_changements(garde) then return end
+  if P.ecrire_lancement(instant, manque) then P.peut_oublier = true end          -- ecrit apres avoir refait
+end
+
+-- un nom de fichier, jamais un chemin : le hook le compose lui-meme dans Missions de son instance
+function P.ajouter(nom)
+  local ajouter = P.net("missionlist_append")
+  local l = ajouter and P.liste_dcs()
+  if not l then return "echec", ABSENTE end
+  if nom == "" or nom == "." or nom == ".." or nom:find("[/\\:]") then return "refuse", "nom refusé" end
+  local chemin = lfs.writedir() .. "Missions" .. SEP .. nom
+  if lfs.attributes(chemin, "mode") == "directory" or not P.lisible(chemin) then return "refuse", "mission introuvable" end
+  local id = P.empreinte(chemin)
+  local fait = P.note_et_joue("ajoutee", nom, "", function()
+    if #P.places(l, id) > 0 then return true end          -- deja la : rien a faire, la note reste
+    ajouter(chemin)
+    local apres = P.liste_dcs()
+    return apres ~= nil and #P.places(apres, id) > 0
+  end)
+  if fait == nil then return "echec", "fichier non écrit" end
+  if not fait then return "echec", "DCS n'a pas répondu" end
+  return P.fin_ajout(chemin)
+end
+
+-- la mission en cours, ou celle qui se charge. Sans mission, le fichier que DCS annonce est celui qu'il charge quand ce n'est pas
+-- celui qu'on a vu tourner en dernier. (Un chargement demande par la Ready Room tient pris.txt : aucun autre ordre n'est pris.)
+function P.en_jeu(id, chemin)
+  local f = P.fichier()
+  if not f then return E.mission and P.nom_mission(chemin) == etat_mission() end          -- DCS ne dit pas le fichier : le nom
+  return P.empreinte(f) == id          -- hors mission aussi : DCS peut recharger ce fichier
+end
+
+-- un identifiant de la liste : l'index se calcule au tour du geste, la liste est relue ensuite
+function P.oter(mission)
+  if P.bot() then return "refuse", "liste gérée par DCSServerBot" end          -- avant tout geste
+  local oter = P.net("missionlist_delete")
+  local l = oter and P.liste_dcs()
+  if not l then return "echec", ABSENTE end
+  local places = P.places(l, mission)
+  if #places == 0 then return "refuse", "mission introuvable" end
+  local chemin, index = l[places[1]], places[1]
+  if P.en_jeu(mission, chemin) then return "refuse", "mission en cours" end
+  -- la mission de depart du serveur ne se supprime pas : relance, DCS chercherait un fichier parti
+  local cfg = P.reglages_serveur()
+  if not cfg or type(cfg.missionList) ~= "table" then return "echec", "réglages du serveur illisibles" end
+  local depart = cfg.missionList[tonumber(cfg.listStartIndex) or 1] or cfg.missionList[1]
+  if type(depart) == "string" and P.empreinte(depart) == mission then return "refuse", "mission de départ du serveur" end
+  local restent = {}
+  for _, f in ipairs(l) do
+    if P.empreinte(f) ~= mission then restent[f] = (restent[f] or 0) + 1 end
+  end
+  local fait = P.note_et_joue("retiree", chemin, "reste", function()
+    for i = #places, 1, -1 do oter(places[i]) end          -- du dernier au premier : les index d'avant restent justes
+    local apres = P.liste_dcs()
+    if not apres or #P.places(apres, mission) > 0 then return false end
+    for _, f in ipairs(apres) do
+      if restent[f] then restent[f] = restent[f] - 1 end
+    end
+    for _, n in pairs(restent) do
+      if n > 0 then return false end
+    end
+    return true
+  end)
+  if fait == nil then return "echec", "fichier non écrit" end
+  if not fait then return "echec", "DCS n'a pas répondu" end
+  return P.fin_retrait(chemin, index)
+end
+
+P.GESTES = { ["mission-ajouter"] = P.ajouter, ["mission-retirer"] = P.oter }
 
 -- la fin du preavis (ou l'ordre sans preavis) : tout est verifie de nouveau, l'etape est ecrite AVANT le geste
 function P.agir(p)
@@ -1270,6 +1600,8 @@ function P.suivre(p, rt)
     end
   elseif p.etape == "arret" then
     if rt - t >= P.ARRET_MAX_S then P.conclure(p, "echec", "DCS n'a pas répondu") end
+  elseif p.etape == "liste" then          -- un geste sur la liste reste sans resultat : jamais rejoue
+    P.conclure(p, "echec", "DCS n'a pas répondu")
   elseif p.etape == "rendre" then
     P.rendre(p)
   end
@@ -1294,6 +1626,20 @@ function P.annulation()
   if not fait then return cible end      -- annulation pas encore rendue : l'ordre vise ne bouge pas
 end
 
+-- l'etape est ecrite AVANT le geste ; les listes sont a jour avant que le resultat paraisse
+function P.agir_liste(p)
+  p.etape, p.preavis = "liste", "0"
+  local ecrit, pose = P.ecrire("pris.txt", P.ligne_pris(p))
+  P.retirer("prise.txt")
+  if not ecrit then
+    if not pose then P.resultats({ { p.id, "echec", "DCS n'a pas répondu" } }) end
+    return
+  end
+  local statut, detail = P.GESTES[p.type](p.visee)
+  P.annonces()
+  P.conclure(p, statut, detail)
+end
+
 function P.prendre(rt)
   local c = P.champs(P.lire("ordre.txt"), "RRORDRE", 12)
   if not c then return end
@@ -1307,6 +1653,7 @@ function P.prendre(rt)
               visee = c[6], visee_nom = "", attendue = c[7], depuis = c[8], preavis = c[9], dit60 = "", dit10 = "",
               statut = "", detail = "", annuleur = "", texte = coupe(c[11], P.TEXTE_MAX) }
   P.id = p.id
+  if P.GESTES[p.type] then P.agir_liste(p) P.id = nil return end
   local v, statut, detail
   if not P.meme_mission(p.attendue, p.depuis) then statut, detail = "refuse", "la mission a changé"
   else v, statut, detail = P.viser(p.type, p.visee) end
@@ -1384,26 +1731,46 @@ function P.ordres(rt)
   if not ferme then P.prendre(rt) end
 end
 
+-- liste.txt echoue seul : ni ordre, ni preavis, ni chargement ne sont touches ; une ligne a dcs.log, une fois, sans chemin
+function P.sur_liste(fn)
+  local ok = pcall(fn)
+  if ok or P.muette_liste then return end
+  P.muette_liste = true
+  logw("pilotage : liste.txt non appliquee")
+end
+
 function P.image()
   local rt = reel()
   if P.lu and rt >= P.lu and rt - P.lu < 1 then return end
   P.lu = rt
   if not P.actif() then
     A.oublier()
-    P.vie, P.liste = nil, nil
+    P.vie, P.liste, P.chemins = nil, nil, nil
     if type(os.rename) ~= "function" and not P.inerte and P.dossier_la() then
       P.inerte = true
       logw("pilotage inerte : os.rename absent de cette version de DCS")
     end
     return
   end
-  if P.ferme() then P.vie, P.liste = nil, nil else P.publier(rt) end
+  if P.ferme() then
+    P.vie, P.liste, P.chemins = nil, nil, nil
+  else
+    P.sur_liste(P.partis)
+    -- hors mission, le fichier que DCS annonce change sans prevenir : la liste se republie aussitot
+    if not E.mission and P.annonce and (P.fichier() or "") ~= P.annonce then P.vie = nil end
+    if P.a_refaire and E.mission then          -- au debut d'une mission, avant tout ordre
+      P.a_refaire, P.vie = false, nil
+      P.sur_liste(P.refaire)
+    end
+    P.publier(rt)
+  end
   A.sur(rt)          -- avant les ordres : celui du meme tour a le dernier mot
   P.sur(P.ordres, rt)
 end
 
 -- K6 : un demarrage de mission conclut un chargement
 function P.demarrage()
+  P.a_refaire = true
   if not P.actif() then return end
   P.sur(function()
     local p = P.lire_pris()
@@ -1491,6 +1858,7 @@ function agent.onSimulationFrame()
 end
 
 function agent.onSimulationStop()
+  P.peut_oublier = false          -- jusqu'au premier tour de la mission suivante
   etat_bascule(false)
   P.arret()
   A.oublier()

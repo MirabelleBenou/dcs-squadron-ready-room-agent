@@ -1,5 +1,5 @@
 <#
-readyroom_diagnostic.ps1 -- v1.12.0 -- 27 decembre 2026
+readyroom_diagnostic.ps1 -- v1.13.0 -- 27 decembre 2026
 Le rapport de diagnostic de l'agent : un texte que la Ready Room demande (ordre "diagnostic") ou que l'assistant envoie et garde dans son fichier.
 Charge par '.' (dot-source) seulement quand il sert : par le canal d'ordres (readyroom_ordres.ps1) et par l'assistant. Ce fichier ne s'execute pas seul.
 Lecture seule : il n'ecrit rien, et n'a pas de code reseau (l'envoi passe par Invoke-OrdresRequete).

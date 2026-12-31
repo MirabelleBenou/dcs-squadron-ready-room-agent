@@ -63,7 +63,8 @@ players who connect**. The exact content, line by line, is documented in [`FORMA
 
 Files are sent **only** to the Ready Room configured on your server, over HTTPS with your token; the agent sends
 nothing itself, and a file in which no player connected is not sent. Nothing is sent anywhere else, no code is
-downloaded, and without the upload script nothing leaves the server. Sent files are deleted from the server 30 days
+downloaded except a mission uploaded from the Ready Room, if you ticked the box that allows it, and without the upload
+script nothing leaves the server. Sent files are deleted from the server 30 days
 after they were sent; a file that was not sent is never deleted.
 
 **The server's state (on by default, from 1.9.0).** Once installed, the upload script also tells the same Ready Room, for each DCS instance the agent is installed in, whether a mission is running, its name, the server's name, the name of the instance's folder and the **number** of players, never their names. It also answers four commands of the Ready Room: send the recordings, check for an update, give the version and, from 1.10.0, send a diagnostic report of the agent (without the token, passwords, UCIDs or IP addresses). From 1.11.0, the box "Control the server from the Ready Room" (unticked by default) also lets it load, restart, pause, resume or stop a mission of the server's list. To turn them off: `"etat": false` and `"ordres": false` in `readyroom_envoi.json`. Details: [`README_ADMIN.md`](README_ADMIN.md), §10.

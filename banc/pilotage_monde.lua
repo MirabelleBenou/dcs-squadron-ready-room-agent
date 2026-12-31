@@ -2,7 +2,8 @@
 -- Troisieme argument vrai : comme dans DCS, write, close, os.rename et os.remove reussis ne rendent rien (l'effet a lieu).
 -- require("pilotage_monde")(noyau_src, racine) rend { monde, lire, ecrire, champs, iso, BASE, TAB }. monde(o) :
 --   o.dir : le dossier de l'instance (sinon racine/m<n>, vide d'abord) ; o.dossier = false : pas de dossier commande ; o.missions ; o.mission = false ;
---   o.avant(w) : avant le chargement du chargeur ; o.reel : l'horloge est la vraie (os.date du systeme).
+--   o.avant(w) : avant le chargement du chargeur ; o.reel : l'horloge est la vraie (os.date du systeme) ; o.depart : l'instant (s) du lancement de
+--   ce DCS (getRealTime en repart de 0) ; w.decale : l'horloge du PC avancee de tant de secondes.
 return function(noyau_src, racine, muet)
 local agent = noyau_src:gsub("readyroom_agent_noyau%.lua$", "readyroom_agent.lua")
 local BASE = 1766570000          -- l'instant UTC (s) du temps reel 0
@@ -37,8 +38,8 @@ local numero = 0
 local function monde(o)
   o = o or {}
   numero = numero + 1
-  local w = { dir = o.dir or (racine .. "/m" .. numero), t = 0, appels = {}, chat = {}, ecran = {}, joueurs = {}, execute = 0, lignes = {}, file = {} }
-  os.execute((o.dir and "" or "rm -rf '" .. w.dir .. "'; ") .. "mkdir -p '" .. w.dir .. "/Scripts/ReadyRoom' '" .. w.dir .. "/Config' '" .. w.dir .. "/miz' '" .. w.dir .. "/Logs/ReadyRoom'")
+  local w = { dir = o.dir or (racine .. "/m" .. numero), t = o.depart or 0, lance = o.depart or 0, decale = 0, appels = {}, retires = {}, chat = {}, ecran = {}, joueurs = {}, execute = 0, lignes = {}, file = {} }
+  os.execute((o.dir and "" or "rm -rf '" .. w.dir .. "'; ") .. "mkdir -p '" .. w.dir .. "/Scripts/ReadyRoom' '" .. w.dir .. "/Config' '" .. w.dir .. "/miz' '" .. w.dir .. "/Missions' '" .. w.dir .. "/Logs/ReadyRoom'")
   w.cmd = w.dir .. "/Logs/ReadyRoom/commande"
   if o.dossier ~= false and not o.reel then os.execute("mkdir -p '" .. w.cmd .. "'") end
   w.liste = {}
@@ -62,8 +63,8 @@ local function monde(o)
   w.HE = HE
   HE.os = o.reel and os or setmetatable({
     clock = function() return 0 end,
-    date = function(f, t) return os.date(f, t or (BASE + math.floor(w.t + 1e-6))) end,
-    time = function(x) if x then return os.time(x) end return BASE + math.floor(w.t + 1e-6) end,
+    date = function(f, t) return os.date(f, t or (BASE + math.floor(w.t + w.decale + 1e-6))) end,
+    time = function(x) if x then return os.time(x) end return BASE + math.floor(w.t + w.decale + 1e-6) end,
   }, { __index = os })
   HE.lfs = {
     writedir = function() return w.dir .. "/" end,
@@ -86,7 +87,7 @@ local function monde(o)
 
   local function nom_de(p) return (p:match("[^/\\]*$"):gsub("%.miz$", "")) end
   local DCS = {
-    getRealTime = function() return w.t end,
+    getRealTime = function() return w.t - w.lance end,
     getModelTime = function() return w.t end,
     getMissionName = function() return w.cours and nom_de(w.cours) or "" end,
     getMissionFilename = function() compte("getMissionFilename") return w.cours end,
@@ -128,6 +129,18 @@ local function monde(o)
     end,
     missionlist_run = function(i) compte("missionlist_run") w.file[#w.file + 1] = { "charger", w.liste[i] } return true end,
     load_mission = function(p) compte("load_mission") if w.load_faux then return false end w.file[#w.file + 1] = { "charger", p } return true end,
+    missionlist_append = function(p)
+      compte("missionlist_append")
+      if not w.ajout_sourd then w.liste[#w.liste + 1] = p end
+      return not w.ajout_sourd
+    end,
+    missionlist_delete = function(i)
+      compte("missionlist_delete")
+      w.retires[#w.retires + 1] = i
+      if not w.retrait_sourd then table.remove(w.liste, i) end
+      if w.retrait_de_trop then table.remove(w.liste) end
+      return not w.retrait_sourd
+    end,
     stop_game = function() compte("stop_game") if not w.stop_sourd then w.file[#w.file + 1] = { "arreter" } end end,
     start_server = function(cfg)
       compte("start_server")

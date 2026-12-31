@@ -706,7 +706,14 @@ function Remove-EtatDossier {
 # ------------------------------------------------------------------ le dossier des ordres de mission (1.11.0) : retrait (case decochee, desinstallation)
 function Remove-CommandeDossier {
     param([string]$Instance)
-    # <instance>\Logs\ReadyRoom\commande : ses fichiers, puis le dossier s'il est vide ; rien a travers un lien ou une jonction
+    # <instance>\Logs\ReadyRoom\commande : ses fichiers, puis le dossier s'il est vide ; rien a travers un lien ou une jonction.
+    # Les fichiers provisoires d'un depot (<instance>\Missions\ReadyRoom-*.rrdepot, 1.13.0) s'en vont aussi ; la corbeille reste.
+    $m = [System.IO.Path]::Combine($Instance, 'Missions')
+    if ((-not (Test-EtatLien -Chemin $Instance)) -and (-not (Test-EtatLien -Chemin $m)) -and [System.IO.Directory]::Exists($m)) {
+        foreach ($f in [System.IO.Directory]::GetFiles($m, 'ReadyRoom-*.rrdepot')) {
+            if ([System.IO.Path]::GetFileName($f) -cmatch '\AReadyRoom-[A-Za-z0-9-]{1,64}\.rrdepot\z') { try { [System.IO.File]::Delete($f) } catch { } }
+        }
+    }
     $p = $Instance
     if (Test-EtatLien -Chemin $p) { return }
     foreach ($s in 'Logs', 'ReadyRoom', 'commande') {

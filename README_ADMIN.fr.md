@@ -113,7 +113,7 @@ L'agent, lui, n'envoie rien. L'envoi est **un script à part**, `envoi\readyroom
 - **un fichier où aucun joueur ne s'est connecté ne part pas** ;
 - à côté de chaque fichier traité, il pose **un petit marqueur** (une ligne de texte) : `.envoye` (reçu), `.sansjoueur` (écarté), `.refuse` (la Ready Room l'a refusé : il ne repart plus) ;
 - un envoi qui échoue (réseau, panne de la Ready Room) n'est pas marqué : le fichier repart à la passe suivante ;
-- il écrit ces marqueurs (dans `Logs\ReadyRoom\`), son journal, son verrou et le signal `readyroom_envoi.ceder` (à côté de lui), et le dossier `etat` du §10. **Aucune élévation de droits, aucun module à installer. Les seuls autres appels réseau sont la vérification de mise à jour du §8, facultative et éteinte par défaut (un `GET` vers votre Ready Room, et un téléchargement depuis les releases GitHub du projet seulement si vous l'autorisez), le calque Battleground du §9, facultatif et éteint par défaut (un `POST` vers votre Ready Room pour le calque, et un par image qu'elle demande) et, sauf si vous les coupez, les échanges du §10 : l'état du serveur (un `POST`) et un appel d'attente qui va chercher les commandes de la Ready Room (un `GET`, et un `POST` pour le résultat de chaque commande), plus un `POST` du rapport de diagnostic quand il est demandé.** Le jeton n'est écrit qu'une fois, dans sa configuration, et jamais dans le journal.
+- il écrit ces marqueurs (dans `Logs\ReadyRoom\`), son journal, son verrou et le signal `readyroom_envoi.ceder` (à côté de lui), et le dossier `etat` du §10. **Aucune élévation de droits, aucun module à installer. Les seuls autres appels réseau sont la vérification de mise à jour du §8, facultative et éteinte par défaut (un `GET` vers votre Ready Room, et un téléchargement depuis les releases GitHub du projet seulement si vous l'autorisez), le calque Battleground du §9, facultatif et éteint par défaut (un `POST` vers votre Ready Room pour le calque, et un par image qu'elle demande) et, sauf si vous les coupez, les échanges du §10 : l'état du serveur (un `POST`) et un appel d'attente qui va chercher les commandes de la Ready Room (un `GET`, et un `POST` pour le résultat de chaque commande), plus un `POST` du rapport de diagnostic quand il est demandé et, case cochée seulement, le `GET` qui va chercher sur votre Ready Room le fichier d'une mission déposée.** Le jeton n'est écrit qu'une fois, dans sa configuration, et jamais dans le journal.
 
 Le journal nomme l'instance sur chaque ligne (`Instance\fichier`). On peut installer ou mettre à jour l'agent pendant que DCS tourne : l'assistant dit alors que le nouvel agent sera chargé au prochain démarrage de DCS et que la mission en cours garde sa version d'agent.
 
@@ -219,9 +219,20 @@ Ce chapitre vaut dès que le script d'envoi du §7 est installé. **Lire est per
 - relancer la mission en cours ;
 - la mettre en pause et la reprendre ;
 - l'arrêter ;
-- régler la **pause automatique** (à partir de la 1.12.0, ci-dessous).
+- régler la **pause automatique** (à partir de la 1.12.0, ci-dessous) ;
+- **déposer une mission** sur le serveur et **en supprimer une** (à partir de la 1.13.0, ci-dessous).
 
-DCS lui-même (démarrer, arrêter) et le dépôt de missions arriveront avec des versions suivantes.
+DCS lui-même (démarrer, arrêter) arrivera avec des versions suivantes.
+
+**Déposer et supprimer une mission** (à partir de la 1.13.0). **Une mission porte des scripts : déposer une mission, c'est faire exécuter du code dans DCS. La Ready Room le réserve à ses administrateurs, aux chefs d'escadrille et à leurs adjoints.**
+
+- **Déposer.** Un fichier `.miz` de 100 Mo au plus va dans le dossier `Missions` de l'instance et rejoint la liste du serveur. Il n'est pas chargé. Le script le télécharge depuis votre Ready Room, puis vérifie sa taille, sa somme de contrôle et que c'est bien une mission avant de le mettre en place. Un fichier déjà là n'est remplacé que si vous le demandez.
+- **Supprimer.** La mission sort de la liste du serveur et son fichier va dans la corbeille.
+- **La corbeille** est `Missions\ReadyRoom-corbeille`, sur le serveur. Un fichier supprimé ou remplacé y reste 30 jours ; l'agent efface ensuite les siens, une fois par jour, case cochée. La désinstallation n'y touche pas. Pour reprendre un fichier, retirez de son nom `.corbeille` et la date.
+- **Avec DCSServerBot**, la suppression se fait depuis le bot, parce qu'il suit la liste par place : la Ready Room la refuse. Le dépôt et le remplacement restent possibles, sauf pour une mission que le bot a déjà chargée : elle se remplace depuis le bot, qui garde sa propre copie, et la Ready Room la refuse. La Ready Room est prévenue que le bot est là.
+- **Restent à leur place** les fichiers hors du dossier `Missions` de l'instance, utilisés par une autre instance, ou tenus par Windows : la mission sort de la liste, le fichier ne bouge pas.
+- **Ce qui est refusé :** supprimer ou remplacer la mission en cours ; supprimer la mission de départ du serveur (celle que `serverSettings.lua` désigne ; la remplacer reste permis quand elle ne tourne pas) ; un nom de plus de 100 caractères, avec un séparateur de dossier ou un caractère interdit par Windows, un nom réservé, ou fini par un point ou un espace ; un fichier de plus de 100 Mo ou qui n'est pas une mission ; un nom déjà pris, sans demande de remplacement ; une place insuffisante sur le disque ; un dossier `Missions` absent, ou qui est un lien ou une jonction ; et tout dépôt ou suppression quand DCS est arrêté.
+- **DCS oublie ces changements quand il s'arrête.** L'agent les refait à chaque démarrage de DCS, sans écrire dans `serverSettings.lua`. Case décochée, il cesse, et les fichiers restent où ils sont.
 
 **La pause automatique** (à partir de la 1.12.0). Elle se règle depuis la Ready Room, instance par instance, et dit si la mission se met en pause toute seule. Quatre choix :
 

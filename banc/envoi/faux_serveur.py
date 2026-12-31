@@ -23,6 +23,8 @@ Version 1.8.0 : il tient aussi la route de l'etat du serveur (POST /api/agent/et
 statut, corps brut, retard, connexion coupee), puis 200 {"id": "etat-<n>"} ; il garde le corps JSON recu et l'id rendu.
 Version 1.10.0 : il tient aussi la route du rapport de diagnostic (POST /api/agent/diagnostic, meme jeton, texte) : rend, dans l'ordre, les reponses posees
 (poser_diagnostics : statut, corps brut, retard, connexion coupee), puis 200 {"id": "diag-<n>"} ; il garde le texte recu.
+Version 1.13.0 : le fichier d'une mission (GET /api/agent/missions/fichiers/<id>, meme jeton, sinon 401) se pose par servir() sur ce chemin ; coupe_a : la
+connexion est coupee apres n octets ; lent : n secondes entre la premiere moitie du corps et la seconde.
 Version 1.11.0 : il tient aussi la route de la liste des missions (POST /api/agent/missions, meme jeton, JSON) : statut regle par missions_statut.
 Il garde ce qu'il recoit (en-tetes, corps decompresse) pour les portes. Reglable : statut force (500...), connexion
 coupee, reponse retardee de n s, taille maximale ; et il peut s'arreter (ne plus ecouter) puis repartir sur le meme port.
@@ -131,10 +133,11 @@ class FauxServeur:
         """statut (force), json (le corps du contrat), brut (octets), retard (s), coupe."""
         self.version.update(kw)
 
-    def servir(self, chemin, corps=b"", code=200, location=None, retard=0.0, sans_longueur=False, annonce=None):
+    def servir(self, chemin, corps=b"", code=200, location=None, retard=0.0, sans_longueur=False, annonce=None, coupe_a=None, lent=0.0):
         """Pose une reponse du depot : GET <chemin> rend `code` et `corps` ; location : en-tete Location (redirection) ; sans_longueur : pas de
         Content-Length (connexion fermee a la fin) ; annonce : un Content-Length annonce (different de la taille reelle)."""
-        self.depot[chemin] = {"corps": corps, "code": code, "location": location, "retard": retard, "sans_longueur": sans_longueur, "annonce": annonce}
+        self.depot[chemin] = {"corps": corps, "code": code, "location": location, "retard": retard, "sans_longueur": sans_longueur, "annonce": annonce,
+                              "coupe_a": coupe_a, "lent": lent}
 
     def requetes(self, methode=None, chemin=None):
         return [r for r in self.recus if (methode is None or r["methode"] == methode) and (chemin is None or r["chemin"].split("?")[0] == chemin)]
@@ -511,6 +514,9 @@ class FauxServeur:
                         pass
                     rec["code"] = 200
                     return
+                if p.startswith("/api/agent/missions/fichiers/") and self.headers.get("Authorization", "") != "Bearer " + srv.jeton:
+                    rec["code"] = self._repondre(401)
+                    return
                 d = srv.depot.get(p)
                 if d is None:
                     rec["code"] = self._repondre(404)
@@ -526,11 +532,23 @@ class FauxServeur:
                 else:
                     self.send_header("Content-Length", str(d["annonce"] if d["annonce"] is not None else len(d["corps"])))
                 self.end_headers()
+                rec["code"] = d["code"]
                 try:
-                    self.wfile.write(d["corps"])
+                    if d["coupe_a"] is not None:
+                        self.wfile.write(d["corps"][:d["coupe_a"]])
+                        self.wfile.flush()
+                        self.close_connection = True
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    elif d["lent"]:
+                        moitie = len(d["corps"]) // 2
+                        self.wfile.write(d["corps"][:moitie])
+                        self.wfile.flush()
+                        time.sleep(d["lent"])
+                        self.wfile.write(d["corps"][moitie:])
+                    else:
+                        self.wfile.write(d["corps"])
                 except OSError:
                     pass
-                rec["code"] = d["code"]
 
             do_PUT = do_DELETE = do_HEAD = do_PATCH = do_OPTIONS = _autre
 

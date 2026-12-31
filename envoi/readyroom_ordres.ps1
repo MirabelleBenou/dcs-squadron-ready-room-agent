@@ -1,5 +1,5 @@
 <#
-readyroom_ordres.ps1 -- v1.12.0 -- 27 decembre 2026
+readyroom_ordres.ps1 -- v1.13.0 -- 27 decembre 2026
 Le canal d'ordres : la Ready Room peut demander a l'agent d'envoyer les enregistrements, de consulter la mise a jour, de donner sa version, d'envoyer un rapport
 de diagnostic (1.10.0).
 Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, sauf si la cle "ordres" de
@@ -28,6 +28,8 @@ Depuis la 1.12.0, le type pause-auto (la regle de la pause automatique) suit les
 ordre de mission ou pause-auto n'est plus refuse " canal ferme " : recu quand la duree a ferme le canal, il est joue comme un autre (le depot est local ; son
 resultat part si un POST tient avant 290 s, sinon au passage suivant par le suivi) ; canal ferme pour une autre raison (mise a jour installee, cession), il est
 refuse " trop tard : redemander ".
+Depuis la 1.13.0, les types mission-deposer et mission-supprimer suivent les memes regles ; le fichier d'une mission est telecharge a part, par
+readyroom_depot.ps1.
 Un diagnostic en cours cede la main (1.10.0) : le signal est teste entre deux pieces du rapport, avant le filtre, avant le POST et pendant son attente ; le rapport est
 alors abandonne ("echec", rapport non envoye), puis le canal se ferme.
 Depuis la 1.9.0, le canal cede la main : quand le fichier de signal $script:OrdresSignal existe (pose par une passe qui attend le verrou), l'attente
@@ -66,13 +68,13 @@ $script:OrdresRapideS = 5                 # un 204 venu en moins de 5 s : la Rea
 $script:OrdresMax = 10                    # les ordres executes par reponse
 $script:OrdresReponseMax = 65536          # 64 Kio : le corps lu d'une reponse
 $script:OrdresDetailMax = 200             # un detail : 200 caracteres au plus
-$script:OrdresVersionRepli = 'RRA-V1.12.0' # la version rendue quand maj.json ne se lit pas
+$script:OrdresVersionRepli = 'RRA-V1.13.0' # la version rendue quand maj.json ne se lit pas
 $script:OrdresGardeMaxS = 900             # un ordre garde plus longtemps (ou date du futur) n'est jamais joue
 $script:OrdresGardeNb = 30                # les ordres gardes au plus
 $script:OrdresGardeOctets = 65536         # 64 Kio : au-dela, le fichier est ignore et efface
 $script:OrdresGardeTypes = 'rrlog,agent-maj,agent-version,diagnostic'          # les seuls qui se gardent : jamais un ordre de mission
 $script:OrdresTypes = 'rrlog,agent-maj,agent-version,diagnostic'
-$script:OrdresTypesMission = 'mission-charger,mission-relancer,mission-pause,mission-reprendre,mission-arreter,mission-annuler,pause-auto'
+$script:OrdresTypesMission = 'mission-charger,mission-relancer,mission-pause,mission-reprendre,mission-arreter,mission-annuler,pause-auto,mission-deposer,mission-supprimer'
 $script:OrdresMission = $null             # pose par le script d'envoi, case " Piloter le serveur " cochee : le module du pilotage depose l'ordre
 $script:OrdresMissionConnu = $null        # idem : vrai pour un ordre de mission deja depose ou rendu
 $script:OrdresACote = $null               # idem : le suivi des ordres de mission, a chaque tranche d'attente, par un POST a cote du GET

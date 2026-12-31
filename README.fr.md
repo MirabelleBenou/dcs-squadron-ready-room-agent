@@ -65,7 +65,8 @@ des joueurs qui s'y connectent**. Le contenu exact, ligne par ligne, est documen
 
 Les fichiers ne sont envoyés **qu'**à la Ready Room configurée sur votre serveur, en HTTPS avec votre jeton ; l'agent
 n'envoie rien lui-même, et un fichier où aucun joueur ne s'est connecté ne part pas. Rien n'est envoyé ailleurs, aucun
-code n'est téléchargé, et sans le script d'envoi rien ne quitte le serveur. Un fichier envoyé est supprimé du serveur
+code n'est téléchargé, sauf une mission déposée depuis la Ready Room, si vous avez coché la case qui le permet, et sans
+le script d'envoi rien ne quitte le serveur. Un fichier envoyé est supprimé du serveur
 30 jours après son envoi ; un fichier qui n'est pas parti n'est jamais supprimé.
 
 **L'état du serveur (de base, à partir de la 1.9.0).** Une fois installé, le script d'envoi dit aussi à la même Ready Room, pour chaque instance DCS où l'agent est installé, si une mission tourne, son nom, le nom du serveur, celui du dossier de l'instance et le **nombre** de joueurs, jamais leurs noms. Il répond aussi à quatre commandes de la Ready Room : envoyer les enregistrements, consulter la mise à jour, donner la version et, à partir de la 1.10.0, envoyer un rapport de diagnostic de l'agent (sans jeton, mot de passe, UCID ni adresse IP). À partir de la 1.11.0, la case « Piloter le serveur depuis la Ready Room » (décochée par défaut) lui permet aussi de charger, relancer, mettre en pause, reprendre ou arrêter une mission de la liste du serveur. Pour couper : `"etat": false` et `"ordres": false` dans `readyroom_envoi.json`. Détails : [`README_ADMIN.fr.md`](README_ADMIN.fr.md), §10.

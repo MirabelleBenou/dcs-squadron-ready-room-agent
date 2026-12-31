@@ -1,5 +1,5 @@
 <#
-readyroom_envoi.ps1 -- v1.12.0 -- 27 decembre 2026
+readyroom_envoi.ps1 -- v1.13.0 -- 27 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :
@@ -33,6 +33,9 @@ dans readyroom_pilotage.ps1, charge au passage periodique quand elle est cochee.
 y ecrit les ordres et un suivi, et envoie la liste des missions (identifiants et noms de fichiers, jamais un chemin) ; case decochee, il vide et retire ce dossier.
 Version 1.12.0 : la meme case permet de regler la pause automatique (ordre pause-auto, fichier commande\regle.txt, cle pause_auto de l'etat), et un ordre de
 mission recu a la fin d'un passage n'est plus refuse.
+Version 1.13.0 : la meme case permet de deposer une mission et d'en supprimer une (ordres mission-deposer et mission-supprimer) : tout cela est dans
+readyroom_depot.ps1, charge avec le pilotage. Il telecharge alors le fichier depose depuis la Ready Room (un GET, le meme jeton, la meme adresse, aucune
+redirection suivie) dans le dossier Missions de l'instance, et range a Missions\ReadyRoom-corbeille les fichiers remplaces ou supprimes, 30 jours.
 
 Usage : powershell.exe -NoProfile -ExecutionPolicy Bypass -File readyroom_envoi.ps1 [-Config <chemin>] [-Mode periodique|extinction]
 Codes de sortie : 0 passe faite (meme si des envois ont echoue, ou si une autre passe tient le verrou) ; 2 configuration refusee ;
@@ -785,10 +788,10 @@ function Invoke-EtapeOrdres {
         if ($script:PilDispo) {
             $script:OrdresMission = { param($x, $id, $type, $recu) Invoke-PilOrdre -X $x -Id $id -Type $type -RecuS $recu }
             $script:OrdresMissionConnu = { param($id) Test-PilConnu -Id $id }
-            $script:OrdresACote = { Invoke-PilSuivi }
+            $script:OrdresACote = { Invoke-PilSuivi -Canal }
         }
         Invoke-Ordres -Cfg $Cfg -Paquet (Split-Path -Parent $script:DossierScript)
-        if ($script:PilDispo) { Invoke-PilSuivi }
+        if ($script:PilDispo) { Invoke-PilSuivi -Fin }
         if ($script:EtatDispo) { Write-EtatBilan }
     }
     catch { Write-Journal 'ordres' ('erreur : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ', le canal se ferme') }
@@ -856,7 +859,10 @@ function Invoke-Envoi {
         }
         $script:CodeSortie = 0
     }
-    finally { $verrou.Dispose() }
+    finally {
+        if ($script:PilDispo) { try { Stop-DepTransfert } catch { } }          # aucun telechargement ne survit au passage
+        $verrou.Dispose()
+    }
 }
 
 # la mise a jour (version 1.3.0) : son code est a cote, dans readyroom_maj.ps1 ; s'il ne se charge pas, l'envoi continue sans elle

@@ -113,7 +113,7 @@ The agent itself sends nothing. The upload is **a separate script**, `envoi\read
 - **a file in which no player connected is not sent**;
 - next to each processed file, it puts **a small marker** (one line of text): `.envoye` (received), `.sansjoueur` (skipped), `.refuse` (the Ready Room refused it: it is not sent again);
 - an upload that fails (network, Ready Room outage) is not marked: the file is sent again at the next pass;
-- it writes these markers (in `Logs\ReadyRoom\`), its log, its lock and the signal `readyroom_envoi.ceder` (next to itself), and the `etat` folder of §10. **No elevation of rights, no module to install. The only other network calls are the optional, off-by-default update check of §8 (a `GET` on your Ready Room, and a download from the project's GitHub releases only if you allow it), the optional, off-by-default Battleground layer of §9 (a `POST` on your Ready Room for the layer, and one per picture it asks for) and, unless you switch them off, the exchanges of §10: the server's state (a `POST`) and a waiting call that fetches the Ready Room's commands (a `GET`, and a `POST` for the result of each command), plus one `POST` of the diagnostic report when it is asked for.** The token is written only once, in its configuration, and never in the log.
+- it writes these markers (in `Logs\ReadyRoom\`), its log, its lock and the signal `readyroom_envoi.ceder` (next to itself), and the `etat` folder of §10. **No elevation of rights, no module to install. The only other network calls are the optional, off-by-default update check of §8 (a `GET` on your Ready Room, and a download from the project's GitHub releases only if you allow it), the optional, off-by-default Battleground layer of §9 (a `POST` on your Ready Room for the layer, and one per picture it asks for) and, unless you switch them off, the exchanges of §10: the server's state (a `POST`) and a waiting call that fetches the Ready Room's commands (a `GET`, and a `POST` for the result of each command), plus one `POST` of the diagnostic report when it is asked for and, box ticked only, the `GET` that fetches from your Ready Room the file of an uploaded mission.** The token is written only once, in its configuration, and never in the log.
 
 The log names the instance on each line (`Instance\file`). You can install or update the agent while DCS is running: the assistant then says that the new agent will be loaded at the next DCS start and that the running mission keeps its agent version.
 
@@ -219,9 +219,20 @@ This chapter applies as soon as the upload script of §7 is installed. **Reading
 - restart the current mission;
 - pause and resume;
 - stop the mission;
-- set the **automatic pause** (from 1.12.0, below).
+- set the **automatic pause** (from 1.12.0, below);
+- **upload a mission** to the server and **delete one** (from 1.13.0, below).
 
-DCS itself (start, stop) and mission uploads will come with later versions.
+DCS itself (start, stop) will come with later versions.
+
+**Uploading and deleting a mission** (from 1.13.0). **A mission carries scripts: uploading one means running code inside DCS. The Ready Room keeps this for its administrators, flight leaders and their deputies.**
+
+- **Upload.** A `.miz` file, 100 MB at most, goes to the instance's `Missions` folder and joins the server's list. It is not loaded. The script downloads it from your Ready Room, then checks its size, its checksum and that it is a mission before putting it in place. A file already there is only replaced if you ask for it.
+- **Delete.** The mission leaves the server's list and its file goes to the bin.
+- **The bin** is `Missions\ReadyRoom-corbeille`, on the server. A deleted or replaced file stays there for 30 days; the agent then erases its own files, once a day, box ticked. Uninstalling does not touch it. To take a file back, remove `.corbeille` and the date from its name.
+- **With DCSServerBot**, delete from the bot, because it tracks the list by position: the Ready Room refuses to. Uploading and replacing still work, except for a mission the bot has already loaded: replace it from the bot, which keeps its own copy; the Ready Room refuses it. The Ready Room is told the bot is there.
+- **Left where they are:** files outside the instance's `Missions` folder, used by another instance, or held by Windows: the mission leaves the list, the file does not move.
+- **What is refused:** deleting or replacing the running mission; deleting the mission the server starts on (the one `serverSettings.lua` points to; replacing it is still allowed when it is not running); a name longer than 100 characters, with a folder separator or a character Windows forbids, a reserved name, or ending with a dot or a space; a file over 100 MB or one that is not a mission; a name already taken, without asking to replace it; not enough free disk space; a `Missions` folder that is missing, or is a link or a junction; and any upload or deletion while DCS is stopped.
+- **DCS forgets these changes when it stops.** The agent applies them again each time DCS starts, without writing into `serverSettings.lua`. Untick the box and it stops doing so, and the files stay where they are.
 
 **Automatic pause** (from 1.12.0). It is set from the Ready Room, instance by instance, and says whether the mission pauses by itself. Four choices:
 
