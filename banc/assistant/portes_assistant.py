@@ -1895,7 +1895,7 @@ ajoute("crédit", "la ligne d'attribution de la LICENSE (avec l'adresse du dép�
        credit_textes and credit_fenetre and credit_diag)
 
 # ================================================================== intouchables
-INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/readyroom_maj.ps1", "envoi/readyroom_calque.ps1", "envoi/readyroom_ordres.ps1", "envoi/readyroom_etat.ps1", "envoi/readyroom_diagnostic.ps1", "envoi/readyroom_depot.ps1", "maj.json", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
+INTOUCHABLES = ["readyroom_agent.lua", "readyroom_agent_noyau.lua", "readyroom_agent_reglages.lua", "ReadyRoom_Assistant.cmd", "envoi/readyroom_envoi.ps1", "envoi/readyroom_maj.ps1", "envoi/readyroom_calque.ps1", "envoi/readyroom_ordres.ps1", "envoi/readyroom_etat.ps1", "envoi/readyroom_diagnostic.ps1", "envoi/readyroom_depot.ps1", "envoi/readyroom_arret.ps1", "maj.json", "envoi/installer_envoi.ps1", "envoi/readyroom_envoi.exemple.json", "FORMAT_RRLOG_v6.fr.md"]
 sha_base = json.load(open(os.path.join(ici, "sha256_base.json"), encoding="utf-8")) if os.path.exists(os.path.join(ici, "sha256_base.json")) else {}
 src = sorted(f for f in os.listdir(os.path.join(RACINE, "banc", "src")))
 ecarts_i = []
@@ -2275,7 +2275,7 @@ for lg in ("fr", "en"):
     r_, err = lire_lignes(mm, lg)
     d = cles_lignes(r_["lignes"]) if r_ else {}
     attendu = {"adresse": cfg_j["adresse"], "jeton": BUL + JETON[-4:], "dossier": cfg_j["dossier"], "saved_games": mm.sg, "purge_jours": "45", "stable_min": "10",
-               "borne_extinction_s": "60", "maj_mode": "automatique", "maj_pilotage": "true", "ordres": dfl("true"), "etat": dfl("true"), "pilotage_serveur": dfl("false"), **dfl_bg(T_)}
+               "borne_extinction_s": "60", "maj_mode": "automatique", "maj_pilotage": "true", "ordres": dfl("true"), "etat": dfl("true"), "pilotage_serveur": dfl("false"), "arret_machine": dfl("false"), **dfl_bg(T_)}
     cas.append((f"{lg} : toutes les clés, le jeton masqué", r_ is not None and d == attendu and r_["lignes"][0] == T_["reg_fichier"].replace("{0}", cfg_p) and r_["clair"] is False, f"{d} ; première ligne {r_ and r_['lignes'][0]!r} ; {err or ''}"))
     r_, err = lire_lignes(mm, lg, clair=True)
     d = cles_lignes(r_["lignes"]) if r_ else {}
@@ -2288,7 +2288,7 @@ for lg in ("fr", "en"):
     r_, err = lire_lignes(mm, lg)
     d = cles_lignes(r_["lignes"]) if r_ else {}
     attendu = {"adresse": cfg_j["adresse"], "jeton": BUL + JETON[-4:], "dossier": cfg_j["dossier"], "saved_games": dfl(mm.sg), "purge_jours": dfl("30"), "stable_min": dfl("15"),
-               "borne_extinction_s": dfl("90"), "maj_mode": dfl("prevenir"), "maj_pilotage": dfl("false"), "ordres": dfl("true"), "etat": dfl("true"), "pilotage_serveur": dfl("false"), **dfl_bg(T_)}
+               "borne_extinction_s": dfl("90"), "maj_mode": dfl("prevenir"), "maj_pilotage": dfl("false"), "ordres": dfl("true"), "etat": dfl("true"), "pilotage_serveur": dfl("false"), "arret_machine": dfl("false"), **dfl_bg(T_)}
     cas.append((f"{lg} : configuration de la 1.2.0 (sans maj_*, sans saved_games) : les défauts", r_ is not None and d == attendu, f"{d}"))
     # maj_mode hors forme, maj_pilotage hors forme : dit, avec le défaut qui s'applique
     mm = monde_maj(lg, maj_mode="toujours", maj_pilotage="oui")
@@ -2306,7 +2306,8 @@ for lg in ("fr", "en"):
     d = cles_lignes(r_["lignes"]) if r_ else {}
     cas.append((f"{lg} : la clé ordres hors forme", r_ is not None and d.get("ordres") == T_["reg_hors_forme"].replace("{0}", "oui").replace("{1}", "false"), f"{d.get('ordres')}"))
     for cle_, val_, att_ in (("etat", False, "false"), ("etat", "oui", T_["reg_hors_forme"].replace("{0}", "oui").replace("{1}", "false")), ("pilotage_serveur", True, "true"),
-                             ("pilotage_serveur", "oui", T_["reg_hors_forme"].replace("{0}", "oui").replace("{1}", "false"))):
+                             ("pilotage_serveur", "oui", T_["reg_hors_forme"].replace("{0}", "oui").replace("{1}", "false")), ("arret_machine", True, "true"),
+                             ("arret_machine", "oui", T_["reg_hors_forme"].replace("{0}", "oui").replace("{1}", "false"))):
         mm = monde_maj(lg, **{cle_: val_})
         r_, err = lire_lignes(mm, lg)
         d = cles_lignes(r_["lignes"]) if r_ else {}
@@ -2478,11 +2479,58 @@ cas.append(("code : la case est décochée au départ, à (16, 644), relue, écr
             and "$script:CasePilotageServeur.Checked = [bool]$r.PilotageServeur" in F.get("Update-ReglagesMajFenetre", "") and "-PilotageServeur $pilServeur" in F.get("Save-ReglagesDepuisFenetre", "") and "Save-ReglagesDepuisFenetre" in F.get("Invoke-ChangementPilotageServeur", "")
             and "$script:Info.SetToolTip($script:CasePilotageServeur, (T 'pilotage_serveur_aide'))" in F.get("Update-Textes", "")))
 cas.append(("code : les cases de la 1.7.0 et de la 1.8.0 et leurs gestes ont disparu", not any(x in src_a for x in ("CaseOrdres", "CaseEtat", "Invoke-ChangementOrdres", "Invoke-ChangementEtat", "ordres_case", "etat_case"))))
-cas.append(("code : mise en page sans recouvrement, la fenêtre garde sa taille : liste 614 à 638, case 644, boutons de la mise à jour 670, mention 678, cadre 712, boutons d'action 850, résultat 894 et 918, pied 1034, fenêtre 1086",
-            all(x in src_a for x in ("New-Object System.Drawing.Point(190, 614)", "New-Object System.Drawing.Point(16, 644)", "New-Object System.Drawing.Point(16, 670)", "New-Etiquette '' 400 678 200 16", "New-Object System.Drawing.Point(16, 712)",
-                                     "New-Object System.Drawing.Point(16, 850)", "New-Object System.Drawing.Point(16, 918)", "New-Object System.Drawing.Point(0, 1034)", "New-Object System.Drawing.Size(800, 1086)"))
+cas.append(("code : mise en page sans recouvrement, la fenêtre garde sa taille : liste 614 à 638, cases 644 et 666, boutons de la mise à jour 692, mention 700, cadre 734, boutons d'action 872, résultat 916 et 940, pied 1056, fenêtre 1108",
+            all(x in src_a for x in ("New-Object System.Drawing.Point(190, 614)", "New-Object System.Drawing.Point(16, 644)", "New-Object System.Drawing.Point(16, 692)", "New-Etiquette '' 400 700 200 16", "New-Object System.Drawing.Point(16, 734)",
+                                     "New-Object System.Drawing.Point(16, 872)", "New-Object System.Drawing.Point(16, 940)", "New-Object System.Drawing.Point(0, 1056)", "New-Object System.Drawing.Size(800, 1108)"))
             and "Point(408, 644)" not in src_a and all(16 + len(TEXTE_PS[l_]) * 6.2 + 20 < 784 for l_ in ("fr", "en"))))
 ajoute("assistant : la case « Piloter le serveur depuis la Ready Room » (1.9.0, B1, B3)", "une case décochée au départ, à la place des cases de la 1.7.0 et de la 1.8.0 (fr et en, avec son infobulle) ; écrite comme maj_pilotage dans la clé pilotage_serveur (à l'octet, hors forme : décochée), résumé et infobulle « Envoi » ; la fenêtre garde sa taille",
+       f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], (c[2] if len(c) > 2 else '')[:300]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
+
+# ---- 1.14.0 : la case « Arrêter la machine depuis la Ready Room », sous « Piloter le serveur »
+TEXTE_AM = {"fr": "Arr\u00eater la machine depuis la Ready Room", "en": "Shut down the machine from the Ready Room"}
+AIDE_AM = {"fr": "Ferme DCS, envoie les enregistrements, puis \u00e9teint Windows. Les autres programmes ouverts se ferment sans enregistrer. R\u00e9serv\u00e9 aux administrateurs, chefs d'escadrille et adjoints.",
+           "en": "Closes DCS, sends the recordings, then shuts Windows down. Other open programs close without saving. For administrators, flight leaders and their deputies only."}
+LIGNE_AM = {"fr": ("Arr\u00eat de la machine : oui", "Arr\u00eat de la machine : non"), "en": ("Machine shutdown: yes", "Machine shutdown: no")}
+cas = []
+for lg in ("fr", "en"):
+    T_ = fr_ if lg == "fr" else en_
+    cas.append((f"{lg} : les textes de la case, de l'infobulle et de la ligne de résumé", T_.get("arret_machine_case") == TEXTE_AM[lg] and T_.get("arret_machine_aide") == AIDE_AM[lg]
+                and T_.get("fait_arret_machine") == LIGNE_AM[lg][0].replace(T_["oui"], "{0}"), f"{T_.get('arret_machine_case')!r} ; {T_.get('fait_arret_machine')!r}"))
+    # sans les clés : grisée et décochée ; la case du pilotage cochée la dégrise, sans rien écrire d'elle
+    mm = monde_maj(lg, maj_mode="automatique", maj_pilotage=False)
+    cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+    octets0 = lire(cfg_p)
+    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "arret_machine", "coche": True}, {"a": "pilotage_serveur", "coche": True}]}])
+    o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}] * 3
+    octets1 = lire(cfg_p)
+    cas.append((f"{lg} : grisée sans le pilotage, dégrisée avec ; jamais écrite tant qu'elle est décochée sans clé (à l'octet)", s_["ok"] and o_[0]["arret_actif"] is False and o_[0]["arret_machine"] is False and o_[1]["arret_machine"] is False
+                and o_[2]["arret_actif"] is True and o_[2]["arret_machine"] is False and b"arret_machine" not in octets1
+                and json.loads(octets1.decode("utf-8")) == {**json.loads(octets0.decode("utf-8")), "pilotage_serveur": True}, f"{[(x.get('arret_actif'), x.get('arret_machine')) for x in o_]} ; {octets1[-60:]!r}"))
+    # cochée : écrite ; relue ; la case du pilotage décochée la décoche et la grise, et les deux clés passent à false
+    s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}, {"a": "arret_machine", "coche": True}, {"a": "actualiser"}, {"a": "pilotage_serveur", "coche": False}, {"a": "actualiser"}]}, {"op": "reglages_lire"}])
+    o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}] * 5
+    cfg_f = json.load(open(cfg_p, encoding="utf-8"))
+    cas.append((f"{lg} : cochée elle s'écrit et se relit, la ligne de résumé la dit ; décocher le pilotage la décoche (false) et la grise", s_["ok"] and o_[1]["arret_machine"] is True and LIGNE_AM[lg][0] in o_[1]["resultat"]
+                and o_[2]["arret_machine"] is True and o_[2]["arret_actif"] is True and o_[3]["arret_machine"] is False and o_[3]["arret_actif"] is False and LIGNE_AM[lg][1] in o_[3]["resultat"]
+                and o_[4]["arret_machine"] is False and cfg_f.get("arret_machine") is False and cfg_f.get("pilotage_serveur") is False and s_["sorties"][1]["r"]["ArretMachine"] is False,
+                f"{[(x.get('arret_actif'), x.get('arret_machine'), (x.get('resultat') or '')[-50:]) for x in o_]} ; {cfg_f}"))
+    for nom_v, kw_, coche in (("une clé sans le pilotage", {"arret_machine": True}, False), ("une clé hors forme", {"pilotage_serveur": True, "arret_machine": "oui"}, False),
+                              ("les deux clés", {"pilotage_serveur": True, "arret_machine": True}, True)):
+        mm = monde_maj(lg, **kw_)
+        s_, _ = mm.op([{"op": "fenetre", "jeton": JETON, "etapes": [{"a": "ouvrir"}]}, {"op": "etats", "instance": "DCS.server"}])
+        o_ = s_["sorties"][0]["r"]["observations"] if s_["ok"] else [{}]
+        e_ = etat(s_, 1, "envoi") if s_["ok"] else {"FaitsFenetre": []}
+        cas.append((f"{lg} : {nom_v} : la case et l'infobulle « Envoi »", s_["ok"] and o_[0]["arret_machine"] is coche and LIGNE_AM[lg][int(not coche)] in e_["FaitsFenetre"], f"{o_[0].get('arret_machine')} ; {e_['FaitsFenetre'][-3:]}"))
+    mm = monde_maj(lg, pilotage_serveur=True, arret_machine=True)
+    cfg_p = os.path.join(mm.paquet, "envoi", "readyroom_envoi.json")
+    s_, _ = mm.op([{"op": "installer", "instance": "DCS.server", "adresse": "http://127.0.0.1:9" + ROUTE, "jeton": "", "agent": False, "envoi": True}])
+    c2 = json.load(open(cfg_p, encoding="utf-8"))
+    cas.append((f"{lg} : une réinstallation garde la clé", s_["ok"] and c2.get("arret_machine") is True and c2.get("pilotage_serveur") is True, f"{s_['ok']} ; {c2.get('arret_machine')!r}"))
+cas.append(("code : la case, sous celle du pilotage et décalée (34, 666), grisée et décochée au départ, relue, écrite (-ArretMachine), liée, avec son infobulle ; la mise à jour ne l'écrit pas",
+            all(x in src_a for x in ("$script:CaseArretMachine.Checked = $false", "$script:CaseArretMachine.Enabled = $false", "$script:CaseArretMachine.Location = New-Object System.Drawing.Point(34, 666)", "Set-CleTexte $script:CaseArretMachine 'arret_machine_case'", "$script:CaseArretMachine.Add_CheckedChanged({ Save-ReglagesDepuisFenetre })"))
+            and "$script:CaseArretMachine.Checked = [bool]$r.ArretMachine" in F.get("Update-ReglagesMajFenetre", "") and "-ArretMachine $arret" in F.get("Save-ReglagesDepuisFenetre", "")
+            and "$script:Info.SetToolTip($script:CaseArretMachine, (T 'arret_machine_aide'))" in F.get("Update-Textes", "") and b"arret_machine" not in lire(os.path.join(RACINE, "envoi", "readyroom_maj.ps1"))))
+ajoute("assistant : la case « Arrêter la machine depuis la Ready Room » (1.14.0)", "sous celle du pilotage, grisée et décochée sans elle (la décocher décoche la seconde) ; écrite dans arret_machine seulement si cochée ou déjà là ; fr et en, résumé, réinstallation",
        f"{sum(1 for c in cas if c[1])}/{len(cas)} cas ; écarts : {[(c[0], (c[2] if len(c) > 2 else '')[:300]) for c in cas if not c[1]] or 'aucun'}", all(c[1] for c in cas))
 
 # ---- 1.9.0 (B2) : l'assistant ne touche plus « ordres » ni « etat » : ni ajoutées, ni changées, ni retirées ; une réinstallation les garde
@@ -3110,11 +3158,11 @@ for lg in ("fr", "en"):
 src_n = tout["noyau.ps1"]
 cas.append(("code : le cadre est sous la rangée de la mise à jour ; case décochée, aucun choix de coalition, Parcourir par FolderBrowserDialog, bouton Essayer la lecture", all(x in src_a for x in (
     "$script:CaseBg.Checked = $false", "$script:RadioBgBleue.Checked = $false", "$script:RadioBgRouge.Checked = $false", "FolderBrowserDialog", "New-BoutonSimple $script:CadreBg", "'bg_essayer'", "'bg_parcourir'",
-    "Set-CleTexte $script:CaseBg 'bg_case'", "Set-CleTexte $script:RadioBgBleue 'bg_bleue'", "Set-CleTexte $script:RadioBgRouge 'bg_rouge'", "$script:CadreBg.Location = New-Object System.Drawing.Point(16, 712)")), ""))
-cas.append(("code : les boutons d'action, le résultat et le pied descendent d'un bloc de 140 px, sans que rien d'autre ne bouge ni ne rétrécisse (rangée de la mise à jour 614 à 676 : la liste à 614, la case du pilotage du serveur à 644 (1.9.0), les boutons 670 ; cadre 712, boutons 850, résultat 894 et 918 de 104 de haut, pied 1034)",
-            all(x in src_a for x in ("New-Object System.Drawing.Point(16, 850)", "New-Etiquette '' 16 894 400 22", "New-Object System.Drawing.Point(16, 918)", "New-Object System.Drawing.Size(768, 104)", "New-Object System.Drawing.Point(0, 1034)",
-                                     "New-Object System.Drawing.Point(190, 614)", "New-Object System.Drawing.Point(16, 670)", "New-Etiquette '' 400 678 200 16", "New-Object System.Drawing.Size(768, 306)", "New-Object System.Drawing.Point(16, 160)")), ""))
-cas.append(("code : la fenêtre ne dépasse pas l'écran (elle défile, AutoScroll) : Get-TailleClient", "AutoScroll = $true" in src_a and "Get-TailleClient -Contenu (1034 + $pied)" in src_a and "WorkingArea" in F.get("Get-TailleClient", ""), ""))
+    "Set-CleTexte $script:CaseBg 'bg_case'", "Set-CleTexte $script:RadioBgBleue 'bg_bleue'", "Set-CleTexte $script:RadioBgRouge 'bg_rouge'", "$script:CadreBg.Location = New-Object System.Drawing.Point(16, 734)")), ""))
+cas.append(("code : les boutons d'action, le résultat et le pied descendent d'un bloc de 140 px, sans que rien d'autre ne bouge ni ne rétrécisse (rangée de la mise à jour 614 à 698 : la liste à 614, la case du pilotage du serveur à 644 (1.9.0), celle de l'arrêt de la machine à 666 (1.14.0), les boutons 692 ; cadre 734, boutons 872, résultat 916 et 940 de 104 de haut, pied 1056)",
+            all(x in src_a for x in ("New-Object System.Drawing.Point(16, 872)", "New-Etiquette '' 16 916 400 22", "New-Object System.Drawing.Point(16, 940)", "New-Object System.Drawing.Size(768, 104)", "New-Object System.Drawing.Point(0, 1056)",
+                                     "New-Object System.Drawing.Point(190, 614)", "New-Object System.Drawing.Point(16, 692)", "New-Etiquette '' 400 700 200 16", "New-Object System.Drawing.Size(768, 306)", "New-Object System.Drawing.Point(16, 160)")), ""))
+cas.append(("code : la fenêtre ne dépasse pas l'écran (elle défile, AutoScroll) : Get-TailleClient", "AutoScroll = $true" in src_a and "Get-TailleClient -Contenu (1056 + $pied)" in src_a and "WorkingArea" in F.get("Get-TailleClient", ""), ""))
 cas.append(("code : « Essayer la lecture » n'envoie jamais (ni Send-Calque, ni Invoke-Calque) et ne garde ni le JSON ni la sortie de psql", "Send-Calque" not in src_a + src_n and "Invoke-Calque" not in src_a + src_n
             and "$lec.Json" not in src_n and "WriteAllText" not in ASTS["noyau.ps1"]["textes"].get("Invoke-EssaiLectureBg", ""), ""))
 cles_bg = sorted(set(re.findall(r"'(bg_[a-z_]+)'", src_a + src_n)) - {"bg_actif", "bg_dossier", "bg_coalition", "bg_psql"})

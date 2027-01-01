@@ -1,5 +1,5 @@
 <#
-readyroom_diagnostic.ps1 -- v1.13.0 -- 27 decembre 2026
+readyroom_diagnostic.ps1 -- v1.14.0 -- 31 decembre 2026
 Le rapport de diagnostic de l'agent : un texte que la Ready Room demande (ordre "diagnostic") ou que l'assistant envoie et garde dans son fichier.
 Charge par '.' (dot-source) seulement quand il sert : par le canal d'ordres (readyroom_ordres.ps1) et par l'assistant. Ce fichier ne s'execute pas seul.
 Lecture seule : il n'ecrit rien, et n'a pas de code reseau (l'envoi passe par Invoke-OrdresRequete).
@@ -429,7 +429,7 @@ function Add-DiagReglages {
     $jeton = 'no'
     if ((Get-DiagValeur $Reglages.Objet 'jeton').Length -gt 0) { $jeton = 'yes' }
     Add-DiagLigne $Bloc ('token set: ' + $jeton)
-    $connues = @('adresse', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s', 'maj_mode', 'maj_pilotage', 'ordres', 'etat', 'pilotage_serveur', 'bg_actif', 'bg_dossier', 'bg_coalition', 'bg_psql')
+    $connues = @('adresse', 'dossier', 'saved_games', 'purge_jours', 'stable_min', 'borne_extinction_s', 'maj_mode', 'maj_pilotage', 'ordres', 'etat', 'pilotage_serveur', 'arret_machine', 'bg_actif', 'bg_dossier', 'bg_coalition', 'bg_psql')
     foreach ($cle in $connues) {
         $p = $Reglages.Objet.PSObject.Properties[$cle]
         $v = '(not set)'

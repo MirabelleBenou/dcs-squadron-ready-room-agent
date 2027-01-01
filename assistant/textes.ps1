@@ -1,4 +1,4 @@
-﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.13.0 -- 27 décembre 2026
+﻿# textes.ps1 -- les textes de l'assistant de l'agent Ready Room -- v1.14.0 -- 31 décembre 2026
 # Deux tables de memes cles : fr et en. Charge par '.' (dot-source). Fichier en UTF-8 avec BOM (accents).
 # Les libelles de la fenetre (titre ... case_envoi) sont ceux du cadrage, au mot pres ; les autres sont courts, au vouvoiement.
 
@@ -54,6 +54,8 @@ function Get-TablesTextes {
         maj_mode_automatique = "automatique"
         maj_case_pilotage = "Mises à jour décidées par la Ready Room"
         pilotage_serveur_case = "Piloter le serveur depuis la Ready Room"
+        arret_machine_case = "Arrêter la machine depuis la Ready Room"
+        arret_machine_aide = "Ferme DCS, envoie les enregistrements, puis éteint Windows. Les autres programmes ouverts se ferment sans enregistrer. Réservé aux administrateurs, chefs d'escadrille et adjoints."
         pilotage_serveur_aide = "Missions : charger, relancer, pause, reprise, arrêt, pause automatique, dépôt et suppression. Un préavis s'affiche aux joueurs. DCS (démarrer, arrêter) arrivera avec une prochaine version."
         mettre_a_jour = "Mettre à jour"
         revenir = "Revenir à la version précédente"
@@ -83,6 +85,7 @@ function Get-TablesTextes {
         fait_ordres = "Commandes de la Ready Room : {0}"
         fait_etat = "État du serveur transmis : {0}"
         fait_pilotage_serveur = "Pilotage du serveur : {0}"
+        fait_arret_machine = "Arrêt de la machine : {0}"
         fait_maj_appel = "Dernier appel de la version : {0}"
         fait_maj_designee = "Version désignée par la Ready Room : {0}"
         maj_code_telechargement = "Le téléchargement a échoué."
@@ -489,6 +492,8 @@ function Get-TablesTextes {
         maj_mode_automatique = "automatic"
         maj_case_pilotage = "Updates decided by the Ready Room"
         pilotage_serveur_case = "Control the server from the Ready Room"
+        arret_machine_case = "Shut down the machine from the Ready Room"
+        arret_machine_aide = "Closes DCS, sends the recordings, then shuts Windows down. Other open programs close without saving. For administrators, flight leaders and their deputies only."
         pilotage_serveur_aide = "Missions: load, restart, pause, resume, stop, auto-pause, upload and delete. Players see a notice. DCS (start, stop) will come with a later version."
         mettre_a_jour = "Update"
         revenir = "Go back to the previous version"
@@ -518,6 +523,7 @@ function Get-TablesTextes {
         fait_ordres = "Ready Room commands: {0}"
         fait_etat = "Server state sent: {0}"
         fait_pilotage_serveur = "Server control: {0}"
+        fait_arret_machine = "Machine shutdown: {0}"
         fait_maj_appel = "Last version call: {0}"
         fait_maj_designee = "Version designated by the Ready Room: {0}"
         maj_code_telechargement = "The download failed."

@@ -375,7 +375,7 @@ do
   w.arreter()
   w.passer(25)
   local c = vie()
-  porte("vie.txt : reecrit toutes les 10 s, mission ou non", a[1] == "RRVIE" and a[4]:match("^1%.13%.%d+$") and a[5] == "fin" and b[3] > a[3] and c[3] >= iso(w.t - 10), c[3])
+  porte("vie.txt : reecrit toutes les 10 s, mission ou non", a[1] == "RRVIE" and a[4]:match("^1%.14%.%d+$") and a[5] == "fin" and b[3] > a[3] and c[3] >= iso(w.t - 10), c[3])
 end
 do
   local w = monde()
@@ -1533,7 +1533,7 @@ do
   w.passer(3)
   local x = relance(w, { avant = function(m)
     local f = m.dir .. "/Scripts/ReadyRoom/readyroom_agent_noyau.lua"
-    ecrire(f, (lire(f):gsub('RR_VERSION = "1%.13%.0"', 'RR_VERSION = "1.13.0-a"')))
+    ecrire(f, (lire(f):gsub('RR_VERSION = "1%.14%.0"', 'RR_VERSION = "1.14.0-a"')))
   end })
   local avant = appels_liste(x)
   x.liste[#x.liste] = x.dir .. "/miz/Tiers.miz"
@@ -1684,6 +1684,257 @@ do
   retirer(w, "r", w.liste[2])
   w.passer(3)
   porte("le detail du hook pour un retrait est neutre", w.dit() == "r fait retirée de la liste", w.dit())
+end
+
+-- ------------------------------------------------------------------ l'arret de la machine (1.14.0), cote hook : machine.txt
+do
+local TEXTE = "Arrêt de la machine"
+local function maintenant(w) return math.floor(w.t + 1e-6) end
+local function machine(w, etape, o)          -- machine.txt comme la tache la pose
+  o = o or {}
+  local instant = maintenant(w) - (o.age or 0)
+  local l = table.concat({ "RRMACHINE", "1", etape, iso(instant), iso(instant + (o.dans or 0)), o.texte or TEXTE, "fin" }, TAB) .. "\n"
+  ecrire(w.cmd .. "/machine.tmp", l)
+  os.remove(w.cmd .. "/machine.txt")
+  os.rename(w.cmd .. "/machine.tmp", w.cmd .. "/machine.txt")
+  return l
+end
+local function dits(w)          -- les temps restants annonces, dans l'ordre, chat et ecran d'accord
+  local c, e = {}, {}
+  for _, m in ipairs(w.chat) do c[#c + 1] = m.m:match("(%d+:%d%d)$") end
+  for _, m in ipairs(w.ecran) do e[#e + 1] = m.m:match("(%d+:%d%d)$") end
+  local a, b = table.concat(c, " "), table.concat(e, " ")
+  if a ~= b then return "chat " .. a .. " / ecran " .. b end
+  return a
+end
+local function fermetures(w) return (w.appels.stop_game or 0) .. "/" .. (w.appels.exitProcess or 0) end
+local function journal(w, motif)
+  local n = 0
+  for _, l in ipairs(w.lignes) do if l:find(motif, 1, true) then n = n + 1 end end
+  return n
+end
+local function avec_joueur(o)
+  local w = monde(o)
+  w.joueurs = { 2 }
+  return w
+end
+
+do
+  local w = avec_joueur()
+  machine(w, "preavis", { dans = 300 })
+  w.passer(1.2)
+  local a = dits(w)
+  local texte = w.chat[1] and w.chat[1].m or ""
+  w.passer(310)
+  porte("preavis de 5 min : annonce a la lecture, a 1:00 et a 0:10, rien d'autre ne bouge", a:match("^[45]:%d%d$") and dits(w) == a .. " 1:00 0:10"
+    and texte:sub(1, #TEXTE) == TEXTE and fermetures(w) == "0/0" and w.gestes() == 0 and w.existe("machine.txt"), dits(w) .. " ; " .. fermetures(w))
+end
+do
+  local w = avec_joueur()
+  machine(w, "preavis", { dans = 60 })
+  w.passer(70)
+  porte("preavis de 60 s : la lecture puis 0:10, sans second 1:00", dits(w) == "1:00 0:10", dits(w))
+end
+do
+  local w = monde()
+  machine(w, "preavis", { dans = 300 })
+  w.passer(100)
+  local vide = #w.chat
+  w.joueurs = { 2 }
+  w.passer(2)
+  local arrive = dits(w)
+  w.joueurs = { 2, 3 }
+  w.passer(5)
+  local second = dits(w)
+  w.joueurs = {}
+  w.passer(3)
+  w.joueurs = { 4 }
+  w.passer(2)
+  porte("preavis, instance vide : rien ; un joueur arrive : annonce ; un second : rien ; revenu vide puis habite : annonce", vide == 0 and arrive:match("^3:%d%d$")
+    and second == arrive and dits(w):match("^3:%d%d 3:%d%d$"), vide .. " ; " .. dits(w))
+  w.passer(200)
+  porte("apres une arrivee, 1:00 et 0:10 suivent", dits(w):match("^3:%d%d 3:%d%d 1:00 0:10$"), dits(w))
+end
+do
+  local w = monde()
+  machine(w, "preavis", { dans = 120 })
+  w.passer(130)
+  porte("preavis sans personne : aucune annonce aux seuils non plus", dits(w) == "", dits(w))
+end
+do
+  local w = avec_joueur()
+  machine(w, "preavis", { dans = 300 })
+  w.passer(100)
+  w.arreter()
+  w.demarrer(w.liste[2])          -- le noyau est relu
+  w.passer(2)
+  local a = dits(w)
+  w.passer(210)
+  porte("changement de mission pendant le preavis : le noyau relu reprend (annonce, puis 1:00 et 0:10)", a:match("^[45]:%d%d 3:%d%d$")
+    and dits(w) == a .. " 1:00 0:10" and fermetures(w) == "0/0", dits(w))
+end
+do
+  local w = avec_joueur()
+  w.ordre({ id = "c1", type = "mission-charger", mission = w.id(w.liste[2]), preavis = 30, texte = "Changement" })
+  w.passer(2)
+  local avant = lire(w.cmd .. "/pris.txt")
+  machine(w, "preavis", { dans = 300 })
+  w.passer(3)
+  local pendant = lire(w.cmd .. "/pris.txt")
+  w.passer(32)
+  porte("un ordre de mission en preavis ne bouge pas", avant ~= nil and pendant == avant and w.dit() == "c1 fait mission chargée", w.dit())
+end
+do
+  local w = avec_joueur()
+  machine(w, "preavis", { dans = 300 })
+  w.passer(3)
+  os.remove(w.cmd .. "/machine.txt")          -- annule : la tache efface
+  w.passer(300)
+  porte("machine.txt efface : plus aucune annonce", #w.chat == 1 and fermetures(w) == "0/0", dits(w))
+end
+
+local function rrlog(w)
+  local p = io.popen("cat '" .. w.dir .. "'/Logs/ReadyRoom/*.rrlog 2>/dev/null")
+  local t = p:read("*a")
+  p:close()
+  return t
+end
+local function lignes_F(t) return select(2, ("\n" .. t):gsub("\nF\t[^\n]*\tfin\t", "")) end
+local function enregistre()          -- un monde dont l'enregistreur ecrit ; a la fermeture, le .rrlog est releve
+  local w = monde({ mission = false, avant = function(m)
+    ecrire(m.dir .. "/Scripts/ReadyRoom/readyroom_agent_reglages.lua", "return { MODE = \"complet\" }\n")
+  end })
+  w.a_la_fermeture = function() w.F_a_la_fermeture = lignes_F(rrlog(w)) end
+  w.demarrer(w.liste[1])
+  w.passer(3)
+  return w
+end
+
+do
+  local w = enregistre()
+  machine(w, "fermer")
+  w.passer(5)
+  porte("fermer, mission en cours : stop_game, puis exitProcess a la fin de mission, ligne F ecrite avant", fermetures(w) == "1/1" and w.F_a_la_fermeture == 1
+    and lignes_F(rrlog(w)) == 1 and w.cours == nil and not w.existe("machine.txt") and not w.existe("machine.vu"), fermetures(w) .. " ; F " .. tostring(w.F_a_la_fermeture))
+  w.passer(30)
+  porte("fermer : une seule fois, meme 30 s apres", fermetures(w) == "1/1", fermetures(w))
+end
+do
+  local w = enregistre()
+  w.stop_sourd = true
+  machine(w, "fermer")
+  w.passer(14.5)
+  local tot = fermetures(w)
+  w.passer(3)
+  porte("fermer, sans onSimulationStop : exitProcess 15 s apres, ligne F ecrite avant", tot == "1/0" and fermetures(w) == "1/1" and w.F_a_la_fermeture == 1,
+    tot .. " puis " .. fermetures(w) .. " ; F " .. tostring(w.F_a_la_fermeture))
+  w.passer(30)
+  porte("fermer sans fin de mission : une seule fois", fermetures(w) == "1/1", fermetures(w))
+end
+do
+  local w = enregistre()
+  w.stop_sourd = true
+  machine(w, "fermer")
+  w.passer(3)
+  fermer(w)          -- la case se decoche : ce qui est lance va au bout
+  w.passer(15)
+  porte("case decochee apres le geste : la fermeture va au bout", fermetures(w) == "1/1", fermetures(w))
+end
+do
+  local w = monde()
+  w.arreter()
+  w.passer(3)
+  machine(w, "fermer")
+  w.passer(1.2)
+  local a = fermetures(w)
+  w.passer(30)
+  porte("fermer, sans mission : exitProcess aussitot, une seule fois", a == "0/1" and fermetures(w) == "0/1" and not w.existe("machine.txt"), a .. " puis " .. fermetures(w))
+end
+do
+  local w = monde()
+  w.arreter()
+  w.passer(3)
+  local l = machine(w, "fermer")
+  w.passer(3)
+  ecrire(w.cmd .. "/machine.txt", l)
+  w.passer(3)
+  porte("le meme fermer reecrit : pas rejoue", fermetures(w) == "0/1", fermetures(w))
+end
+for _, c in ipairs({ { 91, "0/0" }, { 89, "1/1" }, { 3600, "0/0" }, { -60, "0/0" } }) do
+  local w = monde()
+  machine(w, "fermer", { age = c[1] })
+  w.passer(3)
+  porte("fermer vieux de " .. c[1] .. " s : " .. (c[2] == "0/0" and "rien" or "joue"), fermetures(w) == c[2] and w.erreurs() == 0, fermetures(w))
+end
+do
+  local w = monde({ mission = false, avant = function(m) ecrire(m.cmd .. "/machine.txt", table.concat({ "RRMACHINE", "1", "fermer", iso(-91), iso(-91), "", "fin" }, TAB) .. "\n") end })
+  w.passer(5)
+  local x = monde({ mission = false })
+  porte("au demarrage de DCS, un fermer de plus de 90 s ne fait rien", fermetures(w) == "0/0" and fermetures(x) == "0/0" and w.existe("machine.txt"), fermetures(w))
+end
+for _, l in ipairs({ "RRMACHINE\t1\tfermer\tfin\n", "RRMACHINE\t2\tfermer\t" .. iso(2) .. "\t" .. iso(2) .. "\t\tfin\n", "RRMACHINE\t1\teteindre\t" .. iso(2) .. "\t" .. iso(2) .. "\t\tfin\n",
+                     "RRMACHINE\t1\tfermer\thier\t\t\tfin\n", "RRMACHINE\t1\tpreavis\t" .. iso(2) .. "\tdemain\tx\tfin\n", "" }) do
+  local w = avec_joueur()
+  ecrire(w.cmd .. "/machine.txt", l)
+  w.passer(3)
+  porte("machine.txt hors forme : ignore (" .. l:gsub("[\t\n]+", " "):sub(1, 40) .. ")", fermetures(w) == "0/0" and #w.chat == 0 and journal(w, "arret de la machine") == 0, fermetures(w))
+end
+for _, c in ipairs({ { "preavis", { dans = 120 } }, { "fermer", {} } }) do
+  local w = avec_joueur()
+  fermer(w)
+  machine(w, c[1], c[2])
+  w.passer(5)
+  porte("case decochee (ferme.txt) : " .. c[1] .. " ignore", fermetures(w) == "0/0" and #w.chat == 0 and w.existe("machine.txt"), fermetures(w) .. " ; " .. #w.chat)
+end
+do
+  local w = enregistre()
+  w.HE.DCS.exitProcess = nil
+  machine(w, "fermer")
+  w.passer(30)
+  porte("exitProcess absent, mission en cours : mission arretee (ligne F), une ligne a dcs.log, DCS reste", fermetures(w) == "1/0" and lignes_F(rrlog(w)) == 1
+    and journal(w, "exitProcess absent") == 1, fermetures(w) .. " ; " .. journal(w, "exitProcess absent"))
+end
+do
+  local w = monde()
+  w.arreter()
+  w.HE.DCS.exitProcess = nil
+  machine(w, "fermer")
+  w.passer(30)
+  porte("exitProcess absent, sans mission : une ligne a dcs.log", fermetures(w) == "0/0" and journal(w, "exitProcess absent") == 1, journal(w, "exitProcess absent"))
+end
+do
+  local w = enregistre()
+  w.HE.net.stop_game = nil
+  machine(w, "fermer")
+  w.passer(30)
+  porte("stop_game absent, mission en cours : une ligne a dcs.log, rien d'autre", fermetures(w) == "0/0" and journal(w, "net.stop_game absent") == 1 and w.cours == w.liste[1],
+    fermetures(w) .. " ; " .. journal(w, "net.stop_game absent"))
+end
+do
+  local w = monde()
+  w.arreter()
+  w.HE.DCS.exitProcess = function() error("refus (doublure)") end
+  machine(w, "fermer")
+  w.passer(30)
+  porte("exitProcess en erreur : une ligne a dcs.log, le pilotage continue", journal(w, "arret de la machine en erreur") == 1 and w.existe("vie.txt"), journal(w, "arret de la machine en erreur"))
+end
+do
+  local w = monde()
+  machine(w, "preavis", { dans = 120 })
+  w.passer(3)
+  local avec = w.appels.get_player_list or 0
+  os.remove(w.cmd .. "/machine.txt")
+  w.passer(1)
+  local a = w.appels.get_player_list or 0
+  local x = monde()
+  x.passer(4)
+  local b = w.appels.get_player_list or 0
+  w.passer(10)
+  local y = x.appels.get_player_list or 0
+  x.passer(10)
+  porte("sans machine.txt : pas un appel a DCS de plus qu'un monde qui n'en a jamais eu", avec > 0 and (w.appels.get_player_list or 0) - b == (x.appels.get_player_list or 0) - y
+    and fermetures(w) == "0/0" and (w.appels.dostring_in or 0) <= (x.appels.dostring_in or 0) + 1, (w.appels.get_player_list or 0) - b .. " = " .. (x.appels.get_player_list or 0) - y)
+end
 end
 
 print(string.format("\n%d porte(s) OK, %d ecart(s).", nb_ok, nb_ko))

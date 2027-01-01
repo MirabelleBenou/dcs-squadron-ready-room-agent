@@ -369,7 +369,8 @@ nb_send_env = TXT_ENV.count(".SendAsync(")
 charge = TXT_ENV.count(". (Join-Path $script:DossierScript 'readyroom_ordres.ps1')")
 corps_etape = A_ENV["textes"].get("Invoke-EtapeOrdres", "")
 garde_etape = ("-not $Cfg.Ordres" in corps_etape) and ("-ne 'periodique'" in corps_etape) and corps_etape.index("-not $Cfg.Ordres") < corps_etape.index("readyroom_ordres.ps1")
-appel_apres_maj = re.search(r"Invoke-EtapeMaj -Cfg \$cfg\s+Invoke-EtapeOrdres -Cfg \$cfg\s+\}", TXT_ENV) is not None
+# depuis la 1.14.0, calque et mise a jour sont sautes pendant un arret de la machine, et la suite de l'arret vient apres le canal
+appel_apres_maj = re.search(r"Invoke-EtapeMaj -Cfg \$cfg\s+\}\s+Invoke-EtapeOrdres -Cfg \$cfg\s+if \(\$script:ArretDispo\) \{ Invoke-ArretSuite \}\s+\}", TXT_ENV) is not None
 ok = not hors and not trouve and nb_send_ord == 1 and nb_send_env == 1 and charge == 1 and garde_etape and appel_apres_maj
 ajoute("ordres : interdits et chargement", "aucune commande hors liste blanche (ses fonctions, Get-ErreurInterne, Invoke-Passe, Invoke-MajSurPasse, Get-RacineSavedGames, Get-DiagRapport du module du diagnostic (1.10.0), Join-Path pour le charger, et quatre commandes de base) ; ni Invoke-Expression, ni téléchargement, ni élévation ; aucune écriture de fichier hors du bloc des ordres gardés (1.11.0), qui n'écrit que readyroom_envoi.ordres ; un seul appel réseau (SendAsync) dans le module et un seul dans le script d'envoi ; le script ne charge le module que par un point-source, dans Invoke-EtapeOrdres, après le test de la case et du mode périodique, et l'appelle dans le passage périodique après Invoke-EtapeMaj",
        f"commandes hors liste : {hors or 'aucune'} ; motifs interdits : {trouve or 'aucun'} ; SendAsync : module {nb_send_ord}, envoi {nb_send_env} ; points-sources : {charge} ; chargé après le test de la case et du mode : {garde_etape} ; appelé après la mise à jour : {appel_apres_maj}", ok)

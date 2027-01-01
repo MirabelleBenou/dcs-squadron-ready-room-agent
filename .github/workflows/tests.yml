@@ -25,15 +25,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        bench: [agent, envoi, maj, calque, ordres, etat, assistant]
+        bench: [agent, envoi, maj, calque, ordres, etat, assistant, depot, arret-1, arret-2]
     env:
       PWSH: pwsh
     steps:
       - uses: actions/checkout@v4
 
-      # Lua 5.1: only the agent bench runs the Lua agent.
+      # Lua 5.1: the agent bench, the depot and the shutdown gates run the Lua agent.
       - name: Install Lua 5.1
-        if: matrix.bench == 'agent'
+        if: matrix.bench == 'agent' || matrix.bench == 'depot' || startsWith(matrix.bench, 'arret-')
         run: |
           sudo apt-get update
           sudo apt-get install -y lua5.1
@@ -55,12 +55,22 @@ jobs:
       - name: Versions
         run: |
           python3 --version
-          if [ "${{ matrix.bench }}" = agent ]; then lua5.1 -v; fi
+          case "${{ matrix.bench }}" in agent|depot|arret-*) lua5.1 -v ;; esac
           pwsh --version
 
+      # portes_pilotage.py is too long for one entry: the agent bench plays its first
+      # gates, depot the following ones, and arret-1 and arret-2 share the shutdown gates.
       - name: Agent bench
         if: matrix.bench == 'agent'
+        env:
+          RR_GROUPE: pilotage
         run: bash banc/lancer_banc.sh
+
+      - name: Pilot gates (${{ matrix.bench }})
+        if: matrix.bench == 'depot' || startsWith(matrix.bench, 'arret-')
+        env:
+          RR_GROUPE: ${{ matrix.bench }}
+        run: python3 -B banc/envoi/portes_pilotage.py
 
       - name: Tools tests (branch cleanup)
         if: matrix.bench == 'agent'

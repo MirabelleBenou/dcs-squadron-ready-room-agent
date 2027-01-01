@@ -3,6 +3,9 @@
 temps reel : banc/pilotage_reel.lua) de l'autre cote du dossier commande. Les durees sont ramenees a quelques secondes dans les copies des modules.
 
 Usage : python3 -B portes_pilotage.py          (PWSH = chemin de pwsh, par defaut `pwsh` ; lua5.1 dans le PATH)
+RR_GROUPE (la CI) : hors portes_arret_*, `pilotage` (avant porte_depot_module) ou `depot` (de porte_depot_module a la fin) ; `arret-1` ou `arret-2` (les portes_arret_*,
+une sur deux) ; absente, tout se joue.
+RR_PORTES (la mise au point) : seulement ces noms de portes, separes par des virgules ; se cumule avec RR_GROUPE.
 Code de sortie : 1 s'il reste au moins un ecart.
 """
 import datetime
@@ -1735,16 +1738,1102 @@ def porte_liste_relue():
     m.arreter()
 
 
+# ------------------------------------------------------------------ l'arret de la machine (1.14.0) : Windows, le droit, les processus, l'arret et l'horloge sont doubles
+ARRET = {"FermetureS": 8, "LibereS": 2, "FaitS": 4, "EnvoiS": 6}
+COURT_ARRET = {"FinS": 8, "ReseauFinS": 10, "PostFinS": 14, "DelaiGetS": 3, "MajMaxS": 4}
+PREAVIS_T = "pr\u00e9avis"
+FAIT_T = "arr\u00eat de Windows demand\u00e9"
+REFUS_T = "refus\u00e9 sur le serveur"
+TARD_T = "trop tard : redemander"
+RIEN_T = "rien \u00e0 annuler"
+ANNULE_T = "annul\u00e9"
+EPOQUE = 62135596800.0          # les secondes de l'an 1 a 1970 : les Ticks de .NET
+
+# un DCS de doublure : il tient dcs.log (le verrou suit le programme qu'il devient), et il a un numero de processus
+TENEUR = """import fcntl, os, sys, time
+f = open(sys.argv[1], 'ab')
+fcntl.flock(f, fcntl.LOCK_EX)
+os.set_inheritable(f.fileno(), True)
+if len(sys.argv) > 2:
+    os.execvp(sys.argv[2], sys.argv[2:])
+time.sleep(200)
+"""
+
+DOUBLES_ARRET = r"""
+# ---- les doublures du banc : rien n'arrete ni n'interroge la machine du banc
+$script:BancDir = '@BANC@'
+function Test-ArretWindows { return (-not [System.IO.File]::Exists($script:BancDir + '/pas_windows')) }
+function Get-ArretHorloge {
+    $u = 0.0
+    $c = 0.0
+    if ([System.IO.File]::Exists($script:BancDir + '/horloge')) {
+        $p = [System.IO.File]::ReadAllText($script:BancDir + '/horloge').Split(' ')
+        $u = [double]$p[0]
+        $c = [double]$p[1]
+    }
+    return [pscustomobject]@{ Utc = [DateTime]::UtcNow.AddSeconds($u); Compteur = ([double][System.Diagnostics.Stopwatch]::GetTimestamp() / [double][System.Diagnostics.Stopwatch]::Frequency) + $c }
+}
+function Invoke-ArretWhoami {
+    $f = $script:BancDir + '/whoami'
+    if (-not [System.IO.File]::Exists($f)) { return 'SeShutdownPrivilege           Shut down the system           Disabled' }
+    $t = [System.IO.File]::ReadAllText($f)
+    if ($t -ceq 'ILLISIBLE') { throw 'whoami illisible' }
+    return $t
+}
+function Get-ArretProcessus {
+    $f = $script:BancDir + '/procs.json'
+    if (-not [System.IO.File]::Exists($f)) { return }
+    foreach ($p in (ConvertFrom-Json ([System.IO.File]::ReadAllText($f)))) {
+        $s = '/proc/' + $p.Id + '/stat'
+        if (-not [System.IO.File]::Exists($s)) { continue }
+        $t = [System.IO.File]::ReadAllText($s)
+        if ($t.Substring($t.LastIndexOf(')') + 2, 1) -ceq 'Z') { continue }
+        [pscustomobject]@{ Id = [int]$p.Id; Ligne = $p.Ligne }
+    }
+}
+function Stop-ArretProcessus {
+    param([int]$Id)
+    [System.IO.File]::AppendAllText($script:BancDir + '/tues', "$Id`n")
+    [System.Diagnostics.Process]::GetProcessById($Id).Kill()
+    return $true
+}
+function Invoke-ArretExtinction {
+    $etape = '-'
+    $n = Get-ArretChemin
+    if ([System.IO.File]::Exists($n)) { $etape = [System.IO.File]::ReadAllText($n).Split([char]9)[3] }
+    [System.IO.File]::AppendAllText($script:BancDir + '/arrets', "$etape`n")
+    if ([System.IO.File]::Exists($script:BancDir + '/lent')) { Start-Sleep -Seconds 20 }
+    $f = $script:BancDir + '/code'
+    if ([System.IO.File]::Exists($f)) { return [int][System.IO.File]::ReadAllText($f) }
+    return 0
+}
+"""
+
+
+class Arret(Monde):
+    def __init__(self, instances=("DCS.a",), arret=True, canal=None, regl=None, cfg=None, **kw):
+        c = dict(cfg or {})
+        if arret is not None:
+            c["arret_machine"] = arret
+        super().__init__(instances=instances, canal=dict(COURT_ARRET, **(canal or {})), cfg=c, **kw)
+        self.banc = os.path.join(self.racine, "banc")
+        os.makedirs(self.banc)
+        ecrire(os.path.join(self.dir_envoi, "readyroom_arret.ps1"), reduit("readyroom_arret.ps1", "Arret", dict(ARRET, **(regl or {}))) + DOUBLES_ARRET.replace("@BANC@", self.banc).encode("ascii"))
+        self.procs = {}
+
+    def poser(self, nom, contenu=""):
+        ecrire(os.path.join(self.banc, nom), str(contenu).encode("utf-8"))
+
+    def oter(self, nom):
+        f = os.path.join(self.banc, nom)
+        if os.path.exists(f):
+            os.remove(f)
+
+    def lignes_de(self, nom):
+        f = os.path.join(self.banc, nom)
+        return open(f, encoding="utf-8").read().split() if os.path.exists(f) else []
+
+    def arrets(self):
+        return self.lignes_de("arrets")
+
+    def tues(self):
+        return [int(x) for x in self.lignes_de("tues")]
+
+    def noter_procs(self):
+        self.poser("procs.json", json.dumps([{"Id": i, "Ligne": l} for i, l in self.procs.items()]))
+
+    def faux_dcs(self, inst="DCS.a", joueurs=0, ligne="w", hook=True, mode=""):
+        """Un DCS de ce banc : un processus qui tient dcs.log ; avec son hook (le vrai, en temps reel) ou muet. ligne="w" : "DCS_server.exe -w <instance>"."""
+        os.makedirs(self.cmd(inst), exist_ok=True)
+        os.makedirs(self.chemin(inst, "Logs", "ReadyRoom", "etat"), exist_ok=True)
+        ecrire(self.chemin(inst, "banc.txt"), ("joueurs %d %s" % (joueurs, mode)).encode())
+        for f in (self.cmd(inst, "vie.txt"), self.chemin(inst, "Logs", "ReadyRoom", "etat", "etat.txt")):
+            if hook and os.path.exists(f):
+                os.remove(f)
+        suite = ["lua5.1", os.path.join(BANC, "pilotage_reel.lua"), os.path.join(RACINE, "readyroom_agent.lua"), self.chemin(inst)] if hook else []
+        p = subprocess.Popen([sys.executable, "-I", "-c", TENEUR, self.chemin(inst, "Logs", "dcs.log")] + suite, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        PROCS.append(p)
+        self.hooks[inst] = p
+        if hook:
+            assert attendre(lambda: os.path.exists(self.cmd(inst, "vie.txt")) and os.path.exists(self.chemin(inst, "Logs", "ReadyRoom", "etat", "etat.txt"))), "le hook ne demarre pas"
+        else:
+            assert attendre(lambda: tenu(self.chemin(inst, "Logs", "dcs.log"))), "dcs.log libre"
+        if ligne == "w":
+            ligne = '"C:\\DCS World\\bin\\DCS_server.exe" -w %s' % inst
+        self.procs[p.pid] = ligne
+        self.noter_procs()
+        return p
+
+    def joueurs(self, inst, n, mode=""):
+        ecrire(self.chemin(inst, "banc.txt"), ("joueurs %d %s" % (n, mode)).encode())
+
+    def vivant(self, inst="DCS.a"):
+        return self.hooks[inst].poll() is None
+
+    def fichier_note(self):
+        return os.path.join(self.dir_envoi, "readyroom_envoi.arret")
+
+    def note(self):
+        f = self.fichier_note()
+        try:
+            return open(f, encoding="utf-8").read().rstrip("\n").split("\t")
+        except OSError:
+            return None
+
+    def poser_note(self, etape, relais="0", ident="n1", age=0, boot=0.0, compteur=0.0, preavis=60, fin=60, recu=None, instances=()):
+        """L'ordre note, comme un passage l'a laisse : age du signe de vie (s), ecart de l'instant de demarrage, avance du compteur note."""
+        mono = time.clock_gettime(time.CLOCK_MONOTONIC)
+        champs = ["RRARRET", "1", ident, etape, iso(fin), "", "%.3f" % (mono - age + compteur), "%.3f" % (time.time() + EPOQUE - mono + boot), iso(-age), str(preavis),
+                  iso(-(age if recu is None else recu)), "%.3f" % (mono - (age if recu is None else recu)), relais, "|".join(instances), "fin"]
+        ecrire(self.fichier_note(), ("\t".join(champs) + "\n").encode())
+
+    def machine_txt(self, inst="DCS.a"):
+        for n in ("machine.txt", "machine.vu"):
+            try:
+                return open(self.cmd(inst, n), encoding="utf-8").read().rstrip("\n").split("\t")
+            except OSError:
+                pass
+        return None
+
+    def restes(self):
+        r = [f for f in os.listdir(self.dir_envoi) if f.startswith("readyroom_envoi.arret")]
+        for inst in os.listdir(self.saved):
+            r += [inst + "/" + f for f in ("machine.txt", "machine.txt.tmp", "machine.vu") if os.path.exists(self.cmd(inst, f))]
+        return r
+
+    def machine(self, ident, preavis=0, texte="", **kw):
+        o = {"id": ident, "type": "machine-arreter", "emis": iso(), "preavis_s": preavis, "preavis_texte": texte}
+        o.update(kw)
+        return o
+
+    def annulation(self, ident, cible):
+        return {"id": ident, "type": "machine-annuler", "emis": iso(), "annule": cible}
+
+    def passer(self, *reponses, mode=None):
+        if reponses:
+            self.srv.poser_ordres(*[r if "statut" in r or "ordres" in r else {"ordres": [r]} for r in reponses])
+        t0 = time.monotonic()
+        self.lancer(mode)
+        self.duree = time.monotonic() - t0
+        JOURNAUX.append(self.journal() + "\n" + self.sortie)
+        return self.rc
+
+    def rrlog(self, inst, nom, fini=True):
+        f = self.chemin(inst, "Logs", "ReadyRoom", nom)
+        ecrire(f, ("J\t1\t2\tconnexion\n" + ("F\t9\tfin\n" if fini else "")).encode())
+        return f
+
+    def journal_machine(self):
+        return [l.split("\t", 3)[3] for l in self.journal().splitlines() if "\tmachine\t" in l]
+
+
+def tenu(chemin):
+    with open(chemin, "ab") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+
+
+def intact(m, inst="DCS.a"):
+    """Rien n'a bouge : ni arret, ni processus termine, ni machine.txt, ni ordre note, et DCS tourne."""
+    return not m.arrets() and not m.tues() and not m.restes() and (inst not in m.hooks or m.vivant(inst))
+
+
+def porte_arret_module():
+    f = os.path.join(ENVOI, "readyroom_arret.ps1")
+    r = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", os.path.join(ici, "analyse_ast.ps1"), f], capture_output=True, timeout=120)
+    A = json.loads(r.stdout.decode("utf-8"))
+    T = lire(f)
+    ps7 = {"TernaryExpressionAst", "PipelineChainAst", "NullConditionalMemberAccessAst", "NullConditionalIndexExpressionAst", "QuestionQuestion", "QuestionDot", "AndAnd", "OrOr", "Question"}
+    mauvais = sorted(ps7 & (set(A["types"]) | set(A["jetons"])))
+    if A["erreurs"]:
+        mauvais.append("erreurs d'analyse")
+    if not all(b < 128 for b in T) or T.startswith(b"\xef\xbb\xbf") or b"\r" in T:
+        mauvais.append("ASCII, BOM ou CR")
+    for rx in (r"SendAsync", r"HttpClient", r"Invoke-WebRequest", r"Invoke-RestMethod", r"Invoke-Expression", r"Start-Process", r"Stop-Process", r"Stop-Computer", r"Restart-Computer", r"\$IsLinux", r"\$IsWindows"):
+        if re.search(rx, T.decode("ascii", "replace")):
+            mauvais.append(rx)
+    ajoute("arret : module a part, 5.1", "sans erreur d'analyse, ASCII sans BOM, rien de propre a PowerShell 7, aucun code reseau a lui", mauvais or "aucun ecart", not mauvais)
+    # shutdown.exe : une seule ligne de code de tout le produit, dans une seule fonction
+    ou = []
+    for d, _, fs in os.walk(RACINE):
+        if os.path.relpath(d, RACINE).split(os.sep)[0] in ("banc", ".git", "tools", "outils"):
+            continue
+        for n in fs:
+            if n.lower().endswith((".ps1", ".lua", ".cmd", ".bat")):
+                code = re.sub(r"(?s)<#.*?#>", "", lire(os.path.join(d, n)).decode("utf-8", "replace"))
+                ou += [(n, l.strip()) for l in code.splitlines() if re.search(r"(?i)shutdown\.exe|Stop-Computer|Restart-Computer|ExitWindowsEx|InitiateSystemShutdown", l.split("#")[0])]
+    fonction = re.search(r"(?ms)^function Invoke-ArretExtinction \{.*?^\}", T.decode("ascii"))
+    appels = len(re.findall(r"(?m)^[^#\n]*Invoke-ArretExtinction(?! \{)", T.decode("ascii")))
+    ajoute("arret : un seul endroit arrete la machine", "shutdown.exe nomme sur une seule ligne de code (dans Invoke-ArretExtinction), appelee une seule fois",
+           f"{ou} ; appels {appels}", len(ou) == 1 and ou[0][0] == "readyroom_arret.ps1" and fonction is not None and ou[0][1] in fonction.group(0) and appels == 1)
+
+
+def porte_arret_entetes():
+    mesures = []
+    for nom, kw, attendu in (("cochee", {}, "1"), ("cle absente", {"arret": None}, "0"), ("decochee", {"arret": False}, "0"), ("hors forme", {"arret": "oui"}, "0"),
+                             ("sans le pilotage", {"case": False}, "0"), ("hors Windows", {}, "0")):
+        m = Arret(**kw)
+        if nom == "hors Windows":
+            m.poser("pas_windows")
+        m.faux_dcs()
+        m.passer(m.machine("e1"))
+        h = m.srv.requetes("GET", "/api/agent/ordres")[0]["entetes"]
+        types = h.get("X-RR-Agent-Ordres")
+        mesures.append((nom, h.get("X-RR-Agent-Arret-Machine"), types.endswith(",machine-arreter,machine-annuler"), h.get("X-RR-Agent-Arret-Machine") == attendu))
+        if nom == "cochee":
+            ok_types = types == "rrlog,agent-maj,agent-version,diagnostic," + TYPES_MISSION + ",machine-arreter,machine-annuler"
+        else:
+            r = m.resultats("e1")
+            ajoute("arret : " + nom + ", un ordre recu quand meme", "« refusé sur le serveur », rien ne bouge", f"{r} ; arrets {m.arrets()} ; restes {m.restes()}",
+                   r == [("e1", "refuse", REFUS_T)] and intact(m))
+        m.arreter()
+    ajoute("arret : l'annonce au GET", "X-RR-Agent-Arret-Machine 1 et les deux types seulement case cochee, avec le pilotage, sous Windows ; 0 sinon",
+           mesures, ok_types and all(x[3] for x in mesures) and [x[2] for x in mesures] == [True, False, False, False, False, False])
+
+
+def porte_arret_refus():
+    m = Arret()
+    m.faux_dcs(joueurs=2)
+    cas = (("droit d'éteindre absent", "d1", lambda: m.poser("whoami", "SeChangeNotifyPrivilege  Enabled"), {"preavis": 60}, "droit d'\u00e9teindre absent"),
+           ("droit illisible", "d2", lambda: m.poser("whoami", "ILLISIBLE"), {"preavis": 60}, "droit d'\u00e9teindre absent"),
+           ("joueurs que l'écran n'avait pas vus", "j1", lambda: m.oter("whoami"), {"preavis": 0, "joueurs_vus": 0}, "des joueurs sont connect\u00e9s"),
+           ("ordre inconnu à annuler", "a1", lambda: None, None, RIEN_T))
+    for nom, ident, avant, kw, detail in cas:
+        avant()
+        o = m.annulation(ident, "x") if kw is None else m.machine(ident, **kw)
+        m.passer(o)
+        ajoute("arret : " + nom + "", "« " + detail + " », rien n'a bouge", f"{m.resultats(ident)} ; arrets {m.arrets()} ; restes {m.restes()} ; vivant {m.vivant()}",
+               m.resultats(ident) == [(ident, "refuse", detail)] and intact(m))
+    # un hook d'avant la 1.14.0 ne saurait pas prevenir les joueurs : le hook fige, sa vie reecrite
+    m.joueurs("DCS.a", 2, "fige")
+    time.sleep(1)
+    m.vie(version="1.13.0")
+    m.passer(m.machine("p1", preavis=60))
+    ajoute("arret : pas pret", "« pas prêt : attend la prochaine mission », rien n'a bouge", f"{m.resultats('p1')} ; restes {m.restes()}",
+           m.resultats("p1") == [("p1", "refuse", "pas pr\u00eat : attend la prochaine mission")] and intact(m))
+    m.arreter()
+    m = Arret(regl={"PriseS": -1})
+    m.faux_dcs()
+    m.passer(m.machine("t1"))
+    ajoute("arret : ordre tenu trop longtemps", "« trop tard : redemander », rien n'a bouge", f"{m.resultats('t1')} ; restes {m.restes()}",
+           m.resultats("t1") == [("t1", "refuse", TARD_T)] and intact(m))
+    m.arreter()
+
+
+def porte_arret_nominal():
+    m = Arret()
+    m.faux_dcs()
+    a, b = m.rrlog("DCS.a", "20261231_1.rrlog"), m.rrlog("DCS.a", "20261231_2.rrlog", fini=False)
+    m.passer(m.machine("m1", texte="TEXTE-DU-PREAVIS"))
+    r = m.resultats()
+    fait = [i for i, x in enumerate(m.srv.recus) if x["methode"] == "POST" and x["chemin"].endswith("/m1") and x["json"]["statut"] == "fait"]
+    apres = [(x["methode"], x["chemin"]) for x in m.srv.recus[fait[0] + 1:]] if fait else None
+    ajoute("arret : sans preavis, de bout en bout", "« en-cours » fermeture puis envoi, « fait » « arrêt de Windows demandé » ; un seul arrêt, l'étape « demande » notée avant ; DCS fermé par son hook, aucun processus terminé ; plus aucun appel après « fait »",
+           f"{m.en_cours('m1')} ; {r} ; arrets {m.arrets()} ; tues {m.tues()} ; vivant {m.vivant()} ; apres {apres} ; {m.duree:.1f} s",
+           m.en_cours("m1") == ["fermeture de DCS", "envoi des .rrlog"] and r == [("m1", "fait", FAIT_T)] and m.arrets() == ["demande"] and not m.tues()
+           and not m.vivant() and apres == [] and m.note()[3] == "demande")
+    ajoute("arret : les .rrlog partent, meme sans ligne F", "les deux envoyés par la passe de l'arrêt", [os.path.exists(a + ".envoye"), os.path.exists(b + ".envoye")],
+           os.path.exists(a + ".envoye") and os.path.exists(b + ".envoye"))
+    j = "\n".join(m.journal_machine())
+    ajoute("arret : le journal", "identifiant, étape, résultat, nombre de processus terminés ; ni nom, ni chemin, ni texte du préavis", m.journal_machine(),
+           "m1 : fermeture de DCS" in j and "processus termines 0" in j and "DCS.a" not in j and m.racine not in j and "TEXTE-DU-PREAVIS" not in m.journal())
+    n = len(m.srv.recus)
+    m.passer()
+    m.passer(mode="extinction")
+    reste = len(m.srv.recus) - n
+    ajoute("arret : le silence apres la demande", "le passage suivant et le mode extinction n'appellent rien, rien ne s'éteint de plus",
+           f"{reste} requête(s) ; arrets {m.arrets()} ; rc {m.rc}", reste == 0 and m.arrets() == ["demande"] and m.note()[3] == "demande" and m.rc == 0)
+    m.poser("horloge", "601 601")
+    m.passer()
+    ajoute("arret : dix minutes apres, la vie normale", "l'ordre noté est effacé, le canal reprend, aucun arrêt de plus",
+           f"{len(m.srv.recus) - n} requête(s) ; restes {m.restes()} ; arrets {m.arrets()}",
+           len(m.srv.requetes("GET", "/api/agent/ordres")) > 1 and len(m.srv.recus) > n and not [x for x in m.restes() if "envoi.arret" in x] and m.arrets() == ["demande"])
+    m.arreter()
+
+
+def porte_arret_preavis():
+    m = Arret(canal={"FinS": 30, "ReseauFinS": 34, "PostFinS": 40, "DelaiGetS": 3, "MajMaxS": 20}, cfg={"maj_mode": "prevenir"})
+    m.faux_dcs(joueurs=2)
+    m.srv.regler_ordres(statut=204, retard=1)
+    ecrire(os.path.join(m.dir_envoi, "readyroom_envoi.ordres"), b"")
+    p = m.lancer_async()
+    m.srv.poser_ordres({"ordres": [m.machine("pv", preavis=10, texte="Maintenance")]})
+    assert attendre(lambda: m.en_cours("pv"), 25), "pas de preavis"
+    t0 = time.monotonic()
+    mt = m.machine_txt()
+    m.srv.poser_ordres({"ordres": [m.machine("pv", preavis=10)]}, {"ordres": [m.machine("pv2", preavis=0), {"id": "rr1", "type": "rrlog", "emis": iso()}, m.ordre("mi1", "mission-pause", depuis="x")]})
+    m.finir(p)
+    duree = time.monotonic() - t0
+    ajoute("arret : le preavis", "« en-cours » « préavis », machine.txt avec le texte ; à son terme : fermeture, envoi, « fait »",
+           f"{m.en_cours('pv')} ; machine.txt {mt[:3] if mt else mt} ; {m.resultats('pv')} ; {duree:.1f} s",
+           mt is not None and mt[2] == "preavis" and mt[5] == "Maintenance" and m.en_cours("pv") == [PREAVIS_T, "fermeture de DCS", "envoi des .rrlog"]
+           and m.resultats("pv") == [("pv", "fait", FAIT_T)] and 8 <= duree <= 25 and m.arrets() == ["demande"] and not m.tues())
+    ajoute("arret : d'autres ordres pendant l'arret, le meme deux fois", "« trop tard : redemander » pour les autres ; rien de plus pour le même",
+           f"{m.resultats('pv2')} ; {m.resultats('rr1')} ; {m.resultats('mi1')} ; pv {len(m.requete_de('pv'))} résultat", m.resultats("pv2") == [("pv2", "refuse", TARD_T)]
+           and m.resultats("rr1") == [("rr1", "refuse", TARD_T)] and m.resultats("mi1") == [("mi1", "refuse", TARD_T)] and len(m.requete_de("pv")) == 1 and m.arrets() == ["demande"])
+    j = m.journal()
+    ajoute("arret : rien d'autre ne tourne", "après la prise : ni consultation de la version, ni calque ; une seule passe de plus, celle de l'arrêt",
+           f"version apres {[x['chemin'] for x in m.srv.recus if x['chemin'] == '/api/agent/version']} ; passes {j.count('passe : debut')}",
+           j.count("passe : debut") == 2 and j.index("pv : pris") > j.index("passe : debut"))
+    m.arreter()
+
+    m = Arret(canal={"FinS": 40, "ReseauFinS": 45, "PostFinS": 50})
+    m.faux_dcs(joueurs=1)
+    m.srv.regler_ordres(statut=204, retard=1)
+    p = m.lancer_async()
+    m.srv.poser_ordres({"ordres": [m.machine("dj", preavis=60)]})
+    assert attendre(lambda: m.en_cours("dj"), 25), "pas de preavis"
+    time.sleep(2)
+    t0 = time.monotonic()
+    m.joueurs("DCS.a", 0)
+    m.finir(p)
+    duree = time.monotonic() - t0
+    ajoute("arret : le dernier joueur parti", "le préavis de 60 s finit aussitôt, « fait »", f"{m.resultats('dj')} ; {duree:.1f} s après",
+           m.resultats("dj") == [("dj", "fait", FAIT_T)] and duree < 30 and m.arrets() == ["demande"])
+    m.arreter()
+
+    # un DCS en marche au compte illisible (aucun etat.txt) n'est jamais compte vide ; aucun DCS : pas de preavis
+    m = Arret(canal={"FinS": 25, "ReseauFinS": 28, "PostFinS": 34})
+    m.faux_dcs(hook=False)
+    m.vie(age=600)
+    m.passer(m.machine("il", preavis=6))
+    ajoute("arret : compte illisible", "le préavis va à son terme", f"{m.en_cours('il')} ; {m.resultats('il')} ; {m.duree:.1f} s",
+           m.en_cours("il")[:1] == [PREAVIS_T] and m.resultats("il") == [("il", "fait", FAIT_T)] and m.duree >= 6)
+    m.arreter()
+    m = Arret()
+    m.passer(m.machine("sd", preavis=300))
+    ajoute("arret : aucun DCS en marche", "pas de préavis : fermeture, envoi, « fait » aussitôt", f"{m.en_cours('sd')} ; {m.resultats('sd')} ; {m.duree:.1f} s",
+           m.en_cours("sd") == ["fermeture de DCS", "envoi des .rrlog"] and m.resultats("sd") == [("sd", "fait", FAIT_T)] and m.duree < 20 and not m.tues())
+    m.arreter()
+
+
+def porte_arret_annuler():
+    for nom, attente in (("au début", 0.0), ("près du terme", 7.0)):
+        m = Arret(canal={"FinS": 30, "ReseauFinS": 34, "PostFinS": 40, "MajMaxS": 20})
+        m.faux_dcs(joueurs=2)
+        m.srv.regler_ordres(statut=204, retard=1)
+        p = m.lancer_async()
+        m.srv.poser_ordres({"ordres": [m.machine("an", preavis=14)]})
+        assert attendre(lambda: m.en_cours("an"), 25), "pas de preavis"
+        time.sleep(attente)
+        m.srv.poser_ordres({"ordres": [m.annulation("z0", "autre")]}, {"ordres": [m.annulation("z1", "an")]})
+        m.finir(p)
+        r = {x[0]: x[1:] for x in m.resultats()}
+        ajoute("arret : annulation " + nom + "", "un autre id : « rien à annuler » ; le bon : l'ordre « refuse » « annulé », l'annulation « fait » « annulé » ; machine.txt effacé, DCS tourne",
+               f"{r} ; restes {m.restes()} ; arrets {m.arrets()}",
+               r == {"z0": ("refuse", RIEN_T), "an": ("refuse", ANNULE_T), "z1": ("fait", ANNULE_T)} and intact(m))
+        if nom == "près du terme":
+            m.passer(m.annulation("z2", "an"))
+            ajoute("arret : annuler apres la fin", "« rien à annuler »", m.resultats("z2"), m.resultats("z2") == [("z2", "refuse", RIEN_T)] and intact(m))
+        m.arreter()
+
+
+def porte_arret_decochee():
+    for cle in ("arret_machine", "pilotage_serveur"):
+        m = Arret(canal={"FinS": 30, "ReseauFinS": 34, "PostFinS": 40, "MajMaxS": 20})
+        m.faux_dcs(joueurs=2)
+        m.srv.regler_ordres(statut=204, retard=1)
+        p = m.lancer_async()
+        m.srv.poser_ordres({"ordres": [m.machine("dc", preavis=14)]})
+        assert attendre(lambda: m.en_cours("dc"), 25), "pas de preavis"
+        time.sleep(1)
+        m.cfg[cle] = False
+        m.ecrire_cfg()
+        m.finir(p)
+        ajoute("arret : " + cle + " decochee pendant le preavis", "« refusé sur le serveur », rien ne s'éteint, fichiers effacés",
+               f"{m.resultats('dc')} ; restes {m.restes()} ; arrets {m.arrets()}", m.resultats("dc") == [("dc", "refuse", REFUS_T)] and intact(m))
+        m.arreter()
+
+
+def porte_arret_relais():
+    # un preavis a cheval sur deux passages
+    m = Arret(cfg={"bg_actif": True, "bg_dossier": tempfile.gettempdir() + "/banc_sans_calque"})          # le calque et la mise a jour ont de quoi tourner
+    m.faux_dcs(joueurs=2)
+    m.srv.regler_ordres(statut=204, retard=1)
+
+    def versions():
+        return len([x for x in m.srv.recus if x["chemin"] == "/api/agent/version"])
+
+    def calques():
+        return len([l for l in m.journal().splitlines() if "\tcalque\t" in l])
+
+    def consultation_due():
+        f = os.path.join(m.paquet, "maj", "etat.json")
+        e = json.loads(lire(f, "r").lstrip("\ufeff"))
+        e["dernier_appel"] = iso(-7200)
+        ecrire(f, json.dumps(e).encode())
+
+    consultation_due()
+    m.passer(m.machine("re", preavis=14))
+    temoin = (versions(), calques())
+    n = m.note()
+    mt = m.machine_txt()
+    ajoute("arret : le passage qui finit laisse le relais", "note « preavis » avec relais, machine.txt reste, ni fermeture ni arrêt", f"{n and (n[3], n[12])} ; {m.en_cours('re')} ; arrets {m.arrets()}",
+           n is not None and n[3] == "preavis" and n[12] == "1" and mt is not None and m.en_cours("re") == [PREAVIS_T] and not m.arrets() and not m.resultats("re") and m.vivant())
+    passes = m.journal().count("passe : debut")
+    ecrire(os.path.join(m.dir_envoi, "readyroom_envoi.ordres"), ("garde1\trrlog\t%s\n" % iso()).encode())
+    consultation_due()
+    m.passer()
+    ajoute("arret : le suivant reprend et termine", "« fait » ; pendant la reprise : une seule passe (celle de l'arrêt), ni version consultée, ni calque, ni ordre gardé joué (tous faits au passage témoin)",
+           f"{m.resultats('re')} ; passes {m.journal().count('passe : debut') - passes} ; témoin version/calque {temoin}, puis {(versions(), calques())} ; gardé {m.resultats('garde1')}",
+           m.resultats("re") == [("re", "fait", FAIT_T)] and m.arrets() == ["demande"] and m.journal().count("passe : debut") - passes == 1
+           and temoin[0] >= 1 and temoin[1] >= 1 and (versions(), calques()) == temoin and not m.resultats("garde1"))
+    m.arreter()
+    # l'annulation au passage suivant
+    m = Arret()
+    m.faux_dcs(joueurs=2)
+    m.srv.regler_ordres(statut=204, retard=1)
+    m.passer(m.machine("ra", preavis=60))
+    m.passer(m.annulation("ra2", "ra"))
+    r = {x[0]: x[1:] for x in m.resultats()}
+    ajoute("arret : annulation au passage suivant", "les deux ordres rendus, rien ne s'éteint", f"{r} ; restes {m.restes()}",
+           r == {"ra": ("refuse", ANNULE_T), "ra2": ("fait", ANNULE_T)} and intact(m))
+    m.arreter()
+    # le terme passe entre deux passages : l'annulation donnee entre-temps arrive avant toute fermeture
+    m = Arret()
+    m.faux_dcs(joueurs=2)
+    m.poser_note("preavis", relais="1", age=20, fin=-5)
+    m.passer(m.annulation("ap", "n1"))
+    r = {x[0]: x[1:] for x in m.resultats()}
+    ajoute("arret : annulation donnee entre deux passages, terme passe", "le canal se rouvre avant toute fermeture : les deux ordres rendus, rien ne s'éteint", f"{r} ; restes {m.restes()} ; arrets {m.arrets()}",
+           r == {"n1": ("refuse", ANNULE_T), "ap": ("fait", ANNULE_T)} and intact(m))
+    m.arreter()
+    # la case decochee, ou les commandes coupees, entre deux passages
+    for cle, resultat in (("arret_machine", [("n1", "refuse", REFUS_T)]), ("pilotage_serveur", [("n1", "refuse", REFUS_T)]), ("ordres", [])):
+        m = Arret()
+        m.faux_dcs(joueurs=2)
+        m.poser_note("preavis", relais="1", age=20, fin=60)
+        m.cfg[cle] = False
+        m.ecrire_cfg()
+        m.passer()
+        ajoute("arret : " + cle + " coupe entre deux passages", "l'ordre tombe" + (" : « refusé sur le serveur »" if resultat else " sans résultat (plus de canal)") + ", rien ne s'éteint",
+               f"{m.resultats('n1')} ; restes {m.restes()} ; arrets {m.arrets()}", m.resultats("n1") == resultat and intact(m))
+        m.arreter()
+    # le relais de 170 s est repris ; a 190 s il tombe
+    for age, repris in ((170, True), (190, False)):
+        m = Arret()
+        m.faux_dcs()
+        m.joueurs("DCS.a", 2)
+        time.sleep(2)
+        m.poser_note("preavis", relais="1", age=age, fin=-1)
+        m.passer()
+        ajoute("arret : relais de %d s" % age, "repris : fermeture et arrêt" if repris else "effacé sans être joué ni rendu",
+               f"arrets {m.arrets()} ; {m.resultats('n1')} ; {m.journal_machine()[-3:]}",
+               (m.arrets() == ["demande"] and m.resultats("n1") == [("n1", "fait", FAIT_T)]) if repris else (intact(m) and not m.requete_de("n1") and "signe de vie trop vieux" in m.journal()))
+        m.arreter()
+
+
+def porte_arret_redemarrage():
+    """A chaque etape, un Windows redemarre (compteur plus petit ; compteur plus grand mais autre demarrage ; signe trop vieux)."""
+    m = Arret()
+    m.faux_dcs()
+    cas = [(e, n, kw) for e in ("preavis", "fermeture", "envoi", "demande") for n, kw in
+           (("compteur plus petit", {"compteur": 3600.0}), ("compteur plus grand, autre démarrage", {"boot": -35.0}), ("signe trop vieux", {"age": 700}))]
+    # un ordre donne juste apres un demarrage, machine redemarree en 35 s, tache passee a la 50e seconde
+    cas.append(("preavis", "redémarrage 80 s après le dernier signe", {"boot": -80.0, "age": 85}))
+    for etape, nom, kw in cas:
+        ecrire(m.cmd("DCS.a", "machine.txt"), b"RRMACHINE\t1\tpreavis\t2000-01-01T00:00:00Z\t2000-01-01T00:00:00Z\t\tfin\n")
+        m.poser_note(etape, relais="1" if etape == "preavis" else "0", **kw)
+        n = len(m.srv.recus)
+        m.passer(mode="extinction")
+        ajoute("arret : %s, %s" % (etape, nom), "effacé sans être joué ni rendu, rien ne s'éteint",
+               f"arrets {m.arrets()} ; restes {m.restes()} ; résultats {m.requete_de('n1')}", intact(m) and not m.requete_de("n1") and "efface sans etre joue" in m.journal())
+    # les passages periodiques aussi, et les memes notes sans redemarrage mais interrompues
+    for etape, kw in (("preavis", {}), ("fermeture", {}), ("envoi", {})):
+        m.poser_note(etape, **kw)
+        m.passer()
+        ajoute("arret : %s interrompue, sans redemarrage" % etape, "un autre passage ne la reprend jamais", f"arrets {m.arrets()} ; restes {m.restes()}",
+               intact(m) and not m.requete_de("n1") and "passage interrompu" in m.journal())
+    ecrire(m.fichier_note(), b"n'importe quoi\n")
+    m.passer()
+    ajoute("arret : fichier hors forme", "effacé, rien ne s'éteint", f"restes {m.restes()}", intact(m) and "hors forme" in m.journal())
+    m.arreter()
+
+
+def porte_arret_tue():
+    """Un passage coupe a chaque etape, puis le suivant, sans et avec redemarrage : jamais d'arret de plus."""
+    def lance(m, preavis):
+        m.srv.regler_ordres(statut=204, retard=1)
+        m.srv.poser_ordres({"ordres": [m.machine("k1", preavis=preavis)]})
+        return m.lancer_async()
+
+    def vise(m, etape):
+        return lambda: (m.note() or ["", "", "", ""])[3] == etape
+
+    for etape in ("preavis", "fermeture", "envoi", "demande"):
+        for redemarre in (False, True):
+            m = Arret(canal={"FinS": 30, "ReseauFinS": 34, "PostFinS": 40, "MajMaxS": 20}, regl={"FermetureS": 30, "EnvoiS": 30})
+            if etape == "preavis":
+                m.faux_dcs(joueurs=2)
+            elif etape == "fermeture":
+                m.faux_dcs(mode="sourd")
+            else:
+                m.faux_dcs()
+            if etape == "envoi":
+                m.rrlog("DCS.a", "20261231_3.rrlog", fini=False)
+                m.srv.regler(retard=25)
+            if etape == "demande":
+                m.poser("lent")
+            p = lance(m, 60 if etape == "preavis" else 0)
+            pret = attendre((lambda: m.en_cours("k1")) if etape == "preavis" else (lambda: m.arrets()) if etape == "demande" else vise(m, etape), 30)
+            time.sleep(1)
+            p.kill()
+            p.wait()
+            avant = m.arrets()
+            n = m.note()
+            if redemarre:
+                m.poser("horloge", "0 -100000")
+            m.srv.regler(retard=0.0)
+            m.oter("lent")
+            for inst in ("DCS.a",):
+                m.joueurs(inst, 2 if etape == "preavis" else 0, "sourd" if etape == "fermeture" else "")
+            r0 = len(m.srv.recus)
+            m.srv.regler_ordres()
+            m.passer()
+            silence = len(m.srv.recus) == r0
+            attendu_note = etape == "demande" and not redemarre
+            ajoute("arret : passage coupe a l'etape %s, %s redemarrage" % (etape, "avec" if redemarre else "sans"),
+                   "aucun arrêt de plus ; " + ("silence" if attendu_note else "ordre effacé, le canal reprend"),
+                   f"coupé à « {n and n[3]} » ; arrets {avant} puis {m.arrets()} ; silence {silence} ; restes {m.restes()}",
+                   pret and n is not None and n[3] == etape and m.arrets() == avant and avant == (["demande"] if etape == "demande" else [])
+                   and ((silence and m.note() is not None) if attendu_note else (not silence and m.note() is None and not m.machine_txt())))
+            m.arreter()
+
+
+def porte_arret_sauts():
+    # plus de 30 s entre deux tours d'un meme passage (machine suspendue) : l'ordre tombe
+    for nom, saut, tombe in (("horloge et compteur +31 s", "31 31", True), ("horloge seule +31 s", "31 0", True), ("compteur seul +31 s", "0 31", True), ("+25 s", "25 25", False)):
+        m = Arret(canal={"FinS": 30, "ReseauFinS": 34, "PostFinS": 40, "MajMaxS": 20})
+        m.faux_dcs(joueurs=2)
+        m.srv.regler_ordres(statut=204, retard=1)
+        p = m.lancer_async()
+        m.srv.poser_ordres({"ordres": [m.machine("sa", preavis=40)]})
+        assert attendre(lambda: m.en_cours("sa"), 25), "pas de preavis"
+        time.sleep(2)
+        m.poser("horloge", saut)
+        time.sleep(4)
+        tombe_vu = m.note() is None
+        if not tombe:
+            m.joueurs("DCS.a", 0)
+        m.finir(p)
+        ajoute("arret : saut entre deux tours, " + nom, "l'ordre tombe, rien ne s'éteint, rien n'est rendu" if tombe else "l'ordre tient",
+               f"tombé {tombe_vu} ; arrets {m.arrets()} ; {m.resultats('sa')} ; restes {m.restes()}",
+               (tombe_vu and intact(m) and not m.requete_de("sa") and "passage suspendu" in m.journal()) if tombe else (not tombe_vu and m.resultats("sa") == [("sa", "fait", FAIT_T)]))
+        m.arreter()
+    # trop vieux juste avant shutdown.exe
+    m = Arret(regl={"AgeS": 2})
+    m.faux_dcs(mode="sourd")          # la fermeture dure sa borne : l'ordre a alors plus de 2 s
+    m.passer(m.machine("vx"))
+    ajoute("arret : ordre trop vieux juste avant shutdown.exe", "plus de preavis_s + la borne depuis la réception : il tombe, Windows reste allumé",
+           f"arrets {m.arrets()} ; restes {m.restes()} ; {m.resultats('vx')}", not m.arrets() and not m.restes() and not m.resultats("vx") and "trop vieux" in m.journal())
+    m.arreter()
+
+
+def porte_arret_fermeture():
+    def jouer(nom, attendu, prepare, tues, instances=("DCS.a",), delai=None):
+        m = Arret(instances=instances, canal={"FinS": 20, "ReseauFinS": 24, "PostFinS": 30, "MajMaxS": 12})
+        qui = prepare(m)
+        m.passer(m.machine("fe"))
+        veut = sorted(m.hooks[i].pid for i in tues) if tues else []
+        ok = sorted(m.tues()) == veut and m.arrets() == ["demande"] and m.resultats("fe") == [("fe", "fait", FAIT_T)] and (delai is None or delai(m))
+        if qui:
+            ok = ok and qui(m)
+        ajoute("arret : " + nom + "", attendu, f"tués {len(m.tues())} (attendus {len(veut)}) ; {m.resultats('fe')} ; {m.duree:.1f} s", ok)
+        m.arreter()
+
+    def gele(m):
+        m.faux_dcs(mode="sourd")
+
+    def muet(m):
+        m.faux_dcs(hook=False)
+        m.vie(age=600)
+
+    jouer("DCS gelé", "pas fermé dans la borne : son processus est terminé, puis envoi et arrêt", gele, ["DCS.a"], delai=lambda m: m.duree >= 8)
+    jouer("hook muet", "vie.txt trop vieux : son processus est terminé aussitôt", muet, ["DCS.a"], delai=lambda m: "processus termines 1" in m.journal() and m.duree < 14)
+
+    def une_gelee(m):
+        m.faux_dcs("DCS.a")
+        m.faux_dcs("DCS.b", mode="sourd")
+        return lambda m: not m.vivant("DCS.a") and not m.vivant("DCS.b")
+
+    jouer("deux instances, une gelée", "seul le processus de la gelée est terminé (reconnu par -w)", une_gelee, ["DCS.b"], instances=("DCS.a", "DCS.b"))
+
+    def sans_w(m):
+        m.faux_dcs(mode="sourd", ligne='"C:\\DCS World\\bin\\DCS_server.exe" --server')
+
+    jouer("un seul processus sans -w", "c'est le sien : terminé", sans_w, ["DCS.a"])
+
+    def deux_sans_w(m):
+        m.faux_dcs("DCS.a", mode="sourd", ligne='"C:\\DCS World\\bin\\DCS.exe"')
+        m.faux_dcs("DCS.b", mode="sourd", ligne='"C:\\DCS World\\bin\\DCS.exe"')
+        return lambda m: m.vivant("DCS.a") and m.vivant("DCS.b")
+
+    jouer("deux processus sans -w", "dans le doute aucun n'est terminé ; l'arrêt de Windows suit", deux_sans_w, [], instances=("DCS.a", "DCS.b"))
+
+    def illisible(m):
+        m.faux_dcs(mode="sourd", ligne=None)
+        return lambda m: m.vivant()
+
+    jouer("ligne de commande illisible", "aucun processus n'est terminé", illisible, [])
+
+    def autre_w(m):
+        m.faux_dcs(mode="sourd", ligne='DCS_server.exe -w DCS.inconnu')
+        return lambda m: m.vivant()
+
+    jouer("un -w qu'on ne reconnaît pas", "aucun processus n'est terminé", autre_w, [])
+
+    # un DCS relance par un autre outil pendant la fermeture d'un second n'est pas referme
+    m = Arret(instances=("DCS.a", "DCS.b"), canal={"FinS": 20, "ReseauFinS": 24, "PostFinS": 30, "MajMaxS": 12})
+    a = m.faux_dcs("DCS.a")
+    m.faux_dcs("DCS.b", mode="sourd")
+    m.srv.poser_ordres({"ordres": [m.machine("fr")]})
+    p = m.lancer_async()
+    assert attendre(lambda: a.poll() is not None, 25), "DCS.a ne se ferme pas"
+    time.sleep(2)
+    r = m.faux_dcs("DCS.a", hook=False)
+    m.finir(p)
+    ajoute("arret : DCS relance par un autre outil", "pas refermé ; seul le processus de l'instance gelée est terminé", f"tués {m.tues()} ; relancé vivant {r.poll() is None} ; {m.resultats('fr')}",
+           m.tues() == [m.hooks["DCS.b"].pid] and r.poll() is None and m.resultats("fr") == [("fr", "fait", FAIT_T)])
+    m.arreter()
+
+
+def porte_arret_envoi():
+    for nom, cfg, regl in (("borne de l'arrêt", {}, {"EnvoiS": 4}), ("borne_extinction_s", {"borne_extinction_s": 4}, {"EnvoiS": 150})):
+        m = Arret(cfg=cfg, regl=regl, canal={"FinS": 30, "ReseauFinS": 34, "PostFinS": 40, "MajMaxS": 12})
+        m.faux_dcs()
+        fs = [m.rrlog("DCS.a", "20261231_%d.rrlog" % i, fini=False) for i in range(5, 8)]          # jeunes et sans ligne F : seule la passe de l'arret les prend
+        m.srv.regler(retard=25)
+        m.passer(m.machine("en"))
+        ajoute("arret : envoi lent coupe a la borne, " + nom + "", "le délai de l'envoi est ramené au temps restant, rien de plus ne commence ; l'arrêt suit",
+               f"{m.duree:.1f} s ; envoyés {sum(os.path.exists(f + '.envoye') for f in fs)} ; arrets {m.arrets()} ; {m.resultats('en')}",
+               m.duree < 20 and not any(os.path.exists(f + ".envoye") for f in fs) and m.arrets() == ["demande"] and m.resultats("en") == [("en", "fait", FAIT_T)])
+        m.arreter()
+
+
+def porte_arret_windows():
+    m = Arret()
+    m.faux_dcs()
+    m.poser("code", 1190)
+    m.passer(m.machine("wr"))
+    ajoute("arret : Windows refuse", "« echec » « arrêt refusé par Windows », ordre effacé", f"{m.resultats('wr')} ; arrets {m.arrets()} ; restes {m.restes()}",
+           m.resultats("wr") == [("wr", "echec", "arr\u00eat refus\u00e9 par Windows")] and m.arrets() == ["demande"] and not m.restes())
+    n = len(m.srv.requetes("GET", "/api/agent/ordres"))
+    m.passer(m.annulation("wr2", "wr"))
+    ajoute("arret : puis la vie normale", "le canal reprend ; « rien à annuler »", m.resultats("wr2"),
+           len(m.srv.requetes("GET", "/api/agent/ordres")) > n and m.resultats("wr2") == [("wr2", "refuse", RIEN_T)] and m.arrets() == ["demande"])
+    m.arreter()
+    m = Arret()
+    m.faux_dcs()
+    m.srv.regler_ordres_post(coupe=True)
+    m.passer(m.machine("sr"))
+    faits = [x for x in m.srv.recus if x["methode"] == "POST" and x["chemin"].endswith("/sr") and b'"fait"' in x["brut"]]
+    ajoute("arret : « fait » sans reponse", "nouveaux essais dans la borne, puis le silence ; un seul arrêt",
+           f"{len(faits)} essai(s) ; {m.duree:.1f} s ; arrets {m.arrets()}", len(faits) >= 2 and m.arrets() == ["demande"] and m.note()[3] == "demande" and m.duree < 30)
+    n = len(m.srv.recus)
+    m.passer()
+    ajoute("arret : puis rien", "aucun appel au passage suivant", len(m.srv.recus) - n, len(m.srv.recus) == n and m.arrets() == ["demande"])
+    m.arreter()
+
+
+# ---- apres la relecture 1 : pas d'arret sans avoir entendu la Ready Room, et les mineurs
+LONG = {"FinS": 30, "ReseauFinS": 34, "PostFinS": 40, "MajMaxS": 20}
+MUETTE = "non entendue"
+
+
+def suivre(m, *ordres):
+    """Un passage en route : les ordres au premier GET, la reponse par defaut ensuite ; rend le processus."""
+    p = m.lancer_async()
+    m.srv.poser_ordres({"ordres": list(ordres)})
+    return p
+
+
+def abandons(m):
+    return [l for l in m.journal_machine() if "abandonne" in l]
+
+
+def entre(m, debut, fin):
+    """Les secondes, au journal (a la seconde pres), de la derniere ligne qui porte « debut » a la derniere qui porte « fin » ; -1 s'il en manque une."""
+    t = {}
+    for l in m.journal().splitlines():
+        for cle in (debut, fin):
+            if cle in l:
+                t[cle] = datetime.datetime.strptime(l.split("\t")[0][:19], "%Y-%m-%dT%H:%M:%S")
+    return int((t[fin] - t[debut]).total_seconds()) if len(t) == 2 else -1
+
+
+ESSAI_ENTENDU = r"""
+param([string]$Envoi)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2.0
+function Write-Journal { param($Nom, $Texte) }
+function Get-ErreurInterne { param($Ex) return $Ex }
+. (Join-Path $Envoi 'readyroom_arret.ps1')
+function Test-ArretCases { return $true }
+function Get-ArretToutes { return $null }
+function Get-ArretComptes { param($Toutes) [pscustomobject]@{ Tourne = $true; Joueurs = 2 } }
+function Write-ArretFichier { }
+function Set-ArretCrochets { }
+function Stop-Arret { param($Raison) $script:tombe = $true; $script:Arret = $null }
+function Jouer {
+    param($Entendu, $Attente = $null, [switch]$Garde, [double]$Fin = -10)
+    $c = (Get-ArretHorloge).Compteur
+    $script:Arret = [pscustomobject]@{ Id = 'u'; Etape = 'preavis'; Fin = [DateTime]::UtcNow.AddSeconds($Fin); Signe = [DateTime]::UtcNow; Instances = @() }
+    $script:ArretPret = $false; $script:tombe = $false; $script:ArretSuivi = $null
+    $script:ArretCanalC = $c - 200
+    $script:ArretEntenduC = $null
+    if ($null -ne $Entendu) { $script:ArretEntenduC = $c - $Entendu }
+    $script:ArretAttenteC = $null
+    if ($null -ne $Attente) { $script:ArretAttenteC = $c - $Attente }
+    if ($Garde) { Invoke-ArretTour -Garde } else { Invoke-ArretTour }
+    if ($script:tombe) { return 'tombe' }
+    if ($script:ArretPret) { return 'ferme' }
+    return 'attend'
+}
+[ordered]@{
+    e39 = (Jouer -Entendu 39); e41 = (Jouer -Entendu 41); jamais = (Jouer -Entendu $null); a59 = (Jouer -Entendu $null -Attente 59); a61 = (Jouer -Entendu 100 -Attente 61)
+    garde = (Jouer -Entendu 1 -Garde); gardea = (Jouer -Entendu $null -Attente 61 -Garde); avant = (Jouer -Entendu 1 -Fin 30)
+} | ConvertTo-Json -Compress
+"""
+
+
+def porte_arret_entendu_regle():
+    d = tempfile.mkdtemp(prefix="rrarrent_")
+    TMPS.append(d)
+    script = os.path.join(d, "essai.ps1")
+    ecrire(script, ESSAI_ENTENDU.encode("ascii"))
+    r = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", script, ENVOI], capture_output=True, timeout=120)
+    try:
+        v = json.loads(r.stdout.decode("utf-8").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        v = {"erreur": (r.stdout + r.stderr).decode("utf-8", "replace")[-600:]}
+    ajoute("arret : la regle du dernier GET repondu, constantes reelles (40 s, 60 s)",
+           "préavis fini : répondu depuis 39 s, la fermeture ; 41 s ou jamais, on attend ; 59 s d'attente, encore ; 61 s, l'ordre tombe ; après une requête (-Garde) ni l'un ni l'autre ; préavis en cours : rien",
+           v, v == {"e39": "ferme", "e41": "attend", "jamais": "attend", "a59": "attend", "a61": "tombe", "garde": "attend", "gardea": "attend", "avant": "attend"})
+
+
+def porte_arret_entendu():
+    """Un preavis de ce passage : la Ready Room ne repond plus apres l'ordre."""
+    regl = {"EntenduS": 3, "AttenteS": 12}
+    for nom, ensuite in (("annulation", "an"), ("204", None)):
+        m = Arret(canal=LONG, regl=regl)
+        m.faux_dcs(joueurs=2)
+        m.srv.regler_ordres(statut=502)
+        p = suivre(m, m.machine("se", preavis=5))
+        assert attendre(lambda: m.en_cours("se"), 25), "pas de preavis"
+        time.sleep(8)
+        avant = (m.note() or ["", "", "", ""])[3], list(m.arrets()), m.vivant()
+        if ensuite:
+            m.srv.poser_ordres({"ordres": [m.annulation("se2", "se")]})
+        else:
+            m.srv.regler_ordres(statut=204, retard=1)
+        m.finir(p)
+        r = {x[0]: x[1:] for x in m.resultats()}
+        ajoute("arret : 502 apres l'ordre, preavis fini, puis " + nom,
+               "rien ne se ferme tant que rien ne répond ; " + ("l'annulation passe : les deux ordres rendus, rien ne s'éteint" if ensuite else "un 204 : la fermeture, « fait »"),
+               f"à 8 s {avant} ; {r} ; arrets {m.arrets()}",
+               avant == ("preavis", [], True) and ((r == {"se": ("refuse", ANNULE_T), "se2": ("fait", ANNULE_T)} and intact(m)) if ensuite
+                                                   else (r == {"se": ("fait", FAIT_T)} and m.arrets() == ["demande"])))
+        m.arreter()
+    m = Arret(canal=LONG, regl={"EntenduS": 3, "AttenteS": 6})
+    m.faux_dcs(joueurs=2)
+    m.srv.regler_ordres(statut=502)
+    m.passer(m.machine("mu", preavis=5))
+    ajoute("arret : muette jusqu'au bout de l'attente", "l'ordre tombe : machine allumée, DCS en marche, aucun résultat, une ligne au journal",
+           f"abandon {entre(m, 'mu : pris', 'abandonne')} s après la prise (préavis 5 + attente 6) ; {abandons(m)} ; restes {m.restes()} ; {m.resultats('mu')}",
+           intact(m) and not m.requete_de("mu") and len(abandons(m)) == 1 and MUETTE in abandons(m)[0] and 10 <= entre(m, "mu : pris", "abandonne") <= 15)
+    m.arreter()
+    for code in (401, 403, 404):
+        m = Arret(canal=LONG)
+        m.faux_dcs(joueurs=2)
+        m.srv.regler_ordres(statut=code)
+        m.passer(m.machine("rf", preavis=60))
+        ajoute("arret : %d pendant le preavis" % code, "l'ordre tombe aussitôt, rien ne s'éteint", f"{m.duree:.1f} s ; {abandons(m)} ; restes {m.restes()}",
+               intact(m) and not m.requete_de("rf") and len(abandons(m)) == 1 and "refuse par la Ready Room" in abandons(m)[0] and m.duree < 20)
+        m.arreter()
+
+
+def porte_arret_entendu_repris():
+    """Un preavis repris, le terme passe : ce passage n'a rien entendu."""
+    m = Arret(canal=LONG)
+    m.faux_dcs(joueurs=2)
+    m.poser_note("preavis", relais="1", age=20, fin=-5)
+    m.srv.poser_ordres({"statut": 502}, {"statut": 502}, {"statut": 502}, {"ordres": [m.annulation("rp2", "n1")]})
+    m.passer()
+    r = {x[0]: x[1:] for x in m.resultats()}
+    ajoute("arret : repris, 502 puis annulation", "plusieurs 502 après le terme : la fermeture attend, l'annulation passe", f"{m.duree:.1f} s ; {r} ; arrets {m.arrets()}",
+           r == {"n1": ("refuse", ANNULE_T), "rp2": ("fait", ANNULE_T)} and intact(m) and m.duree >= 5)
+    m.arreter()
+    m = Arret(canal=LONG)
+    m.faux_dcs(joueurs=2)
+    m.poser_note("preavis", relais="1", age=20, fin=-5)
+    m.srv.regler_ordres(statut=401)
+    m.passer()
+    ajoute("arret : repris, 401", "l'ordre tombe au premier GET, rien ne s'éteint", f"{m.duree:.1f} s ; {abandons(m)}",
+           intact(m) and not m.requete_de("n1") and len(abandons(m)) == 1 and "refuse par la Ready Room" in abandons(m)[0])
+    m.arreter()
+
+
+def porte_arret_attente():
+    """Addendum 3 : l'attente tient dans le canal ; le passage qui finit en attendant laisse le relais, une fois."""
+    def premier(m):
+        m.faux_dcs(joueurs=2)
+        m.srv.regler_ordres(statut=502)
+        m.passer(m.machine("at", preavis=7))
+        n = m.note()
+        return n is not None and n[3] == "preavis" and n[12] == "2" and not m.arrets() and not m.tues() and not m.resultats("at") and m.vivant()
+
+    canal = {"FinS": 14, "ReseauFinS": 16, "PostFinS": 22, "MajMaxS": 12}
+    for nom, reponse in (("(a) une annulation", "an"), ("(b) un 204", "204")):
+        m = Arret(canal=canal, regl={"EntenduS": 3})
+        ok = premier(m)
+        ajoute("arret : preavis fini, muette jusqu'a la fin du canal " + nom[:3], "étape « préavis », relais d'attente (2), rien de fermé", f"{m.note() and (m.note()[3], m.note()[12])} ; arrets {m.arrets()}", ok)
+        m.srv.regler_ordres(statut=204, retard=1)
+        m.passer(*([m.annulation("at2", "at")] if reponse == "an" else []))
+        r = {x[0]: x[1:] for x in m.resultats()}
+        ajoute("arret : au passage suivant, " + nom, "annulé, rien ne s'éteint" if reponse == "an" else "la fermeture commence : « fait »", f"{r} ; arrets {m.arrets()} ; restes {m.restes()}",
+               (r == {"at": ("refuse", ANNULE_T), "at2": ("fait", ANNULE_T)} and intact(m)) if reponse == "an" else (r == {"at": ("fait", FAIT_T)} and m.arrets() == ["demande"]))
+        m.arreter()
+    # (c) les vraies 60 s, dans un canal assez long
+    m = Arret(canal=canal, regl={"EntenduS": 3})
+    ok = premier(m)
+    ecrire(os.path.join(m.dir_envoi, "readyroom_ordres.ps1"), reduit("readyroom_ordres.ps1", "Ordres", dict(CANAL, FinS=85, ReseauFinS=90, PostFinS=96, DelaiGetS=3, MajMaxS=12)))
+    lignes_avant = len(abandons(m))
+    m.passer()
+    ajoute("arret : au passage suivant, (c) muette 60 s", "l'ordre tombe 60 s après l'ouverture du canal : machine allumée, aucun résultat, une ligne au journal",
+           f"abandon {entre(m, 'canal ouvert', 'abandonne')} s après l'ouverture du canal ; {abandons(m)} ; restes {m.restes()} ; arrets {m.arrets()}",
+           ok and lignes_avant == 0 and len(abandons(m)) == 1 and MUETTE in abandons(m)[0] and intact(m) and not m.requete_de("at") and 59 <= entre(m, "canal ouvert", "abandonne") <= 65)
+    m.arreter()
+    m = Arret()
+    m.faux_dcs(joueurs=2)
+    m.poser_note("preavis", relais="2", age=20, fin=-5)
+    m.srv.regler_ordres(statut=502)
+    m.passer()
+    ajoute("arret : le canal finit pendant la seconde attente", "pas de second relais : l'ordre tombe", f"{m.duree:.1f} s ; {abandons(m)} ; restes {m.restes()}",
+           intact(m) and len(abandons(m)) == 1 and MUETTE in abandons(m)[0] and m.duree < 30)
+    m.arreter()
+
+
+def porte_arret_extinction():
+    """Un passage extinction pendant le preavis : l'ordre tombe, les .rrlog partent."""
+    m = Arret()
+    m.faux_dcs(joueurs=2)
+    a, b = m.rrlog("DCS.a", "20261231_8.rrlog"), m.rrlog("DCS.a", "20261231_9.rrlog", fini=False)
+    ecrire(m.cmd("DCS.a", "machine.txt"), b"RRMACHINE\t1\tpreavis\t2000-01-01T00:00:00Z\t2000-01-01T00:00:00Z\t\tfin\n")
+    m.poser_note("preavis", relais="1", age=5, fin=60)
+    m.passer(mode="extinction")
+    ajoute("arret : extinction pendant le preavis", "ordre et machine.txt effacés, les .rrlog envoyés (même sans ligne F), aucun arrêt, aucun résultat",
+           f"envoyés {[os.path.exists(f + '.envoye') for f in (a, b)]} ; restes {m.restes()} ; {abandons(m)}",
+           os.path.exists(a + ".envoye") and os.path.exists(b + ".envoye") and intact(m) and not m.requete_de("n1") and len(abandons(m)) == 1)
+    m.arreter()
+    m = Arret(canal=LONG)
+    m.faux_dcs(joueurs=2)
+    m.srv.regler_ordres(statut=204, retard=1)
+    p = suivre(m, m.machine("ex", preavis=60))
+    assert attendre(lambda: m.en_cours("ex"), 25), "pas de preavis"
+    a = m.rrlog("DCS.a", "20261231_10.rrlog", fini=False)
+    m.passer(mode="extinction")
+    m.finir(p)
+    ajoute("arret : extinction qui fait ceder le passage en preavis", "le passage cède avec le relais, l'extinction fait tomber l'ordre et envoie",
+           f"envoyé {os.path.exists(a + '.envoye')} ; restes {m.restes()} ; arrets {m.arrets()} ; {m.resultats('ex')} ; {m.journal_machine()[-3:]}",
+           os.path.exists(a + ".envoye") and intact(m) and not m.resultats("ex") and "extinction pendant le preavis" in m.journal())
+    m.arreter()
+
+
+def porte_arret_relance():
+    """Un DCS dont le processus est termine, relance avec son hook pendant la fermeture d'un autre."""
+    m = Arret(instances=("DCS.a", "DCS.b"), canal={"FinS": 20, "ReseauFinS": 24, "PostFinS": 30, "MajMaxS": 12})
+    a = m.faux_dcs("DCS.a", hook=False)
+    m.vie("DCS.a", age=600)
+    b = m.faux_dcs("DCS.b", mode="sourd")
+    p = suivre(m, m.machine("rl"))
+    assert attendre(lambda: a.poll() is not None and not tenu(m.chemin("DCS.a", "Logs", "dcs.log")), 25), "DCS.a ne se termine pas"
+    time.sleep(1)
+    reste = m.machine_txt("DCS.a")
+    r = m.faux_dcs("DCS.a")
+    m.finir(p)
+    time.sleep(2)
+    ajoute("arret : DCS termine puis relance, avec son hook", "son machine.txt effacé aussitôt : le relancé vit et n'est pas terminé à nouveau ; seule la gelée l'est ensuite",
+           f"machine.txt {reste} ; tués {m.tues()} (anciens {a.pid}, {b.pid}) ; relancé vivant {r.poll() is None} ; {m.resultats('rl')}",
+           reste is None and r.poll() is None and m.tues() == [a.pid, b.pid] and m.resultats("rl") == [("rl", "fait", FAIT_T)] and "processus termines 2" in m.journal())
+    m.arreter()
+
+
+ESSAI_STRICT = r"""
+param([string]$Envoi, [string]$Racine)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $Envoi 'readyroom_maj.ps1')
+$r = [ordered]@{ sans = @(Get-InstancesAvecAgent -Racine $Racine -DossierEnregistrements '').Count; avec = 'liste' }
+try { $null = @(Get-InstancesAvecAgent -Racine $Racine -DossierEnregistrements '' -Strict) } catch { $r.avec = 'leve' }
+$r | ConvertTo-Json -Compress
+"""
+
+# la lecture de la liste echoue pour l'arret (-Strict) tant que le fichier <banc>/illisible est la : acces refuse, que root ne sait pas provoquer
+LISTE_ILLISIBLE = r"""
+$script:ListeVraie = ${function:Get-InstancesAvecAgent}
+function Get-InstancesAvecAgent { param([string]$Racine, [string]$DossierEnregistrements, [switch]$Strict)
+    if ($Strict -and [System.IO.File]::Exists($script:BancDir + '/illisible')) { throw (New-Object System.UnauthorizedAccessException) }
+    & $script:ListeVraie -Racine $Racine -DossierEnregistrements $DossierEnregistrements -Strict:$Strict }
+"""
+
+
+def porte_arret_lecture():
+    """La liste des instances illisible ou retrecie n'est jamais « aucun joueur »."""
+    d = tempfile.mkdtemp(prefix="rrarrlec_")
+    TMPS.append(d)
+    script, pas_un_dossier = os.path.join(d, "essai.ps1"), os.path.join(d, "fichier")
+    ecrire(script, ESSAI_STRICT.encode("ascii"))
+    ecrire(pas_un_dossier, b"x")
+    r = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", script, ENVOI, pas_un_dossier], capture_output=True, timeout=120)
+    try:
+        v = json.loads(r.stdout.decode("utf-8").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        v = {"erreur": (r.stdout + r.stderr).decode("utf-8", "replace")[-600:]}
+    ajoute("arret : une racine illisible leve pour l'arret", "Get-InstancesAvecAgent : liste vide comme avant ; avec -Strict, elle lève", v, v == {"sans": 0, "avec": "leve"})
+
+    def monde_illisible():
+        m = Arret(canal=LONG)
+        f = os.path.join(m.dir_envoi, "readyroom_arret.ps1")
+        ecrire(f, lire(f) + LISTE_ILLISIBLE.encode("ascii"))
+        return m
+
+    for preavis in (0, 60):
+        m = monde_illisible()
+        m.faux_dcs(joueurs=2)
+        m.poser("illisible")
+        m.passer(m.machine("le", preavis=preavis))
+        r = m.resultats("le")
+        ajoute("arret : liste illisible a la prise, preavis %d" % preavis, "« echec », rien n'est touché", f"{r} ; arrets {m.arrets()} ; restes {m.restes()}",
+               r == [("le", "echec", "UnauthorizedAccessException")] and intact(m))
+        m.arreter()
+    m = monde_illisible()
+    m.faux_dcs(joueurs=2)
+    m.srv.regler_ordres(statut=204, retard=1)
+    p = suivre(m, m.machine("lp", preavis=12))
+    assert attendre(lambda: m.en_cours("lp"), 25), "pas de preavis"
+    t0 = time.monotonic()
+    time.sleep(1)
+    m.poser("illisible")
+    m.joueurs("DCS.a", 0)
+    time.sleep(5)
+    pendant = (m.note() or ["", "", "", ""])[3], list(m.arrets())
+    m.finir(p)
+    duree = time.monotonic() - t0
+    ajoute("arret : liste illisible pendant le preavis", "le préavis va à son terme, puis les instances connues sont fermées",
+           f"à 6 s {pendant} ; {duree:.1f} s ; {m.resultats('lp')} ; vivant {m.vivant()}",
+           pendant == ("preavis", []) and duree >= 10 and m.resultats("lp") == [("lp", "fait", FAIT_T)] and not m.vivant())
+    m.arreter()
+    m = Arret(instances=("DCS.a", "DCS.b"), canal=LONG)
+    m.faux_dcs("DCS.a", joueurs=1)
+    m.faux_dcs("DCS.b", joueurs=2)
+    m.srv.regler_ordres(statut=204, retard=1)
+    p = suivre(m, m.machine("lr", preavis=12))
+    assert attendre(lambda: m.en_cours("lr"), 25), "pas de preavis"
+    t0 = time.monotonic()
+    time.sleep(1)
+    os.remove(m.chemin("DCS.b", "Scripts", "Hooks", "readyroom_agent.lua"))
+    m.joueurs("DCS.a", 0)
+    time.sleep(5)
+    pendant = (m.note() or ["", "", "", ""])[3], list(m.arrets())
+    m.finir(p)
+    duree = time.monotonic() - t0
+    ajoute("arret : liste retrecie pendant le preavis", "l'instance vue à la prise et absente compte comme illisible : terme attendu, puis son DCS est fermé aussi",
+           f"à 6 s {pendant} ; {duree:.1f} s ; {m.resultats('lr')} ; vivants {m.vivant('DCS.a')} {m.vivant('DCS.b')}",
+           pendant == ("preavis", []) and duree >= 10 and m.resultats("lr") == [("lr", "fait", FAIT_T)] and not m.vivant("DCS.a") and not m.vivant("DCS.b"))
+    m.arreter()
+    m = Arret(canal=LONG)
+    m.faux_dcs()
+    m.poser_note("preavis", relais="1", age=5, fin=8, instances=[m.chemin("DCS.a"), m.chemin("DCS.parti")])
+    m.srv.regler_ordres(statut=204, retard=1)
+    m.passer()
+    ajoute("arret : liste retrecie entre deux passages", "la note porte les instances : l'absente compte comme illisible, terme attendu", f"{m.duree:.1f} s ; {m.resultats('n1')}",
+           m.duree >= 7 and m.resultats("n1") == [("n1", "fait", FAIT_T)] and m.arrets() == ["demande"])
+    m.arreter()
+
+
+def porte_arret_mission_arretee():
+    for age, vide in ((60, False), (360, True)):
+        m = Arret(canal=LONG)
+        m.faux_dcs(hook=False)
+        m.vie(age=600)
+        ecrire(m.chemin("DCS.a", "Logs", "ReadyRoom", "etat", "etat.txt"), ("RRETAT\t1\t%s\tmission-arretee\t%s\t\t\tfin\n" % (iso(-age), iso(-age))).encode())
+        m.srv.regler_ordres(statut=204, retard=1)
+        m.passer(m.machine("ms", preavis=8))
+        ajoute("arret : mission arretee depuis %d min" % (age // 60), "0 joueur : pas de préavis" if vide else "illisible : le préavis va à son terme",
+               f"{m.en_cours('ms')} ; {m.duree:.1f} s ; {m.resultats('ms')}",
+               m.resultats("ms") == [("ms", "fait", FAIT_T)] and ((PREAVIS_T not in m.en_cours("ms")) if vide else (m.en_cours("ms")[:1] == [PREAVIS_T] and m.duree >= 8)))
+        m.arreter()
+
+
+def porte_arret_relais_garde():
+    """Un passage coupe entre la garde de l'ordre et sa reprise ne laisse pas de relais."""
+    m = Arret()
+    m.faux_dcs(joueurs=2)
+    f = os.path.join(m.dir_envoi, "readyroom_arret.ps1")
+    ecrire(f, lire(f) + ("\n$script:ContexteVrai = ${function:Set-ArretContexte}\n"
+                          "function Set-ArretContexte { param($Cfg, [string]$Paquet, [string]$Config)\n"
+                          "    if ([System.IO.File]::Exists($script:BancDir + '/coupe')) { [System.Environment]::Exit(7) }\n"
+                          "    & $script:ContexteVrai -Cfg $Cfg -Paquet $Paquet -Config $Config }\n").encode("ascii"))
+    m.poser("coupe")
+    m.poser_note("preavis", relais="1", age=5, fin=60)
+    rc = m.passer()
+    n = m.note()
+    ajoute("arret : coupe entre la garde et la reprise", "la note porte déjà relais 0", f"rc {rc} ; {n and (n[3], n[12])}", rc == 7 and n is not None and n[3] == "preavis" and n[12] == "0")
+    m.oter("coupe")
+    m.passer()
+    ajoute("arret : puis le passage suivant", "ordre effacé sans être joué ni rendu", f"restes {m.restes()} ; {m.requete_de('n1')}",
+           intact(m) and not m.requete_de("n1") and "passage interrompu" in m.journal())
+    m.arreter()
+
+
+def porte_arret_duree():
+    """Le pire moment, avec les vraies constantes : preavis fini a la fin du canal, tout le reste a sa borne."""
+    def cste(f, nom):
+        return int(re.search(r"(?m)^\$script:%s = (\d+)" % nom, lire(os.path.join(ENVOI, f), "r")).group(1))
+    c = {n: cste("readyroom_arret.ps1", "Arret" + n) for n in ("DelaiS", "FermetureS", "LibereS", "EnvoiS", "FaitS")}
+    fin = cste("readyroom_ordres.ps1", "OrdresReseauFinS")
+    pire = fin + c["DelaiS"] + c["FermetureS"] + c["LibereS"] + c["DelaiS"] + c["EnvoiS"] + c["FaitS"]
+    ajoute("arret : le pire moment dans les 10 min de la tache (calculé)", "calculé sur les constantes du code, rien n'est joué : fin du canal (l'attente d'un GET répondu y tient) + « en-cours » + fermeture + libération + « en-cours » + envoi + « fait » : 570 s au plus",
+           f"{fin}+{c['DelaiS']}+{c['FermetureS']}+{c['LibereS']}+{c['DelaiS']}+{c['EnvoiS']}+{c['FaitS']} = {pire} s", pire <= 570)
+
+
+PORTES = (porte_module, porte_nominale, porte_get_long, porte_deux_passages, porte_cession, porte_deux_instances_et_annulation, porte_refus_sans_hook,
+          porte_prise_et_retrait, porte_sans_reponse, porte_liste, porte_case_decochee, porte_course_prise_retrait, porte_decochee_en_plein_passage,
+          porte_dossier_garde, porte_cession_suivi, porte_dossier_et_maj, porte_pause_auto_regles, porte_pause_auto_etat, porte_pause_auto_case,
+          porte_pause_auto_illisible, porte_pause_auto_ecriture, porte_pause_auto_hook, porte_fin_de_passage,
+          porte_depot_module, porte_depot_nominal, porte_depot_taille, porte_depot_refus, porte_depot_echecs, porte_depot_coupure, porte_depot_tue, porte_depot_annuler,
+          porte_depot_un_a_la_fois, porte_depot_decochee, porte_suppression, porte_relance, porte_remplacer, porte_corbeille, porte_bot, porte_bot_originaux, porte_hors_mission, porte_ecritures_sans_trou, porte_liste_relue,
+          porte_arret_module, porte_arret_entetes, porte_arret_refus, porte_arret_nominal, porte_arret_preavis, porte_arret_annuler, porte_arret_decochee, porte_arret_relais,
+          porte_arret_redemarrage, porte_arret_tue, porte_arret_sauts, porte_arret_fermeture, porte_arret_envoi, porte_arret_windows, porte_arret_duree,
+          porte_arret_entendu_regle, porte_arret_entendu, porte_arret_entendu_repris, porte_arret_attente, porte_arret_extinction, porte_arret_relance, porte_arret_lecture,
+          porte_arret_mission_arretee, porte_arret_relais_garde)
+
+
+def du_groupe(portes, groupe):
+    if groupe is None:
+        return list(portes)
+    arret = [f for f in portes if f.__name__.startswith("porte_arret_")]
+    if groupe.startswith("arret-"):
+        return arret[{"arret-1": 0, "arret-2": 1}[groupe]::2]
+    hors = [f for f in portes if f not in arret]
+    coupe = [f.__name__ for f in hors].index("porte_depot_module")
+    return hors[:coupe] if groupe == "pilotage" else hors[coupe:]
+
+
+GROUPE = os.environ.get("RR_GROUPE")
+if GROUPE not in (None, "pilotage", "depot", "arret-1", "arret-2"):
+    sys.exit("RR_GROUPE inconnu : %r (pilotage, depot, arret-1 ou arret-2)" % GROUPE)
+choix = os.environ.get("RR_PORTES")                                          # la mise au point : seulement ces portes
+jouees = [f for f in du_groupe(PORTES, GROUPE) if not choix or f.__name__ in choix.split(",")]
+if GROUPE is not None and not jouees:
+    sys.exit("RR_GROUPE=%s : aucune porte jouee (RR_PORTES=%s)" % (GROUPE, choix))
+
 try:
     Monde.requete_de_tout = lambda self, ident: [r for r in self.srv.recus if r["methode"] == "POST" and r["chemin"] == "/api/agent/ordres/" + ident]
-    for f in (porte_module, porte_nominale, porte_get_long, porte_deux_passages, porte_cession, porte_deux_instances_et_annulation, porte_refus_sans_hook,
-              porte_prise_et_retrait, porte_sans_reponse, porte_liste, porte_case_decochee, porte_course_prise_retrait, porte_decochee_en_plein_passage,
-              porte_dossier_garde, porte_cession_suivi, porte_dossier_et_maj, porte_pause_auto_regles, porte_pause_auto_etat, porte_pause_auto_case,
-              porte_pause_auto_illisible, porte_pause_auto_ecriture, porte_pause_auto_hook, porte_fin_de_passage,
-              porte_depot_module, porte_depot_nominal, porte_depot_taille, porte_depot_refus, porte_depot_echecs, porte_depot_coupure, porte_depot_tue, porte_depot_annuler,
-              porte_depot_un_a_la_fois, porte_depot_decochee, porte_suppression, porte_relance, porte_remplacer, porte_corbeille, porte_bot, porte_bot_originaux, porte_hors_mission, porte_ecritures_sans_trou, porte_liste_relue):
-        if os.environ.get("RR_PORTES") and f.__name__ not in os.environ["RR_PORTES"].split(","):          # la mise au point : seulement ces portes
-            continue
+    for f in jouees:
         try:
             f()
         except Exception as e:                       # une porte qui casse est un ecart, les autres continuent

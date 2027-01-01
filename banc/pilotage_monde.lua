@@ -93,6 +93,7 @@ local function monde(o)
     getMissionFilename = function() compte("getMissionFilename") return w.cours end,
     getPause = function() compte("getPause") return w.pause == true end,
     setPause = function(v) compte("setPause") if not w.pause_tetue then w.pause = v end end,
+    exitProcess = function() compte("exitProcess") if w.a_la_fermeture then w.a_la_fermeture() end end,
     setUserCallbacks = function(cb) w.cb = cb end,
   }
   HE.DCS = DCS

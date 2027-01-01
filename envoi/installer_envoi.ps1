@@ -121,6 +121,11 @@ function Get-ConfigurationEnvoi {
     $pilotageServeur = $false
     $p = $c.PSObject.Properties['pilotage_serveur']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $pilotageServeur = [bool]$p.Value }
+    # arret_machine (facultatif, version 1.14.0) : la case "Arreter la machine depuis la Ready Room" ; absente ou hors forme vaut false ; elle ne vaut
+    # qu'avec pilotage_serveur
+    $arretMachine = $false
+    $p = $c.PSObject.Properties['arret_machine']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $arretMachine = $pilotageServeur -and [bool]$p.Value }
     # bg_actif, bg_dossier, bg_coalition et bg_psql (facultatifs, version 1.4.0) : le calque Battleground, eteint par defaut ; une valeur hors forme vaut le defaut
     # (calque eteint, rien ne part) : le calque ne refuse jamais la configuration. bg_dossier et bg_psql : des chemins absolus.
     $bgActif = $false
@@ -156,6 +161,7 @@ function Get-ConfigurationEnvoi {
         Ordres      = $ordres
         Etat        = $etat
         PilotageServeur = $pilotageServeur
+        ArretMachine = $arretMachine
         BgActif     = $bgActif
         BgDossier   = $bgDossier
         BgCoalition = $bgCoalition

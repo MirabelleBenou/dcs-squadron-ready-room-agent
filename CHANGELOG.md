@@ -12,6 +12,16 @@ Each release is a GitHub release tagged `RRA-V<major>.<minor>.<patch>`, with the
 
 The components of the package carry the version of the release: the agent core `readyroom_agent_noyau.lua` (written in the first line of every recording), the upload script, its update module and its installer in `envoi\`, and the assistant (shown in its diagnostic). `maj.json`, at the root of the package, states the version, the revision of the scheduled task (1) and the revision of the loader (1); a test checks that it matches the code before any release. In `RRA-V1.3.0` all of them are at 1.3.0; the loader `readyroom_agent.lua`, which almost never changes, keeps its own number (loader 1). The `.rrlog` format has its own number, currently 6 (`FORMAT_RRLOG_v6.md`), which is the second field of the first line of every recording.
 
+## RRA-V1.14.0 — 2027-01-01
+
+**Shut down the server's machine from the Ready Room.** Off by default, behind its own box, "Shut down the machine from the Ready Room", which needs "Control the server from the Ready Room". Players see a notice, and the order can be cancelled until it ends. The agent then closes DCS, sends the recordings and asks Windows to shut down. Other open programs close without saving. A machine that is off cannot be started again from the Ready Room.
+
+**It checks first.** Without the right to shut Windows down, nothing is touched. An order never survives a restart of Windows.
+
+**Corrected in the notice**: if the account that runs DCS is an administrator, the scheduled task has all of that account's rights, even though it is registered with limited rights. The notice said otherwise. Prefer a standard account for DCS.
+
+**Unchanged**: loader rev 1, task rev 1, `.rrlog` format v6. An update never ticks the new box. As with every version, an instance runs the new agent from its next mission.
+
 ## RRA-V1.13.0 — 2026-12-31
 
 **Upload a mission from the Ready Room.** A `.miz` file, 100 MB at most, goes to the instance's `Missions` folder and joins the server's list. It is not loaded. The agent checks its size, its checksum and that it is a mission before putting it in place. A file already there is only replaced if you ask for it, never while that mission is running.

@@ -1,5 +1,5 @@
 <#
-readyroom_depot.ps1 -- v1.13.0 -- 27 decembre 2026
+readyroom_depot.ps1 -- v1.14.0 -- 31 decembre 2026
 Le depot et la suppression de missions (1.13.0) : la Ready Room depose un .miz dans le dossier Missions de l'instance et l'ajoute a la liste du serveur, ou
 retire une mission de la liste et met son fichier a la corbeille. Charge par '.' (dot-source) par readyroom_pilotage.ps1 ; ne s'execute pas seul.
 

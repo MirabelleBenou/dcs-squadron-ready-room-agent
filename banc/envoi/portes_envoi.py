@@ -834,7 +834,8 @@ ajoute("installateur : -Desinstaller (hors cadrage)", "retire la tâche « Ready
 OK_MAIN = {"Set-StrictMode", "Split-Path", "Join-Path", "Add-Type", "New-Object", "ConvertFrom-Json", "Where-Object", "Sort-Object", "Write-Host",
            "Invoke-MajSurPasse", "Invoke-Calque", "Invoke-Ordres", "<dynamique>",
            "Get-InstancesAvecAgent", "Remove-EtatDossier", "Invoke-EtatDepart", "Invoke-EtatCanal", "Write-EtatBilan",
-           "Invoke-PilDepart", "Invoke-PilExtinction", "Invoke-PilSuivi", "Invoke-PilOrdre", "Test-PilConnu", "Stop-DepTransfert"} | set(A_MAIN["fonctions"])   # la mise a jour : le point-source du module commun (porte « maj : l'envoi » de portes_maj.py)
+           "Invoke-PilDepart", "Invoke-PilExtinction", "Invoke-PilSuivi", "Invoke-PilOrdre", "Test-PilConnu", "Stop-DepTransfert",
+           "Invoke-ArretDepart", "Invoke-ArretReprise", "Invoke-ArretSuite", "Invoke-ArretTour", "Set-ArretContexte", "Set-ArretCrochets", "Start-ArretRetenue", "Stop-Arret"} | set(A_MAIN["fonctions"])      # ... et l'arret de la machine (1.14.0)   # la mise a jour : le point-source du module commun (porte « maj : l'envoi » de portes_maj.py)
 OK_INST = {"Set-StrictMode", "Split-Path", "Join-Path", "New-Object", "ConvertFrom-Json", "Write-Host", "Get-ScheduledTask", "Unregister-ScheduledTask",
            "New-ScheduledTaskAction", "New-ScheduledTaskPrincipal", "New-ScheduledTaskSettingsSet", "New-ScheduledTaskTrigger",
            "Register-ScheduledTask", "New-TimeSpan", "Get-Date"} | set(A_INST["fonctions"])

@@ -64,6 +64,7 @@ function Initialize-FenetreFactice {
     $script:ListeMaj = New-Faux @{ Items = (New-Object System.Collections.ArrayList); SelectedIndex = 0; Enabled = $true }
     $script:CaseMajPilotage = New-Faux @{ Checked = $false }
     $script:CasePilotageServeur = New-Faux @{ Checked = $false }
+    $script:CaseArretMachine = New-Faux @{ Checked = $false; Enabled = $false }
     $script:MentionPilotage = New-Faux @{ Text = ''; Visible = $false }
     # le cadre « Dessins de Battleground » (1.4.0) : les controles factices que les vraies fonctions de la fenetre lisent et posent
     $script:EnBgReglages = $false
@@ -123,6 +124,8 @@ function Get-ObservationFenetre {
         bg_verif = [string]$script:LigneBgVerif.Text
         pilotage = [bool]$script:CaseMajPilotage.Checked
         pilotage_serveur = [bool]$script:CasePilotageServeur.Checked
+        arret_machine = [bool]$script:CaseArretMachine.Checked
+        arret_actif = [bool]$script:CaseArretMachine.Enabled
         mention = [string]$script:MentionPilotage.Text
         mention_visible = [bool]$script:MentionPilotage.Visible
         resultat = (Hide-JetonSortie ([string]$script:Resultat.Text) $Jeton)
@@ -151,6 +154,7 @@ function Invoke-EtapeFenetre {
         'saisir' { $script:ChampJeton.Text = [string]$Etape.texte }
         'pilotage' { $script:CaseMajPilotage.Checked = [bool]$Etape.coche; Invoke-ChangementPilotage }
         'pilotage_serveur' { $script:CasePilotageServeur.Checked = [bool]$Etape.coche; Invoke-ChangementPilotageServeur }
+        'arret_machine' { if ($script:CaseArretMachine.Enabled) { $script:CaseArretMachine.Checked = [bool]$Etape.coche; Save-ReglagesDepuisFenetre } }      # une case grisee ne se clique pas
         'liste' { $script:ListeMaj.SelectedIndex = [int]$Etape.index }      # un choix de la liste (le clic rend Save-ReglagesDepuisFenetre)
         'bg_case' { $script:CaseBg.Checked = [bool]$Etape.coche; Invoke-ChangementBg }
         'bg_coalition' {

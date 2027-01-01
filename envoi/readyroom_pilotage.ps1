@@ -1,5 +1,5 @@
 <#
-readyroom_pilotage.ps1 -- v1.13.0 -- 27 decembre 2026
+readyroom_pilotage.ps1 -- v1.14.0 -- 31 decembre 2026
 Le pilotage des missions : la Ready Room demande de charger, relancer, mettre en pause, reprendre ou arreter une mission ; l'agent depose l'ordre pour le hook,
 qui agit dans DCS, et rend ce que le hook en dit. Il est charge par '.' (dot-source) par readyroom_envoi.ps1, seulement au passage periodique, quand la case
 " Piloter le serveur depuis la Ready Room " est cochee (cle pilotage_serveur), ou pour retirer le dossier d'une case qui ne l'est plus. Ce fichier ne
@@ -53,6 +53,7 @@ $script:PilPaquet = ''
 $script:PilConfig = ''                    # le fichier de configuration, relu a chaque tour du suivi
 $script:PilFermee = $false                # la case est decochee (ou la configuration illisible) : plus rien ne se depose jusqu'a la fin du passage
 $script:PilDecochee = $false              # la configuration a ete lue et la case y est decochee : la regle de la pause automatique s'efface
+$script:PilArretEnCours = $false          # un arret de la machine court (readyroom_arret.ps1) : aucun depot ne tourne
 $script:PilPostes = 0                     # les POST de ce tour du suivi (au signal de cession, le suivant attend le prochain passage)
 $script:PilInstances = @()
 $script:PilEssayes = @{}                  # les resultats postes sans reponse dans ce passage
@@ -515,7 +516,7 @@ function Update-PilInstance {
         }
     }
     if ($change) { Save-PilSuivi -Dossier $d -Suivi $suivi }
-    Update-DepInstance -Instance $Instance -Dossier $d -Suivi $suivi -Canal $Canal.IsPresent -Ordre $ordre -Pris $pris -EnPrise $enPrise
+    if (-not $script:PilArretEnCours) { Update-DepInstance -Instance $Instance -Dossier $d -Suivi $suivi -Canal $Canal.IsPresent -Ordre $ordre -Pris $pris -EnPrise $enPrise }
     Send-PilResultats -Dossier $d -Suivi $suivi
 }
 

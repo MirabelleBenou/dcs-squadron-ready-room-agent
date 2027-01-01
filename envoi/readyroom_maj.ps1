@@ -645,10 +645,10 @@ function Expand-MajRelease {
 
 # ------------------------------------------------------------------ les instances ou l'agent est pose
 function Get-InstancesAvecAgent {
-    param([string]$Racine, [string]$DossierEnregistrements)
+    param([string]$Racine, [string]$DossierEnregistrements, [switch]$Strict)
     # les dossiers d'instance (<racine>\<instance>) qui ont Scripts\Hooks\readyroom_agent.lua : sous-dossiers directs de la racine Saved Games
     # (ni lien ni jonction, 32 au plus, ordre alphabetique) ; a defaut de racine, l'instance dont <instance>\Logs\ReadyRoom est " dossier ".
-    # rend des { Nom ; Chemin }
+    # rend des { Nom ; Chemin }. Une racine illisible rend une liste vide ; avec $Strict (l'arret de la machine), elle leve.
     $res = New-Object System.Collections.ArrayList
     $dossiers = New-Object System.Collections.ArrayList
     if ([string]::IsNullOrEmpty($Racine) -and (-not [string]::IsNullOrEmpty($DossierEnregistrements))) {
@@ -666,7 +666,7 @@ function Get-InstancesAvecAgent {
             if ($tries.Count -gt 32) { $tries = @($tries[0..31]) }
             foreach ($n in $tries) { $null = $dossiers.Add([pscustomobject]@{ Nom = $n; Chemin = [System.IO.Path]::Combine($Racine, $n) }) }
         }
-        catch { }
+        catch { if ($Strict) { throw } }
     }
     foreach ($d in $dossiers) {
         if ([System.IO.File]::Exists([System.IO.Path]::Combine($d.Chemin, 'Scripts', 'Hooks', 'readyroom_agent.lua'))) { $null = $res.Add($d) }

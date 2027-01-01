@@ -1,5 +1,5 @@
 ﻿<#
-assistant.ps1 -- assistant de l'agent Ready Room -- v1.13.0 -- 27 décembre 2026
+assistant.ps1 -- assistant de l'agent Ready Room -- v1.14.0 -- 31 décembre 2026
 La fenetre (WinForms de Windows PowerShell 5.1) : une COUCHE MINCE. Aucune regle de detection, d'etat, d'installation, de
 sonde, de passe, de desinstallation ni de diagnostic n'est ecrite ici : tout est dans noyau.ps1, que ce fichier charge et dont
 il affiche ce qu'il rend. Les textes sont dans textes.ps1.
@@ -113,7 +113,7 @@ function New-Bouton {
     # Invoke-DessinBouton (active ou non) ; sa position et sa largeur, par Set-PositionBoutons, sur le texte de la langue courante.
     param([string]$Cle, [bool]$Gras)
     $b = New-Object System.Windows.Forms.Button
-    $b.Location = New-Object System.Drawing.Point(16, 850)
+    $b.Location = New-Object System.Drawing.Point(16, 872)
     $b.Size = New-Object System.Drawing.Size(120, 32)
     $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $b.UseVisualStyleBackColor = $false
@@ -233,7 +233,7 @@ function New-BoutonMaj {
     # un bouton de la rangee « mise a jour » (version 1.3.0), dessine comme les autres boutons d'action ; Set-PositionBoutonsMaj le place
     param([string]$Cle)
     $b = New-Object System.Windows.Forms.Button
-    $b.Location = New-Object System.Drawing.Point(16, 670)
+    $b.Location = New-Object System.Drawing.Point(16, 692)
     $b.Size = New-Object System.Drawing.Size(120, 32)
     $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $b.UseVisualStyleBackColor = $false
@@ -285,6 +285,8 @@ function Update-ReglagesMajFenetre {
         if ($r.Mode -eq 'automatique') { $script:ListeMaj.SelectedIndex = 1 } else { $script:ListeMaj.SelectedIndex = 0 }
         $script:CaseMajPilotage.Checked = [bool]$r.Pilotage
         $script:CasePilotageServeur.Checked = [bool]$r.PilotageServeur
+        $script:CaseArretMachine.Checked = [bool]$r.ArretMachine
+        $script:CaseArretMachine.Enabled = [bool]$r.PilotageServeur
     }
     finally { $script:EnMajReglages = $false }
     Update-EtatListeMaj
@@ -305,7 +307,16 @@ function Invoke-ChangementPilotage {
 }
 
 function Invoke-ChangementPilotageServeur {
-    # la case « Piloter le serveur depuis la Ready Room » vient de changer : le choix est écrit (comme celui du pilotage des mises à jour)
+    # la case « Piloter le serveur depuis la Ready Room » vient de changer : le choix est écrit (comme celui du pilotage des mises à jour) ; décochée, elle grise et
+    # décoche la case de l'arrêt de la machine, qui n'a pas de sens sans elle
+    $pilote = [bool]$script:CasePilotageServeur.Checked
+    $script:CaseArretMachine.Enabled = $pilote
+    if ((-not $pilote) -and $script:CaseArretMachine.Checked) {
+        $avant = $script:EnMajReglages
+        $script:EnMajReglages = $true
+        try { $script:CaseArretMachine.Checked = $false }
+        finally { $script:EnMajReglages = $avant }
+    }
     Save-ReglagesDepuisFenetre
 }
 
@@ -324,8 +335,9 @@ function Save-ReglagesDepuisFenetre {
     if ($script:ListeMaj.SelectedIndex -eq 1) { $mode = 'automatique' }
     $pil = [bool]$script:CaseMajPilotage.Checked
     $pilServeur = [bool]$script:CasePilotageServeur.Checked
+    $arret = ($pilServeur -and [bool]$script:CaseArretMachine.Checked)
     Invoke-Geste {
-        $r = Save-ReglagesMaj -Ctx $script:Ctx -Mode $mode -Pilotage $pil -PilotageServeur $pilServeur
+        $r = Save-ReglagesMaj -Ctx $script:Ctx -Mode $mode -Pilotage $pil -PilotageServeur $pilServeur -ArretMachine $arret
         [void](Update-Fenetre)
         Show-Lignes $r.Lignes
     }
@@ -661,6 +673,7 @@ function Update-Textes {
     $script:Info.SetToolTip($script:BtnOeil, (T 'jeton_oeil_aide'))
     $script:Info.SetToolTip($script:BtnReglages, (T 'reglages_en_place_aide'))
     $script:Info.SetToolTip($script:CasePilotageServeur, (T 'pilotage_serveur_aide'))
+    $script:Info.SetToolTip($script:CaseArretMachine, (T 'arret_machine_aide'))
     Update-BoutonOeil
     Set-PositionLiens
     Set-PositionBoutons
@@ -686,7 +699,7 @@ function Update-Credit {
     $script:Credit.Height = $lignes * $hauteur
     $pied = 52 + (($lignes - 1) * $hauteur)
     $script:Pied.Height = $pied
-    $script:Form.ClientSize = Get-TailleClient -Contenu (1034 + $pied)
+    $script:Form.ClientSize = Get-TailleClient -Contenu (1056 + $pied)
 }
 
 # ------------------------------------------------------------------ la marque : police, insigne (fichiers a cote du script)
@@ -1030,7 +1043,7 @@ function Show-Fenetre {
     $script:Form.Font = [System.Drawing.SystemFonts]::MessageBoxFont
     $script:Form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
     $script:Form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Dpi
-    $script:Form.ClientSize = New-Object System.Drawing.Size(800, 1086)
+    $script:Form.ClientSize = New-Object System.Drawing.Size(800, 1108)
     $script:Form.AutoScroll = $true
     $script:Form.BackColor = $c.Papier
     $script:Form.ForeColor = $c.Texte
@@ -1187,10 +1200,18 @@ function Show-Fenetre {
     $script:CasePilotageServeur.Location = New-Object System.Drawing.Point(16, 644)
     $script:Form.Controls.Add($script:CasePilotageServeur)
     Set-CleTexte $script:CasePilotageServeur 'pilotage_serveur_case'
+    # la case « Arrêter la machine depuis la Ready Room » (version 1.14.0) : décalée sous la précédente, grisée tant que celle-ci est décochée ; tout ce qui suit descend de 22 px
+    $script:CaseArretMachine = New-Object System.Windows.Forms.CheckBox
+    $script:CaseArretMachine.Checked = $false
+    $script:CaseArretMachine.Enabled = $false
+    $script:CaseArretMachine.AutoSize = $true
+    $script:CaseArretMachine.Location = New-Object System.Drawing.Point(34, 666)
+    $script:Form.Controls.Add($script:CaseArretMachine)
+    Set-CleTexte $script:CaseArretMachine 'arret_machine_case'
     $script:BtnMettreAJour = New-BoutonMaj 'mettre_a_jour'
     $script:BtnRetour = New-BoutonMaj 'revenir'
     $script:BtnReglages = New-BoutonMaj 'reglages_en_place'
-    $script:MentionPilotage = New-Etiquette '' 400 678 200 16 $false
+    $script:MentionPilotage = New-Etiquette '' 400 700 200 16 $false
     $script:MentionPilotage.ForeColor = $c.Gris
     $script:MentionPilotage.Font = New-Object System.Drawing.Font($script:Form.Font.FontFamily, 8)
     $script:MentionPilotage.UseMnemonic = $false
@@ -1198,7 +1219,7 @@ function Show-Fenetre {
 
     # ---- le calque Battleground (version 1.4.0) : un cadre sous la rangee de la mise a jour ; les boutons d'action, le resultat et le pied sont descendus de 140 px
     $script:CadreBg = New-Object System.Windows.Forms.Panel
-    $script:CadreBg.Location = New-Object System.Drawing.Point(16, 712)
+    $script:CadreBg.Location = New-Object System.Drawing.Point(16, 734)
     $script:CadreBg.Size = New-Object System.Drawing.Size(768, 132)
     $script:CadreBg.BackColor = $c.Carte
     $script:CadreBg.Add_Paint({ param($s, $e) Invoke-DessinCadreBg $s $e })
@@ -1254,7 +1275,7 @@ function Show-Fenetre {
     $script:BtnActualiser = New-Bouton 'actualiser' $false
     $script:Form.AcceptButton = $script:BtnInstaller
 
-    $lr = New-Etiquette '' 16 894 400 22 $false
+    $lr = New-Etiquette '' 16 916 400 22 $false
     $lr.Font = New-PoliceMarque 17
     $lr.UseCompatibleTextRendering = $true
     $lr.ForeColor = $c.Nuit
@@ -1266,13 +1287,13 @@ function Show-Fenetre {
     $script:Resultat.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $script:Resultat.BackColor = $c.Blanc
     $script:Resultat.Font = New-Object System.Drawing.Font('Consolas', 9)
-    $script:Resultat.Location = New-Object System.Drawing.Point(16, 918)
+    $script:Resultat.Location = New-Object System.Drawing.Point(16, 940)
     $script:Resultat.Size = New-Object System.Drawing.Size(768, 104)
     $script:Form.Controls.Add($script:Resultat)
 
     # ---- le pied : trois liens or, la ligne de credit dessous
     $script:Pied = New-Object System.Windows.Forms.Panel
-    $script:Pied.Location = New-Object System.Drawing.Point(0, 1034)
+    $script:Pied.Location = New-Object System.Drawing.Point(0, 1056)
     $script:Pied.Size = New-Object System.Drawing.Size(800, 52)
     $script:Pied.BackColor = $c.Nuit
     $script:Form.Controls.Add($script:Pied)
@@ -1374,6 +1395,7 @@ function Show-Fenetre {
     $script:ListeMaj.Add_SelectedIndexChanged({ Save-ReglagesDepuisFenetre })
     $script:CaseMajPilotage.Add_CheckedChanged({ Invoke-ChangementPilotage })
     $script:CasePilotageServeur.Add_CheckedChanged({ Invoke-ChangementPilotageServeur })
+    $script:CaseArretMachine.Add_CheckedChanged({ Save-ReglagesDepuisFenetre })
     $script:CaseBg.Add_CheckedChanged({ Invoke-ChangementBg })
     $script:RadioBgBleue.Add_CheckedChanged({ param($s, $e) if ($s.Checked) { Save-ReglagesBgDepuisFenetre } })
     $script:RadioBgRouge.Add_CheckedChanged({ param($s, $e) if ($s.Checked) { Save-ReglagesBgDepuisFenetre } })

@@ -2,7 +2,7 @@
 -- ============================================================================
 -- Noyau (environnement GUI du serveur) : ecrit sur disque, mesure, note les joueurs.
 -- ============================================================================
-local RR_VERSION = "1.13.0"
+local RR_VERSION = "1.14.0"
 local RR_FORMAT = "6"                -- version du format .rrlog
 local RELEVE_MAX_LIGNES = 1000       -- lignes rendues par appel de relève au plus
 local RELEVE_MAX_APPELS = 4          -- appels par relève, tant que le tampon de la mission n'est pas vide
@@ -763,6 +763,7 @@ end
 --   parti.txt     (tache)  RRPARTI 1 chemin fin : le fichier d'une mission retiree est parti a la corbeille (1.13.0) ; le hook le prend
 --   vie.txt       (hook)   RRVIE 1 instant version fin
 --   regle.txt     (tache)  RRREGLE 1 regle fin : la pause automatique (1.12.0) ; jamais ecrit ni retire par le hook
+--   machine.txt   (tache)  RRMACHINE 1 preavis|fermer instant fin texte fin : l'arret de la machine (1.14.0)
 -- L'ordre en cours vit dans pris.txt, jamais seulement en memoire : le noyau est relu a chaque mission.
 local P = { lu = nil, vie = nil, liste = nil, chemins = nil, id = nil, panne = false, muette = false, inerte = false }
 
@@ -1068,6 +1069,88 @@ function P.annoncer(p, reste)
     local octets = msg:gsub(".", function(c) return fmt("\\%03d", c:byte()) end)
     bridge("trigger.action.outText(\"" .. octets .. "\", 10)\nreturn \"#T\", 0")
   end)
+end
+
+-- ---------------------------------------------------------------- l'arret de la machine (1.14.0)
+-- commande\machine.txt (tache) : RRMACHINE 1 preavis|fermer instant fin texte fin. Lu une fois par seconde reelle au plus, ignore
+-- case fermee. preavis : le texte et le temps restant aux joueurs. fermer : DCS se ferme, mission arretee d'abord (la ligne F est
+-- donc ecrite), une seule fois. Aucun ordre de mission n'est touche. Le hook n'eteint rien : Windows est l'affaire de la tache.
+local AM = { fin = nil, texte = nil, joueurs = nil, dit60 = false, dit10 = false, fait = nil, attente = nil, panne = false }
+
+AM.FERMER_S = 90        -- un "fermer" plus vieux ne fait rien
+AM.SECOURS_S = 15       -- net.stop_game sans onSimulationStop : la fermeture n'attend pas davantage
+
+function AM.oublier()
+  AM.fin, AM.texte, AM.joueurs = nil, nil, nil
+end
+
+-- annonce a la premiere lecture s'il y a un joueur, quand un joueur arrive sur une instance vide, a 60 s et a 10 s de la fin
+function AM.preavis(c)
+  local fin = P.secondes(c[5])
+  if not fin then return end
+  local reste = fin - P.secondes(utc())
+  if reste <= 0 then return end
+  local n, annonce = etat_joueurs(), nil
+  if AM.fin ~= c[5] or AM.texte ~= c[6] then
+    AM.fin, AM.texte, AM.joueurs, AM.dit60, AM.dit10 = c[5], c[6], nil, false, false
+    annonce = reste
+  elseif AM.joueurs == 0 and n and n > 0 then annonce = reste
+  elseif reste <= 10 and not AM.dit10 then annonce = 10
+  elseif reste <= 60 and not AM.dit60 then annonce = 60
+  end
+  if reste <= 60 then AM.dit60 = true end
+  if reste <= 10 then AM.dit10 = true end
+  if n then AM.joueurs = n end
+  if annonce and n ~= 0 then P.annoncer({ texte = coupe(c[6], P.TEXTE_MAX) }, annonce) end
+end
+
+function AM.quitter()
+  AM.attente = nil
+  guarded("stop", stop_mission)          -- la ligne F avant la fermeture
+  local quitter = P.fonction("exitProcess")
+  if not quitter then
+    logw("arret de la machine : exitProcess absent de cette version de DCS, DCS reste ouvert")
+    return
+  end
+  logw("arret de la machine : fermeture de DCS", lv("INFO"))
+  quitter()
+end
+
+-- une seule fois : le fichier est pris par renommage avant tout geste, le noyau relu ou un DCS relance ne le rejoue pas
+function AM.fermer(c, rt)
+  local instant = P.secondes(c[4])
+  if not instant then return end
+  local age = P.secondes(utc()) - instant
+  if age < -5 or age > AM.FERMER_S then return end
+  if not P.renommer(P.chemin("machine.txt"), P.chemin("machine.vu")) then return end
+  P.retirer("machine.vu")
+  if AM.attente or AM.fait == c[4] then return end
+  AM.fait = c[4]
+  AM.oublier()
+  if not E.mission then AM.quitter() return end
+  local arreter = P.net("stop_game")
+  if not arreter then
+    logw("arret de la machine : net.stop_game absent de cette version de DCS, DCS reste ouvert")
+    return
+  end
+  logw("arret de la machine : mission arretee avant la fermeture de DCS", lv("INFO"))
+  AM.attente = rt          -- note AVANT le geste : onSimulationStop peut venir pendant lui
+  arreter()
+end
+
+function AM.lire(rt)
+  local c = P.champs(P.lire("machine.txt"), "RRMACHINE", 7)
+  if c and c[3] == "preavis" then AM.preavis(c) return end
+  AM.oublier()
+  if c and c[3] == "fermer" then AM.fermer(c, rt) end
+end
+
+-- une erreur : une ligne a dcs.log, une fois ; rien d'autre du hook n'est touche
+function AM.sur(fn, ...)
+  local ok, err = pcall(fn, ...)
+  if ok or AM.panne then return end
+  AM.panne = true
+  logw("arret de la machine en erreur : " .. coupe(clean(tostring(err)), 200))
 end
 
 -- ---------------------------------------------------------------- la pause automatique (1.12.0)
@@ -1743,7 +1826,10 @@ function P.image()
   local rt = reel()
   if P.lu and rt >= P.lu and rt - P.lu < 1 then return end
   P.lu = rt
+  -- la mission arretee pour fermer DCS : la fermeture n'attend ni le dossier, ni la case
+  if AM.attente and (rt - AM.attente >= AM.SECOURS_S or rt < AM.attente) then AM.sur(AM.quitter) end
   if not P.actif() then
+    AM.oublier()
     A.oublier()
     P.vie, P.liste, P.chemins = nil, nil, nil
     if type(os.rename) ~= "function" and not P.inerte and P.dossier_la() then
@@ -1754,7 +1840,9 @@ function P.image()
   end
   if P.ferme() then
     P.vie, P.liste, P.chemins = nil, nil, nil
+    AM.oublier()
   else
+    AM.sur(AM.lire, rt)
     P.sur_liste(P.partis)
     -- hors mission, le fichier que DCS annonce change sans prevenir : la liste se republie aussitot
     if not E.mission and P.annonce and (P.fichier() or "") ~= P.annonce then P.vie = nil end
@@ -1863,6 +1951,7 @@ function agent.onSimulationStop()
   P.arret()
   A.oublier()
   guarded("stop", stop_mission)
+  if AM.attente then AM.sur(AM.quitter) end          -- apres la ligne F
 end
 
 function agent.onPlayerConnect(id)

@@ -45,7 +45,7 @@ try {
             'diagnostic' { $t = Get-Diagnostic -Ctx $ctx -Instance $inst; $r = @{ texte = $t; fichier = (Save-Diagnostic -Ctx $ctx -Texte $t) } }
             'maj_etat' { $r = Get-EtatMaj -Ctx $ctx }
             'maj_reglages_lire' { $x = Get-ReglagesMaj -Ctx $ctx; $r = @{ Mode = $x.Mode; Pilotage = $x.Pilotage } }
-            'reglages_lire' { $x = Get-ReglagesMaj -Ctx $ctx; $r = @{ PilotageServeur = $x.PilotageServeur; Mode = $x.Mode; Pilotage = $x.Pilotage } }
+            'reglages_lire' { $x = Get-ReglagesMaj -Ctx $ctx; $r = @{ PilotageServeur = $x.PilotageServeur; ArretMachine = $x.ArretMachine; Mode = $x.Mode; Pilotage = $x.Pilotage } }
             'maj_reglages_ecrire' {
                 if ($null -ne $op.PSObject.Properties['pilotage_serveur']) { $r = Convert-Resultat (Save-ReglagesMaj -Ctx $ctx -Mode ([string]$op.mode) -Pilotage ([bool]$op.pilotage) -PilotageServeur ([bool]$op.pilotage_serveur)) }
                 else { $r = Convert-Resultat (Save-ReglagesMaj -Ctx $ctx -Mode ([string]$op.mode) -Pilotage ([bool]$op.pilotage)) }

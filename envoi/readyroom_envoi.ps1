@@ -1,5 +1,5 @@
 <#
-readyroom_envoi.ps1 -- v1.13.0 -- 27 decembre 2026
+readyroom_envoi.ps1 -- v1.14.0 -- 31 decembre 2026
 Envoi des enregistrements .rrlog a la Ready Room. SCRIPT A PART de l'agent : le hook (readyroom_agent.lua) reste sans reseau.
 
 Ce que fait ce script, et rien d'autre :
@@ -36,6 +36,9 @@ mission recu a la fin d'un passage n'est plus refuse.
 Version 1.13.0 : la meme case permet de deposer une mission et d'en supprimer une (ordres mission-deposer et mission-supprimer) : tout cela est dans
 readyroom_depot.ps1, charge avec le pilotage. Il telecharge alors le fichier depose depuis la Ready Room (un GET, le meme jeton, la meme adresse, aucune
 redirection suivie) dans le dossier Missions de l'instance, et range a Missions\ReadyRoom-corbeille les fichiers remplaces ou supprimes, 30 jours.
+Version 1.14.0 : la case " Arreter la machine depuis la Ready Room " (cle arret_machine, eteinte par defaut, avec pilotage_serveur) permet d'eteindre la
+machine (ordres machine-arreter et machine-annuler) : tout cela est dans readyroom_arret.ps1. L'ordre en cours est note dans readyroom_envoi.arret, a cote du
+script ; pendant l'arret, ni passe, ni calque, ni mise a jour.
 
 Usage : powershell.exe -NoProfile -ExecutionPolicy Bypass -File readyroom_envoi.ps1 [-Config <chemin>] [-Mode periodique|extinction]
 Codes de sortie : 0 passe faite (meme si des envois ont echoue, ou si une autre passe tient le verrou) ; 2 configuration refusee ;
@@ -68,6 +71,7 @@ $script:OrdresDispo = $false
 $script:OrdresErreurChargement = ''
 $script:EtatDispo = $false
 $script:PilDispo = $false               # le pilotage des missions (1.11.0), charge aussi case decochee, pour conclure un dossier garde
+$script:ArretDispo = $false             # l'arret de la machine (1.14.0), charge case cochee ou quand un ordre d'arret est note
 $script:DernierePasse = $null           # les compteurs de la derniere passe (Invoke-Passe) : le detail de l'ordre rrlog
 $script:BorneCanalS = $null             # posee par l'ordre rrlog du canal (et seulement par lui) : aucun envoi de .rrlog ne commence au-dela, en s depuis $script:Debut
 $script:BorneCanalReseauS = $null       # idem : le delai d'un envoi est ramene au temps restant jusqu'a cet instant (au plus 60 s)
@@ -177,6 +181,11 @@ function Get-ConfigurationEnvoi {
     $pilotageServeur = $false
     $p = $c.PSObject.Properties['pilotage_serveur']
     if (($null -ne $p) -and ($p.Value -is [bool])) { $pilotageServeur = [bool]$p.Value }
+    # arret_machine (facultatif, version 1.14.0) : la case "Arreter la machine depuis la Ready Room" ; absente ou hors forme vaut false ; elle ne vaut
+    # qu'avec pilotage_serveur
+    $arretMachine = $false
+    $p = $c.PSObject.Properties['arret_machine']
+    if (($null -ne $p) -and ($p.Value -is [bool])) { $arretMachine = $pilotageServeur -and [bool]$p.Value }
     # bg_actif, bg_dossier, bg_coalition et bg_psql (facultatifs, version 1.4.0) : le calque Battleground, eteint par defaut ; une valeur hors forme vaut le defaut
     # (calque eteint, rien ne part) : le calque ne refuse jamais la configuration. bg_dossier et bg_psql : des chemins absolus.
     $bgActif = $false
@@ -212,6 +221,7 @@ function Get-ConfigurationEnvoi {
         Ordres      = $ordres
         Etat        = $etat
         PilotageServeur = $pilotageServeur
+        ArretMachine = $arretMachine
         BgActif     = $bgActif
         BgDossier   = $bgDossier
         BgCoalition = $bgCoalition
@@ -788,10 +798,12 @@ function Invoke-EtapeOrdres {
         if ($script:PilDispo) {
             $script:OrdresMission = { param($x, $id, $type, $recu) Invoke-PilOrdre -X $x -Id $id -Type $type -RecuS $recu }
             $script:OrdresMissionConnu = { param($id) Test-PilConnu -Id $id }
-            $script:OrdresACote = { Invoke-PilSuivi -Canal }
+            $script:OrdresACote = { Invoke-PilSuivi -Canal; if ($script:ArretDispo) { Invoke-ArretTour } }
         }
+        if ($script:ArretDispo) { Set-ArretCrochets; Start-ArretRetenue }          # apres le chargement du canal, qui remet ses variables
         Invoke-Ordres -Cfg $Cfg -Paquet (Split-Path -Parent $script:DossierScript)
-        if ($script:PilDispo) { Invoke-PilSuivi -Fin }
+        # le preavis d'un arret de la machine fini : plus que la fermeture, ni liste ni etat
+        if ($script:PilDispo -and (-not ($script:ArretDispo -and $script:ArretPret))) { Invoke-PilSuivi -Fin }
         if ($script:EtatDispo) { Write-EtatBilan }
     }
     catch { Write-Journal 'ordres' ('erreur : ' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ', le canal se ferme') }
@@ -822,6 +834,23 @@ function Invoke-Envoi {
             $script:CodeSortie = 1
             return
         }
+        # l'arret de la machine (1.14.0) : un ordre note est d'abord verifie, tous modes, avant tout le reste ; il ne passe jamais un demarrage de Windows
+        $arret = ''
+        $note = [System.IO.File]::Exists((Join-Path $script:DossierScript 'readyroom_envoi.arret'))
+        if ($note -or ($cfg.ArretMachine -and ($script:Mode -eq 'periodique'))) {
+            try {
+                . (Join-Path $script:DossierScript 'readyroom_arret.ps1')
+                $script:ArretDispo = $true
+            }
+            catch { Write-Journal 'machine' ('arret indisponible : readyroom_arret.ps1 ne se charge pas (' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ')') }
+            if ($note -and $script:ArretDispo) { $arret = Invoke-ArretDepart -Cfg $cfg }
+        }
+        if ($arret -ceq 'demande') {
+            # l'arret de Windows est demande : aucun appel a la Ready Room, d'aucune sorte
+            Write-Journal 'machine' 'arret de Windows demande : aucun appel'
+            $script:CodeSortie = 0
+            return
+        }
         Clear-Signal
         if ($cfg.Ordres -and ($script:Mode -eq 'periodique')) { $script:VersionDebutPasse = Get-VersionManifeste }
         if ($script:Mode -eq 'periodique') {
@@ -848,14 +877,30 @@ function Invoke-Envoi {
                 }
                 catch { Write-Journal 'pilotage' ('pilotage indisponible : readyroom_pilotage.ps1 ne se charge pas (' + (Get-ErreurInterne -Ex $_.Exception).GetType().Name + ')') }
             }
+            if ($script:ArretDispo) {
+                Set-ArretContexte -Cfg $cfg -Paquet (Split-Path -Parent $script:DossierScript) -Config $Config
+                if ($arret -ceq 'preavis') {
+                    if ($script:PilDispo -and $cfg.Ordres) { Invoke-ArretReprise } else { Stop-Arret 'canal indisponible' }
+                }
+            }
             if ($cfg.Etat -and $script:EtatDispo) { Invoke-EtatDepart -Cfg $cfg -Paquet (Split-Path -Parent $script:DossierScript) }
             if ($script:PilDispo) { Invoke-PilSuivi }
         }
-        Invoke-Passe -Cfg $cfg
+        # un passage qui n'est pas periodique (extinction) pendant le preavis : l'ordre tombe, et le passage envoie ses .rrlog comme d'habitude
+        if (($script:Mode -ne 'periodique') -and ($arret -ceq 'preavis')) {
+            Set-ArretContexte -Cfg $cfg -Paquet (Split-Path -Parent $script:DossierScript) -Config $Config
+            Stop-Arret 'extinction pendant le preavis'
+        }
+        # pendant un arret de la machine, rien d'autre ne tourne : ni passe, ni calque, ni mise a jour (l'arret fait sa propre passe)
+        $occupe = ($script:ArretDispo -and ($null -ne $script:Arret))
+        if (-not $occupe) { Invoke-Passe -Cfg $cfg }
         if ($script:Mode -eq 'periodique') {
-            Invoke-EtapeCalque -Cfg $cfg
-            Invoke-EtapeMaj -Cfg $cfg
+            if (-not $occupe) {
+                Invoke-EtapeCalque -Cfg $cfg
+                Invoke-EtapeMaj -Cfg $cfg
+            }
             Invoke-EtapeOrdres -Cfg $cfg
+            if ($script:ArretDispo) { Invoke-ArretSuite }
         }
         $script:CodeSortie = 0
     }

@@ -1,5 +1,5 @@
 <#
-readyroom_ordres.ps1 -- v1.13.0 -- 27 decembre 2026
+readyroom_ordres.ps1 -- v1.14.0 -- 31 decembre 2026
 Le canal d'ordres : la Ready Room peut demander a l'agent d'envoyer les enregistrements, de consulter la mise a jour, de donner sa version, d'envoyer un rapport
 de diagnostic (1.10.0).
 Il est charge par '.' (dot-source) par readyroom_envoi.ps1 (la tache planifiee), seulement au passage periodique, sauf si la cle "ordres" de
@@ -36,6 +36,8 @@ Depuis la 1.9.0, le canal cede la main : quand le fichier de signal $script:Ordr
 d'un GET et le repli, faits par tranches d'une seconde, s'arretent, et le canal se ferme (" cede "), jamais au milieu d'un ordre : apres lui.
 Le GET annonce aussi la case " Piloter le serveur " (en-tete X-RR-Agent-Pilotage-Serveur) ; cochee, depuis la 1.11.0, les types d'ordres de mission sont annonces et
 ces ordres sont confies a readyroom_pilotage.ps1, qui les depose pour le hook sans bloquer le canal.
+Depuis la 1.14.0, les ordres machine-arreter et machine-annuler (l'arret de la machine) sont confies a readyroom_arret.ps1 ; tant qu'un arret court,
+tout autre ordre est refuse " trop tard : redemander ". Le GET annonce la case (en-tete X-RR-Agent-Arret-Machine).
 Une panne ici est une ligne au journal et rien d'autre : le code de sortie du passage, les marqueurs
 des .rrlog et l'etat de la mise a jour restent ceux qu'ils sont sans ce module. Le seul fichier qu'il ecrit est celui des ordres gardes ; aucun marqueur.
 Ni le jeton ni un chemin ne sont jamais au journal ni dans un detail.
@@ -68,7 +70,7 @@ $script:OrdresRapideS = 5                 # un 204 venu en moins de 5 s : la Rea
 $script:OrdresMax = 10                    # les ordres executes par reponse
 $script:OrdresReponseMax = 65536          # 64 Kio : le corps lu d'une reponse
 $script:OrdresDetailMax = 200             # un detail : 200 caracteres au plus
-$script:OrdresVersionRepli = 'RRA-V1.13.0' # la version rendue quand maj.json ne se lit pas
+$script:OrdresVersionRepli = 'RRA-V1.14.0' # la version rendue quand maj.json ne se lit pas
 $script:OrdresGardeMaxS = 900             # un ordre garde plus longtemps (ou date du futur) n'est jamais joue
 $script:OrdresGardeNb = 30                # les ordres gardes au plus
 $script:OrdresGardeOctets = 65536         # 64 Kio : au-dela, le fichier est ignore et efface
@@ -78,6 +80,15 @@ $script:OrdresTypesMission = 'mission-charger,mission-relancer,mission-pause,mis
 $script:OrdresMission = $null             # pose par le script d'envoi, case " Piloter le serveur " cochee : le module du pilotage depose l'ordre
 $script:OrdresMissionConnu = $null        # idem : vrai pour un ordre de mission deja depose ou rendu
 $script:OrdresACote = $null               # idem : le suivi des ordres de mission, a chaque tranche d'attente, par un POST a cote du GET
+$script:OrdresTypesMachine = 'machine-arreter,machine-annuler'          # l'arret de la machine (1.14.0), annonces seulement case cochee
+$script:OrdresArretOrdre = $null          # pose par readyroom_arret.ps1 (Windows) : le module de l'arret prend l'ordre
+$script:OrdresArretOccupe = $null         # idem : vrai tant qu'un arret court ; rien d'autre n'est alors joue
+$script:OrdresArretConnu = $null          # idem : vrai pour l'ordre d'arret deja pris
+$script:OrdresArretPret = $false          # idem : le preavis est fini, le canal se ferme
+$script:OrdresDelaiMaxS = 0               # idem (> 0, pendant le preavis) : le delai d'un POST et du corps d'un GET ne le depasse pas
+$script:OrdresApres = $null               # idem : joue apres chaque requete
+$script:OrdresEntendu = $null             # idem : un GET repondu (200, ses ordres traites, ou 204) il y a $age secondes
+$script:OrdresRefus = $null               # idem : la Ready Room refuse le canal (401, 403, 404)
 $script:OrdresEtats = @('a-jour', 'disponible', 'installee', 'manuelle', 'echec')
 $script:OrdresJournal = $null
 $script:OrdresSignal = $null              # le chemin du signal de cession, pose par le script d'envoi ($null : le canal ne cede a personne)
@@ -240,6 +251,7 @@ function Invoke-OrdresRequete {
     $req = $null
     $rep = $null
     $script:OrdresAppels++
+    if (($script:OrdresDelaiMaxS -gt 0) -and ($Methode -ne 'GET')) { $DelaiS = [Math]::Min($DelaiS, [double]$script:OrdresDelaiMaxS) }
     try {
         $chrono = [System.Diagnostics.Stopwatch]::StartNew()
         $h = New-Object System.Net.Http.HttpClientHandler
@@ -258,10 +270,18 @@ function Invoke-OrdresRequete {
             $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Pilotage', $pil)
             $types = $script:OrdresTypes
             if ($Cfg.PilotageServeur -and ($null -ne $script:OrdresMission)) { $types += ',' + $script:OrdresTypesMission }
+            # l'arret de la machine (1.14.0) : sous Windows, les deux cases cochees
+            $arretMachine = '0'
+            $case = $Cfg.PSObject.Properties['ArretMachine']
+            if (($null -ne $script:OrdresArretOrdre) -and $Cfg.PilotageServeur -and ($null -ne $case) -and $case.Value) {
+                $arretMachine = '1'
+                $types += ',' + $script:OrdresTypesMachine
+            }
             $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Ordres', $types)
             $pilServeur = '0'
             if ($Cfg.PilotageServeur) { $pilServeur = '1' }
             $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Pilotage-Serveur', $pilServeur)
+            $null = $req.Headers.TryAddWithoutValidation('X-RR-Agent-Arret-Machine', $arretMachine)
         }
         else {
             $contenu = [System.Net.Http.ByteArrayContent]::new([byte[]]($script:OrdresUtf8.GetBytes($Json)))
@@ -287,6 +307,12 @@ function Invoke-OrdresRequete {
                     $null = & $script:OrdresACote
                     $aCote.Stop()
                 }
+                if (($Methode -eq 'GET') -and $script:OrdresArretPret -and (-not $tache.IsCompleted)) {          # le preavis d'un arret de la machine est fini : l'attente s'arrete
+                    $client.CancelPendingRequests()
+                    try { $null = $tache.Wait(500) } catch { }
+                    $res.Erreur = 'arret'
+                    return $res
+                }
                 if (($chrono.ElapsedMilliseconds - $aCote.ElapsedMilliseconds) -ge $limiteMs) { $res.Erreur = 'delai'; return $res }
             }
         }
@@ -294,6 +320,7 @@ function Invoke-OrdresRequete {
         $rep = $tache.Result
         $res.Code = [int]$rep.StatusCode
         $delaiCorps = $DelaiS
+        if (($script:OrdresDelaiMaxS -gt 0) -and ($Methode -eq 'GET')) { $delaiCorps = [Math]::Min($delaiCorps, $chrono.Elapsed.TotalSeconds + $script:OrdresDelaiMaxS) }
         if (($Methode -eq 'GET') -and ($null -ne $aCote)) { $delaiCorps += $aCote.Elapsed.TotalSeconds }
         if ((($Methode -eq 'GET') -or $LireCorps) -and ($res.Code -eq 200)) { $res.Octets = (Read-OrdresCorps -Rep $rep -Chrono $chrono -DelaiS $delaiCorps -Cedable:$Cedable) }
         return $res
@@ -308,6 +335,7 @@ function Invoke-OrdresRequete {
         if ($null -ne $rep) { $rep.Dispose() }
         if ($null -ne $req) { $req.Dispose() }
         if ($null -ne $client) { $client.Dispose() }
+        if ($null -ne $script:OrdresApres) { $null = & $script:OrdresApres }
     }
 }
 
@@ -495,6 +523,7 @@ function Invoke-OrdresGardes {
     param($Cfg, [string]$Paquet, [string]$Base)
     # a l'ouverture du canal, avant le premier GET : les ordres gardes, dans l'ordre de reception, sous les memes bornes ; chacun est retire du fichier AVANT
     # d'etre joue (un passage coupe ne le rejoue jamais). Encore trop tard : il reste garde. Rend '' ou la raison de fermer le canal.
+    if (($null -ne $script:OrdresArretOccupe) -and (& $script:OrdresArretOccupe)) { return '' }          # un arret de la machine court : rien de garde n'est joue
     foreach ($g in (Read-OrdresGardes)) {
         if (Test-OrdresCeder) { return 'cede' }
         $age = ([DateTime]::UtcNow - $g.Recu).TotalSeconds
@@ -634,17 +663,21 @@ function Send-OrdresResultat {
 
 function Test-OrdresDeMission {
     param([string]$Type)
-    return (@($script:OrdresTypesMission.Split(',')) -ccontains $Type)
+    # les ordres de mission, et ceux de l'arret de la machine qui en suivent les regles : servis d'abord, jamais gardes
+    return ((@($script:OrdresTypesMission.Split(',')) -ccontains $Type) -or (@($script:OrdresTypesMachine.Split(',')) -ccontains $Type))
 }
 
 function Invoke-OrdreMission {
     param($X, [string]$Id, [string]$Type, [double]$RecuS)
     # $null : depose (ou rendu par le suivi) ; sinon le resultat a rendre tout de suite. Sans le module (case decochee) : refuse.
     try {
-        if ($null -eq $script:OrdresMission) {
+        $machine = (@($script:OrdresTypesMachine.Split(',')) -ccontains $Type)
+        $depot = $script:OrdresMission
+        if ($machine) { $depot = $script:OrdresArretOrdre }
+        if ($null -eq $depot) {
             return [pscustomobject]@{ Statut = 'refuse'; Detail = ('refus' + [char]0xE9 + ' sur le serveur'); Installee = $false }
         }
-        return (& $script:OrdresMission $X $Id $Type $RecuS)
+        return (& $depot $X $Id $Type $RecuS)
     }
     catch { return [pscustomobject]@{ Statut = 'echec'; Detail = (Get-ErreurInterne -Ex $_.Exception).GetType().Name; Installee = $false } }
 }
@@ -684,6 +717,10 @@ function Invoke-OrdresListe {
             Write-OrdresLog ('ordre ' + $el.Id + ' : deja depose')
             continue
         }
+        if ($mission -and ($null -ne $script:OrdresArretConnu) -and (& $script:OrdresArretConnu $el.Id)) {          # l'ordre d'arret deja pris : de meme
+            Write-OrdresLog ('ordre ' + $el.Id + ' : deja pris')
+            continue
+        }
         if ((-not $mission) -and (Test-OrdreGarde -Id $el.Id)) {
             # deja garde : ni garde deux fois, ni refuse, il sera joue
             Write-OrdresLog ('ordre ' + $el.Id + ' : deja garde')
@@ -691,6 +728,7 @@ function Invoke-OrdresListe {
         }
         $ecarte = ''
         if ($script:OrdresIds.ContainsKey($el.Id)) { $ecarte = 'deja traite' }
+        elseif (($null -ne $script:OrdresArretOccupe) -and (@($script:OrdresTypesMachine.Split(',')) -cnotcontains $el.Type) -and (& $script:OrdresArretOccupe)) { $ecarte = 'trop tard : redemander' }
         elseif ($vus -gt $script:OrdresMax) { $ecarte = 'au-dela de dix ordres' }
         elseif (($res.Ferme.Length -gt 0) -or ($script:Debut.Elapsed.TotalSeconds -ge $script:OrdresFinS)) {
             if ($res.Ferme.Length -eq 0) { $res.Ferme = 'duree' }
@@ -764,6 +802,7 @@ function Wait-OrdresRepli {
         if ($reste -le 0) { break }
         [System.Threading.Thread]::Sleep([int][Math]::Ceiling([Math]::Min(1.0, $reste) * 1000))
         if ($null -ne $script:OrdresACote) { $null = & $script:OrdresACote }
+        if ($script:OrdresArretPret) { break }
     }
     return $true
 }
@@ -791,15 +830,20 @@ function Invoke-Ordres {
         $raison = Invoke-OrdresGardes -Cfg $Cfg -Paquet $Paquet -Base $base          # avant le premier GET
         while ($raison.Length -eq 0) {
             if (Test-OrdresCeder) { $raison = 'cede'; break }
-            if ($null -ne $script:OrdresACote) { $null = & $script:OrdresACote }
+            if ((-not $script:OrdresArretPret) -and ($null -ne $script:OrdresACote)) { $null = & $script:OrdresACote }
+            # le preavis d'un arret de la machine est fini : plus aucun GET, plus d'etat
+            if ($script:OrdresArretPret) { $raison = 'arret de la machine'; break }
             $entetes = $null
             if ($null -ne $script:OrdresAvantGet) { $entetes = & $script:OrdresAvantGet }          # l'etat du serveur, avant le GET : t0 se lit apres lui
+            if ($script:OrdresArretPret) { $raison = 'arret de la machine'; break }
             $t0 = $script:Debut.Elapsed.TotalSeconds
             $delaiGet = [Math]::Min([double]$script:OrdresDelaiGetS, $script:OrdresReseauFinS - $t0)
             if ($delaiGet -lt $script:OrdresGetMinS) { $raison = 'duree'; break }
             $r = Invoke-OrdresRequete -Methode 'GET' -Adresse $adresseGet -Cfg $Cfg -Version $version -Json '' -DelaiS $delaiGet -Entetes $entetes
             if ($r.Erreur -ceq 'cede') { $raison = 'cede'; break }
-            $duree = $script:Debut.Elapsed.TotalSeconds - $t0
+            if ($r.Erreur -ceq 'arret') { $raison = 'arret de la machine'; break }
+            $recuA = $script:Debut.Elapsed.TotalSeconds
+            $duree = $recuA - $t0
             $code = $r.Code
             $repli = $false         # attendre que 20 s se soient ecoulees depuis le debut de l'appel, puis rappeler
             if ($code -eq 200) {
@@ -810,11 +854,14 @@ function Invoke-Ordres {
                 }
                 else {
                     $v = Invoke-OrdresListe -Cfg $Cfg -Paquet $Paquet -Base $base -Version $version -Liste $rep.Liste
+                    # entendue : ses ordres sont traites (une annulation comprise), pas ecartes par une cession
+                    if (($null -ne $script:OrdresEntendu) -and ($v.Ferme -cne 'cede')) { $null = & $script:OrdresEntendu ($script:Debut.Elapsed.TotalSeconds - $recuA) }
                     if ($v.Ferme.Length -gt 0) { $raison = $v.Ferme; break }
                     if ($v.Traites -eq 0) { if ($duree -lt $script:OrdresRapideS) { $repli = $true } }
                 }
             }
             elseif ($code -eq 204) {
+                if ($null -ne $script:OrdresEntendu) { $null = & $script:OrdresEntendu 0 }
                 if ($duree -lt $script:OrdresRapideS) { $repli = $true }
             }
             elseif ($code -eq 404) { Write-OrdresLog 'reponse 404 : canal absent de cette Ready Room'; $raison = 'canal absent' }
@@ -828,6 +875,7 @@ function Invoke-Ordres {
                 Write-OrdresLog ('reponse ' + $code + ' : nouvel appel dans 20 s')
                 $repli = $true
             }
+            if ((($code -eq 401) -or ($code -eq 403) -or ($code -eq 404)) -and ($null -ne $script:OrdresRefus)) { $null = & $script:OrdresRefus }
             if (($raison.Length -eq 0) -and $repli) {
                 if (-not (Wait-OrdresRepli -Depart $t0)) { $raison = 'duree' }
             }

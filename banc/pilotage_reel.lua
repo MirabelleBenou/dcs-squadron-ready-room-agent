@@ -1,7 +1,7 @@
 -- Le hook en temps reel, pour le banc de l'agent (envoi/portes_pilotage.py) : le vrai noyau, un DCS de doublures, un cycle toutes les 0,2 s.
 -- Usage : lua5.1 pilotage_reel.lua <readyroom_agent.lua> <dossier de l'instance>
 -- Il lit <instance>/banc.txt (une commande par ligne : "joueurs N", "fin", "charge <chemin>" : DCS quitte la mission et charge ce fichier, sans le
--- demarrer) et s'arrete seul apres 150 s.
+-- demarrer ; "fige" : plus aucune image ; "sourd" : DCS.exitProcess ne ferme rien) et s'arrete seul apres 150 s. DCS.exitProcess termine ce programme.
 local agent, dir = arg[1], arg[2]
 local dir_banc = (arg[0] or ""):match("^(.*)/[^/]*$") or "."
 package.path = dir_banc .. "/?.lua;" .. package.path
@@ -24,6 +24,7 @@ if #plus > 0 then
   M.ecrire(dir .. "/Config/serverSettings.lua", w.reglages)
 end
 w.demarrer(w.liste[1])
+w.a_la_fermeture = function() if not (M.lire(dir .. "/banc.txt") or ""):find("sourd", 1, true) then os.exit(0) end end
 local debut, charge = os.time(), false
 while os.time() - debut < 150 do
   local c = M.lire(dir .. "/banc.txt") or ""
@@ -33,6 +34,6 @@ while os.time() - debut < 150 do
   local p = c:match("^charge ([^\r\n]+)")
   if p and not charge then charge = true w.cb.onSimulationStop() w.cours = p end
   if not p and c:find("fin", 1, true) then break end
-  w.passer(0.2)
+  if not c:find("fige", 1, true) then w.passer(0.2) end
   os.execute("sleep 0.2")
 end
